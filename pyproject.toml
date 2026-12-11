@@ -2,10 +2,18 @@
 name = "sports-lab"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["infra"]
+dependencies = [
+    "db",
+    "infra",
+]
 
 [tool.uv.workspace]
 members = ["packages/*", "infra"]
+
+[tool.uv.sources]
+db = { workspace = true }
+infra = { workspace = true }
+odds-history = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -13,10 +21,6 @@ dev = [
     "ruff>=0.8.0",
     "odds-history",
 ]
-
-[tool.uv.sources]
-infra = { workspace = true }
-odds-history = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -38,3 +42,4 @@ ignore = []
 testpaths = ["packages", "scripts", "infra"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
+pythonpath = ["packages/core/src", "packages/db/src", "packages/db/tests"]

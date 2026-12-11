@@ -1,0 +1,9 @@
+[project]
+name = "db"
+version = "0.1.0"
+description = "Postgres schema, migrations, and typed helpers"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14.0",
+    "psycopg[binary]>=3.2.0",
+]
