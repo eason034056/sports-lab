@@ -1,0 +1,5 @@
+{
+  "used": "x-requests-used",
+  "remaining": "x-requests-remaining",
+  "last": "x-requests-last"
+}
