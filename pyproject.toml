@@ -4,13 +4,15 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "db",
+    "infra",
 ]
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/*", "infra"]
 
 [tool.uv.sources]
 db = { workspace = true }
+infra = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -35,7 +37,7 @@ select = [
 ignore = []
 
 [tool.pytest.ini_options]
-testpaths = ["packages", "scripts"]
+testpaths = ["packages", "scripts", "infra"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
 pythonpath = ["packages/core/src", "packages/db/src", "packages/db/tests"]
