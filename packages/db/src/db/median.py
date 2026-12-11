@@ -28,6 +28,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 
 
 class InsufficientBdlOverlap(ValueError):
@@ -71,43 +72,55 @@ def _require_finite_line(line: Decimal) -> None:
         raise ValueError("line must be a finite number")
 
 
+def _implied_fraction(american: int) -> Fraction:
+    """Return the exact implied probability of one legal American price.
+
+    Negative prices use ``abs(price) / (abs(price) + 100)``. Positive prices
+    use ``100 / (price + 100)``. The result is a ``Fraction`` so a balanced
+    pair such as ``-110/-110`` is exactly one half, with no rounding leftover.
+    """
+    if american == 0:
+        raise ValueError("american odds of 0 are undefined")
+    if abs(american) < 100:
+        raise ValueError("american odds must be at or outside 100")
+    if american < 0:
+        magnitude = -american
+        return Fraction(magnitude, magnitude + 100)
+    return Fraction(100, american + 100)
+
+
 def american_implied_probability(american: int) -> Decimal:
     """Convert a legal American price to its implied probability.
 
-    Legal prices are at or outside 100. Negative prices use
-    ``abs(price) / (abs(price) + 100)``. Positive prices use
-    ``100 / (price + 100)``. Zero is undefined. Every other price whose
+    Legal prices are at or outside 100. The value is the same ratio as
+    ``_implied_fraction``, written as a ``Decimal`` for callers that compare
+    it with ``Decimal`` division. Zero is undefined. Every other price whose
     absolute value is below 100 is rejected.
     """
-    odds = Decimal(american)
-    if odds == 0:
-        raise ValueError("american odds of 0 are undefined")
-    if abs(odds) < 100:
-        raise ValueError("american odds must be at or outside 100")
-    if odds < 0:
-        return (-odds) / (-odds + Decimal(100))
-    return Decimal(100) / (odds + Decimal(100))
+    ratio = _implied_fraction(american)
+    return Decimal(ratio.numerator) / Decimal(ratio.denominator)
 
 
-def even_vig_distance(quote: VendorQuote) -> Decimal:
+def even_vig_distance(quote: VendorQuote) -> Fraction:
     """Score how far a quote sits from even money after removing vig.
 
     Two-sided quotes normalize ``p_over = implied_over / (implied_over +
-    implied_under)`` and return ``abs(p_over - 0.5)``. One-sided quotes
-    score the distance of the present side from 0.5. A quote with neither
-    price raises ``ValueError``.
+    implied_under)`` with exact fractions and return ``abs(p_over - 1/2)``.
+    Equal prices on both sides score ``0`` exactly, including ``-110/-110``
+    and ``-10000/-10000``. One-sided quotes score the distance of the present
+    side from one half. A quote with neither price raises ``ValueError``.
     """
     if quote.over_odds is not None and quote.under_odds is not None:
-        over = american_implied_probability(quote.over_odds)
-        under = american_implied_probability(quote.under_odds)
+        over = _implied_fraction(quote.over_odds)
+        under = _implied_fraction(quote.under_odds)
         total = over + under
         if total == 0:
             raise ValueError("implied probabilities sum to zero")
-        return abs((over / total) - Decimal("0.5"))
+        return abs((over / total) - Fraction(1, 2))
     present = quote.over_odds if quote.over_odds is not None else quote.under_odds
     if present is None:
         raise ValueError("quote needs over_odds or under_odds")
-    return abs(american_implied_probability(present) - Decimal("0.5"))
+    return abs(_implied_fraction(present) - Fraction(1, 2))
 
 
 def _is_priced(quote: VendorQuote) -> bool:

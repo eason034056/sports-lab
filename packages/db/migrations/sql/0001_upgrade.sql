@@ -28,6 +28,16 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
+    -- One transaction at a time for this game, market, and tip. The lock is
+    -- held until commit, so a second READ COMMITTED writer waits and then
+    -- sees the version that was committed.
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended(
+            NEW.game_id::text || ':' || NEW.market || ':' || NEW.tip_utc::text,
+            0
+        )
+    );
+
     -- Runs at statement end (or at commit, if the constraint is deferred),
     -- so every row of this UPDATE is already the new version.
     SELECT model_version
@@ -355,6 +365,28 @@ CREATE TABLE market_gate (
     PRIMARY KEY (market, snapshot_point, decided_at),
     CONSTRAINT market_gate_snapshot_point_check CHECK (
         snapshot_point IN ('12h', '6h', '3h', '1h')
+    ),
+    -- NULL is allowed. NaN compares equal to itself and sorts above every
+    -- finite float8, so these bounds reject NaN and both infinities.
+    CONSTRAINT market_gate_hit_rate_finite CHECK (
+        hit_rate <> 'NaN'::float8
+        AND hit_rate > '-Infinity'::float8
+        AND hit_rate < 'Infinity'::float8
+    ),
+    CONSTRAINT market_gate_ci_low_finite CHECK (
+        ci_low <> 'NaN'::float8
+        AND ci_low > '-Infinity'::float8
+        AND ci_low < 'Infinity'::float8
+    ),
+    CONSTRAINT market_gate_mae_finite CHECK (
+        mae <> 'NaN'::float8
+        AND mae > '-Infinity'::float8
+        AND mae < 'Infinity'::float8
+    ),
+    CONSTRAINT market_gate_naive_mae_finite CHECK (
+        naive_mae <> 'NaN'::float8
+        AND naive_mae > '-Infinity'::float8
+        AND naive_mae < 'Infinity'::float8
     )
 );
 -- statement-break
@@ -366,7 +398,12 @@ CREATE TABLE experiment_ledger (
     half_life_years double precision,
     split text NOT NULL,
     metrics jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT experiment_ledger_half_life_finite CHECK (
+        half_life_years <> 'NaN'::float8
+        AND half_life_years > '-Infinity'::float8
+        AND half_life_years < 'Infinity'::float8
+    )
 );
 -- statement-break
 CREATE INDEX players_team_id_idx ON players (team_id);
