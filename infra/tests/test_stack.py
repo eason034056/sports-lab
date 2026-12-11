@@ -302,10 +302,11 @@ def test_rds_postgres_16_micro_single_az_gp3_encrypted_private(
 def test_rds_backup_retention_enables_pitr_and_instance_can_be_stopped(
     template: assertions.Template,
 ) -> None:
-    """Seven days of automated backups enable PITR, and the instance is a stoppable RDS DB."""
+    """Seven-day backups enable PITR. Deletion protection stays on, and the instance can stop."""
     res = resources(template)
     props = db_instance(res)
     assert int(props["BackupRetentionPeriod"]) == 7
+    assert props["DeletionProtection"] is True
     assert props["Engine"] == "postgres"
     assert props["MultiAZ"] is False
     assert "SourceDBInstanceIdentifier" not in props
@@ -331,6 +332,8 @@ def test_rds_password_comes_from_secrets_manager(template: assertions.Template) 
     generated = secrets[0]["Properties"]["GenerateSecretString"]
     assert generated["GenerateStringKey"] == "password"
     assert '"username":"postgres"' in generated["SecretStringTemplate"]
+    assert secrets[0]["DeletionPolicy"] == "Retain"
+    assert secrets[0]["UpdateReplacePolicy"] == "Retain"
 
 
 def test_exactly_four_locked_down_buckets(template: assertions.Template) -> None:
@@ -357,7 +360,15 @@ def test_models_bucket_is_versioned(template: assertions.Template) -> None:
     """Model artifacts, feature lists, and eval outputs are kept with S3 versioning."""
     res = resources(template)
     bucket_id = bucket_ids_by_purpose(res)["models"]
-    assert res[bucket_id]["Properties"]["VersioningConfiguration"]["Status"] == "Enabled"
+    props = res[bucket_id]["Properties"]
+    assert props["VersioningConfiguration"]["Status"] == "Enabled"
+    rules = props["LifecycleConfiguration"]["Rules"]
+    noncurrent = [
+        rule["NoncurrentVersionExpiration"]["NoncurrentDays"]
+        for rule in rules
+        if "NoncurrentVersionExpiration" in rule
+    ]
+    assert noncurrent == [90]
 
 
 def test_public_data_expires_gamelog_after_three_days(template: assertions.Template) -> None:
@@ -574,6 +585,35 @@ def test_monthly_budget_alerts_at_50_and_65(template: assertions.Template) -> No
         assert len(subscribers) == 1
         assert subscribers[0]["SubscriptionType"] == "EMAIL"
         assert subscribers[0]["Address"] == DEFAULT_ALERT_EMAIL
+
+
+def test_outputs_publish_runtime_identifiers(template: assertions.Template) -> None:
+    """Outputs name the deploy role, database, distribution, task group, and public subnets."""
+    res = resources(template)
+    outputs = template.to_json()["Outputs"]
+    expected = {
+        "GitHubDeployRoleArn",
+        "RdsInstanceIdentifier",
+        "RdsEndpointAddress",
+        "DistributionDomainName",
+        "FargateSecurityGroupId",
+        "PublicSubnetIds",
+    }
+    assert expected <= set(outputs)
+    role_id, _role = github_deploy_role(res)
+    database_id = next(iter(of_type(res, "AWS::RDS::DBInstance")))
+    distribution_id = next(iter(of_type(res, "AWS::CloudFront::Distribution")))
+    source = ref_id(ingress_rules(res)[0].get("SourceSecurityGroupId"))
+    public = public_subnet_ids(res)
+    assert role_id in logical_refs(outputs["GitHubDeployRoleArn"]["Value"])
+    assert database_id in logical_refs(outputs["RdsInstanceIdentifier"]["Value"])
+    assert database_id in logical_refs(outputs["RdsEndpointAddress"]["Value"])
+    assert distribution_id in logical_refs(outputs["DistributionDomainName"]["Value"])
+    assert source in logical_refs(outputs["FargateSecurityGroupId"]["Value"])
+    assert public <= set(logical_refs(outputs["PublicSubnetIds"]["Value"]))
+    for name, output in outputs.items():
+        assert output["Export"]["Name"] == f"SportsLabProd-{name}"
+        assert "111111111111" not in json.dumps(output)
 
 
 def test_alert_email_can_be_overridden_from_context() -> None:

@@ -4,12 +4,13 @@ One stack, us-east-1, no staging environment. Fargate tasks use public subnets
 with a public IP, so the VPC has no NAT gateway and no VPC endpoints. RDS
 Postgres sits in isolated subnets.
 
-The database is a standard Single-AZ instance, which AWS can stop. Off-season
-is July through September (months 7, 8, and 9). Stop it with StopDBInstance and
-start it with StartDBInstance. AWS starts a stopped instance again after 7
-days, so repeat the stop through September. Automated backups are kept for 7
-days, which is what enables point-in-time recovery. The subnet group covers
-two Availability Zones because RDS rejects a subnet group that does not; the
+The database is a standard Single-AZ instance. Deletion protection is on, and
+AWS still allows StopDBInstance on a protected instance. Off-season is July
+through September (months 7, 8, and 9). Stop it with StopDBInstance and start
+it with StartDBInstance. AWS starts a stopped instance again after 7 days, so
+repeat the stop through September. Automated backups are kept for 7 days, which
+is what enables point-in-time recovery. The subnet group covers two
+Availability Zones because RDS rejects a subnet group that does not; the
 instance itself stays Single-AZ (MultiAZ false).
 """
 
@@ -19,8 +20,10 @@ from aws_cdk import (
     Acknowledgment,
     App,
     Aws,
+    CfnOutput,
     Duration,
     Environment,
+    Fn,
     RemovalPolicy,
     Stack,
     Tags,
@@ -121,14 +124,15 @@ class SportsLabStack(Stack):
         )
         email = alert_email(self)
         vpc = self._network()
-        database_sg = self._security_groups(vpc)
-        self._database(vpc, database_sg)
+        fargate_sg, database_sg = self._security_groups(vpc)
+        database = self._database(vpc, database_sg)
         buckets = self._buckets()
         distribution = self._distribution(buckets["site"], buckets["public-data"])
         repository = self._repository()
         self._secrets_and_parameters(buckets, repository, distribution, email)
-        self._github_deploy_role(buckets, repository, distribution)
+        deploy_role = self._github_deploy_role(buckets, repository, distribution)
         self._budget(email)
+        self._outputs(deploy_role, database, distribution, fargate_sg, vpc)
 
     def _network(self) -> ec2.Vpc:
         """Create a two-AZ VPC with public subnets, isolated subnets, and no NAT."""
@@ -152,7 +156,7 @@ class SportsLabStack(Stack):
             ],
         )
 
-    def _security_groups(self, vpc: ec2.Vpc) -> ec2.SecurityGroup:
+    def _security_groups(self, vpc: ec2.Vpc) -> tuple[ec2.SecurityGroup, ec2.SecurityGroup]:
         """Open Postgres only to the Fargate task security group, which has no inbound rules."""
         fargate_sg = ec2.SecurityGroup(
             self,
@@ -173,7 +177,7 @@ class SportsLabStack(Stack):
             ec2.Port.tcp(5432),
             "Postgres from Fargate tasks",
         )
-        return database_sg
+        return fargate_sg, database_sg
 
     def _database(self, vpc: ec2.Vpc, database_sg: ec2.SecurityGroup) -> rds.DatabaseInstance:
         """Create a stoppable Single-AZ Postgres 16 instance in the isolated subnets."""
@@ -196,18 +200,31 @@ class SportsLabStack(Stack):
                 secret_name="sports-lab/rds/credentials",
             ),
             database_name="sportslab",
-            deletion_protection=False,
+            deletion_protection=True,
             removal_policy=RemovalPolicy.SNAPSHOT,
         )
-        if instance.secret is not None:
-            instance.secret.apply_removal_policy(RemovalPolicy.RETAIN)
+        # instance.secret is the SecretTargetAttachment. Retain the DatabaseSecret
+        # resource that holds sports-lab/rds/credentials.
+        database_secret = instance.node.find_child("Secret")
+        database_secret.apply_removal_policy(RemovalPolicy.RETAIN)
         return instance
 
     def _buckets(self) -> dict[str, s3.Bucket]:
-        """Create the four private buckets. Only public-data expires gamelog/ after 3 days."""
+        """Create the four private buckets. public-data expires gamelog/ after 3 days."""
         buckets = {
             "raw": self._bucket("RawBucket", "raw"),
-            "models": self._bucket("ModelsBucket", "models", versioned=True),
+            "models": self._bucket(
+                "ModelsBucket",
+                "models",
+                versioned=True,
+                lifecycle_rules=[
+                    s3.LifecycleRule(
+                        id="expire-noncurrent-models",
+                        noncurrent_version_expiration=Duration.days(90),
+                        enabled=True,
+                    )
+                ],
+            ),
             "public-data": self._bucket(
                 "PublicDataBucket",
                 "public-data",
@@ -480,6 +497,27 @@ class SportsLabStack(Stack):
                 for threshold in BUDGET_ALERT_THRESHOLDS_USD
             ],
         )
+
+    def _outputs(
+        self,
+        deploy_role: iam.Role,
+        database: rds.DatabaseInstance,
+        distribution: cloudfront.Distribution,
+        fargate_sg: ec2.SecurityGroup,
+        vpc: ec2.Vpc,
+    ) -> None:
+        """Publish resource identifiers. Values use stack tokens, not a fixed account id."""
+        public_subnet_ids = Fn.join(",", [subnet.subnet_id for subnet in vpc.public_subnets])
+        outputs = (
+            ("GitHubDeployRoleArn", deploy_role.role_arn),
+            ("RdsInstanceIdentifier", database.instance_identifier),
+            ("RdsEndpointAddress", database.db_instance_endpoint_address),
+            ("DistributionDomainName", distribution.distribution_domain_name),
+            ("FargateSecurityGroupId", fargate_sg.security_group_id),
+            ("PublicSubnetIds", public_subnet_ids),
+        )
+        for name, value in outputs:
+            CfnOutput(self, name, value=value, export_name=f"SportsLabProd-{name}")
 
 
 def create_app(context: dict[str, str] | None = None) -> App:

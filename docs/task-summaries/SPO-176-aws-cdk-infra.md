@@ -11,6 +11,7 @@ Added a Python AWS CDK app at `infra/` and wired it into the uv workspace. The a
 | `infra/src/infra/stack.py` | `SportsLabStack` and `create_app` |
 | `infra/src/infra/app.py` | Module entry point used by `cdk.json` |
 | `infra/tests/test_stack.py` | `aws_cdk.assertions.Template` checks |
+| `infra/tests/test_stack_qa_probe.py` | Independent template probes |
 | `cdk.json` | App command: `uv run python -m infra.app` |
 | `pyproject.toml` | Workspace member `infra`, pytest path `infra` |
 
@@ -26,7 +27,7 @@ The subnet group spans `us-east-1a` and `us-east-1b`. RDS rejects a DB subnet gr
 
 **Security groups.** `FargateTaskSg` has no inbound rules and allows all outbound traffic. `DatabaseSg` allows TCP 5432 only from `FargateTaskSg`.
 
-**RDS.** PostgreSQL 16 (`EngineVersion` `16`), class `db.t4g.micro`, 20 GB `gp3`, storage encryption on, `PubliclyAccessible` false, `BackupRetentionPeriod` 7. Seven days of automated backups is the RDS point-in-time recovery window. The master password is a Secrets Manager `GenerateSecretString` referenced as `{{resolve:secretsmanager:...:SecretString:password}}`. The secret name is `sports-lab/rds/credentials`. Username is `postgres`. This is a standard DB instance: no Aurora cluster, no read replica, `DeletionProtection` false. AWS can stop that instance.
+**RDS.** PostgreSQL 16 (`EngineVersion` `16`), class `db.t4g.micro`, 20 GB `gp3`, storage encryption on, `PubliclyAccessible` false, `BackupRetentionPeriod` 7. Seven days of automated backups is the RDS point-in-time recovery window. The master password is a Secrets Manager `GenerateSecretString` referenced as `{{resolve:secretsmanager:...:SecretString:password}}`. The secret name is `sports-lab/rds/credentials`. Username is `postgres`. `DeletionPolicy` and `UpdateReplacePolicy` on that secret are both `Retain`. `instance.secret` is only the attachment, so Retain is applied to the `DatabaseSecret` child that owns the secret resource. This is a standard DB instance: no Aurora cluster, no read replica, `DeletionProtection` true. AWS still accepts `StopDBInstance` while deletion protection is on.
 
 **Off-season stop and start (July–September).** SSM `/sports-lab/rds/off-season-stop-months` is `7,8,9`.
 
@@ -37,7 +38,7 @@ aws rds start-db-instance --region us-east-1 --db-instance-identifier <id>
 
 AWS starts a stopped instance again after 7 days. Repeat the stop through September, then start the instance before the season resumes. The stack does not schedule that stop.
 
-**Buckets.** Four buckets, tagged `purpose` = `raw`, `models`, `public-data`, and `site`. Each uses `BlockPublicAccess` all four flags, SSE-S3 (`AES256`), and a bucket policy that denies `aws:SecureTransport = false`. `models` has versioning enabled. `public-data` expires the `gamelog/` prefix after 3 days.
+**Buckets.** Four buckets, tagged `purpose` = `raw`, `models`, `public-data`, and `site`. Each uses `BlockPublicAccess` all four flags, SSE-S3 (`AES256`), and a bucket policy that denies `aws:SecureTransport = false`. `models` has versioning enabled and expires noncurrent versions after 90 days. `public-data` expires the `gamelog/` prefix after 3 days.
 
 **CloudFront.** One distribution, no aliases, no ACM certificate, no Route 53 records. The hostname is the default `*.cloudfront.net` name. Default behavior reads the `site` bucket through origin access control, with `index.html` as the root object. `/data/v1/public/latest/*`, `/data/v1/public/slates/*`, `/data/v1/public/games/*`, and `/data/v1/*` read the `public-data` bucket through origin access control. The broader `/data/v1/*` behavior is listed after the more specific paths. Every behavior sets `Compress` true. Cache policies set `EnableAcceptEncodingGzip` and `EnableAcceptEncodingBrotli`. Latest and slates use min/default/max TTL 60. Games use min/default/max TTL 31536000. The site behavior uses min 0, default 3600, max 31536000. Price class is `PriceClass_100`.
 
@@ -51,6 +52,8 @@ aws secretsmanager put-secret-value --region us-east-1 \
 ```
 
 SSM parameters publish the four bucket names, the repository URI, the distribution id, the alert email, the off-season months, the Fargate network settings, and the BallDontLie secret ARN.
+
+**Outputs.** `CfnOutput` exports `GitHubDeployRoleArn`, `RdsInstanceIdentifier`, `RdsEndpointAddress`, `DistributionDomainName`, `FargateSecurityGroupId`, and `PublicSubnetIds`. Export names are `SportsLabProd-<name>`. Values are stack tokens. No account id is hardcoded.
 
 **GitHub OIDC.** Default synthesis creates `AWS::IAM::OIDCProvider` for `https://token.actions.githubusercontent.com` with client id `sts.amazonaws.com` and the public GitHub thumbprints. Pass `-c githubOidcProviderArn=...` to reuse a provider that already exists. The deploy role trusts `sts:AssumeRoleWithWebIdentity` only when `sub` is `repo:eason034056/sports-lab:ref:refs/heads/master`. It may assume the four CDK bootstrap roles (`deploy`, `file-publishing`, `image-publishing`, `lookup`) for qualifier `hnb659fds` in `us-east-1`, push to the pipeline repository, write the four buckets, and create CloudFront invalidations. `ecr:GetAuthorizationToken` is the only action on `*`, because that API does not accept a resource ARN. The template contains no `AWS::IAM::User` and no `AWS::IAM::AccessKey`. This change does not add a GitHub Actions workflow file.
 
@@ -163,3 +166,17 @@ Each edit was reverted before the next one. After the last revert, `uv run pytes
 ## Blast radius
 
 Existing Python tests under `packages/` and `scripts/` passed in the same `uv run pytest` run (183 tests plus the 22 new ones). Node scripts in `apps/web` still print their placeholder success lines. CI workflow files were not edited. `cdk.out/` and `cdk.context.json` are gitignored so a local synthesis does not enter the tree.
+
+## QA round 1
+
+The credentials secret resource now has `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`. Retain is applied on the `DatabaseSecret` child (`Postgres/Secret`), because `instance.secret` is only the `SecretTargetAttachment`. `DeletionProtection` is true. `StopDBInstance` still works with that setting. The QA probe file does not assert `DeletionProtection`. The unit test `test_rds_backup_retention_enables_pitr_and_instance_can_be_stopped` asserts it is true.
+
+Six outputs export the deploy role ARN, the RDS identifier, the RDS endpoint address, the CloudFront domain name, the Fargate security group id, and the public subnet ids. The models bucket expires noncurrent versions after 90 days. `infra/tests/test_stack_qa_probe.py` has 10 strict probes. The xfail marker is not present.
+
+| Command | Result |
+| --- | --- |
+| `uv run pytest --tb=line -q` | 216 passed, 0 xfailed (23 in `test_stack.py`, 10 in `test_stack_qa_probe.py`) |
+| `uv run ruff check .` | All checks passed |
+| `uv run ruff format --check .` | 18 files already formatted |
+| `python3 scripts/check_no_data.py .` | Data guard check passed |
+| `npx --yes aws-cdk@2.1150.0 synth --output /tmp/spo176-qa.out` | Exit 0. `sports-lab/rds/credentials` is `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`. The CLI printed that 87 feature flags are not configured. |
