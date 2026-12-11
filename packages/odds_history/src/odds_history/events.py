@@ -38,12 +38,19 @@ def window_starts(start: date, end: date, step_days: int) -> list[datetime]:
     return out
 
 
-def _events_from(body: dict) -> list[Event]:
-    return [
+def window_end(query: datetime, step_days: int) -> datetime:
+    """Last moment covered by the window that starts at `query`."""
+    return query + timedelta(days=step_days) - timedelta(seconds=1)
+
+
+def _events_from(body: dict, lo: datetime, hi: datetime) -> list[Event]:
+    """Events of one window. Anything tipping off outside it is dropped, whatever the API sent."""
+    events = (
         Event(e["id"], parse_time(e["commence_time"]))
         for e in body.get("data", [])
         if e.get("sport_key", SPORT) == SPORT
-    ]
+    )
+    return [e for e in events if lo <= e.commence_time <= hi]
 
 
 def _select(
@@ -69,7 +76,7 @@ def load_cached_events(
         if data is None:
             continue
         cached += 1
-        for ev in _events_from(data["body"]):
+        for ev in _events_from(data["body"], query, window_end(query, step_days)):
             found[ev.id] = ev
     return _select(found, None, None), cached, len(starts)
 
@@ -92,7 +99,7 @@ def discover_events(
     for query in window_starts(start, end, step_days):
         if query > now():
             break
-        window_end = query + timedelta(days=step_days) - timedelta(seconds=1)
+        end_of_window = window_end(query, step_days)
         path = storage.events_cache_path(out, SPORT, season, query.date().isoformat(), step_days)
         data = storage.read_valid_events(path)
         if data is None:
@@ -103,7 +110,7 @@ def discover_events(
                 {
                     "date": iso(query),
                     "commenceTimeFrom": iso(query),
-                    "commenceTimeTo": iso(window_end),
+                    "commenceTimeTo": iso(end_of_window),
                     "dateFormat": "iso",
                 },
             )
@@ -124,9 +131,9 @@ def discover_events(
                 "body": resp.json,
             }
             # A window that reaches into the present may still gain games: do not cache it.
-            if window_end < now():
+            if end_of_window < now():
                 storage.write_json_atomic(path, data)
-        for ev in _events_from(data["body"]):
+        for ev in _events_from(data["body"], query, end_of_window):
             found[ev.id] = ev
         if limit and len(found) >= limit:
             break

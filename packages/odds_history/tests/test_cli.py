@@ -66,7 +66,18 @@ def test_dry_run_without_cache_uses_assumed_game_count(tmp_path, capsys):
     from conftest import NOW
 
     code = main(
-        ["download", "--out", str(tmp_path), "--season", "all", "--dry-run"],
+        [
+            "download",
+            "--out",
+            str(tmp_path),
+            "--season",
+            "2023-24",
+            "--season",
+            "2024-25",
+            "--season",
+            "2025-26",
+            "--dry-run",
+        ],
         env={},
         transport=httpx.MockTransport(no_network),
         sleep=lambda s: None,

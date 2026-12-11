@@ -20,6 +20,7 @@ from .config import (
     REGIONS,
     SEASONS,
     call_cost,
+    season_window,
 )
 from .credits import CreditGuard, CreditGuardStop
 from .downloader import SeasonStats, download_events, pending_snapshots
@@ -37,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--season",
         action="append",
         required=True,
-        help="2023-24, 2024-25, 2025-26 or all (repeatable)",
+        help="2023-24, 2024-25, 2025-26, 2026-27 or all (repeatable)",
     )
     dl.add_argument("--out", default=DEFAULT_OUT, help="raw data directory (outside git)")
     dl.add_argument("--limit-games", type=int)
@@ -52,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --dry-run: allow the cheap events endpoint (1 credit per call)",
     )
     dl.add_argument("--max-credits", type=int, help="hard cap on credits spent in this run")
+    dl.add_argument(
+        "--max-account-used",
+        type=int,
+        help="hard cap on the account's x-requests-used counter (all runs together)",
+    )
     dl.add_argument(
         "--min-remaining",
         type=int,
@@ -97,8 +103,7 @@ def main(
         return EXIT_USAGE
 
     def window(season: str) -> tuple[date, date]:
-        first, last = SEASONS[season]
-        return args.start_date or first, args.end_date or last or clock().date()
+        return season_window(season, args.start_date, args.end_date)
 
     if args.dry_run:
         return _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
@@ -110,10 +115,11 @@ def main(
         err("ERROR: ODDS_API_KEY is not set in the environment")
         return EXIT_USAGE
 
-    client = _client(args, key, transport, sleep)
-    guard = CreditGuard(args.max_credits, args.min_remaining)
+    guard = CreditGuard(args.max_credits, args.min_remaining, args.max_account_used)
+    client = _client(args, key, transport, sleep, guard)
     code = EXIT_OK
     try:
+        guard.anchor(client.get("/v4/sports", {}).headers)  # free: reads the account counter
         for season in seasons:
             start, end = window(season)
             events = discover_events(
@@ -145,17 +151,22 @@ def main(
     finally:
         client.close()
         remaining = "unknown" if guard.remaining is None else _fmt(guard.remaining)
-        say(f"credits used this run: {_fmt(guard.spent)} (remaining: {remaining})")
+        used = "unknown" if guard.account_used is None else _fmt(guard.account_used)
+        say(
+            f"credits used this run: {_fmt(guard.spent)} "
+            f"(remaining: {remaining}, account used: {used})"
+        )
     return code
 
 
-def _client(args, key, transport, sleep) -> OddsClient:
+def _client(args, key, transport, sleep, guard: CreditGuard | None = None) -> OddsClient:
     return OddsClient(
         key,
         transport=transport,
         min_interval=1.0 / args.rate_per_sec if args.rate_per_sec > 0 else 0.0,
         max_retries=args.max_retries,
         sleep=sleep,
+        on_error_response=guard.observe if guard else None,
     )
 
 
@@ -174,7 +185,7 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
         f"dry run: {len(MARKETS)} markets x {len(REGIONS)} region x 10 credits = {per_call} per "
         f"snapshot; {len(OFFSET_HOURS)} snapshots per game = {per_game} credits per game"
     )
-    guard = CreditGuard(args.max_credits, args.min_remaining)
+    guard = CreditGuard(args.max_credits, args.min_remaining, args.max_account_used)
     client = None
     total = 0
     try:
@@ -188,7 +199,7 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
                 if not key:
                     err("ERROR: --fetch-events needs ODDS_API_KEY")
                     return EXIT_USAGE
-                client = client or _client(args, key, transport, sleep)
+                client = client or _client(args, key, transport, sleep, guard)
                 say(f"{season}: fetching event lists (events endpoint, 1 credit per call)")
                 events = discover_events(
                     client,

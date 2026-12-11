@@ -56,6 +56,7 @@ class OddsClient:
         timeout: float = 30.0,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        on_error_response: Callable[[dict[str, str]], None] | None = None,
     ):
         self._key = api_key
         self._http = httpx.Client(
@@ -71,6 +72,9 @@ class OddsClient:
         self._sleep = sleep
         self._clock = clock
         self._last: float | None = None
+        # Called with the quota headers of every failed HTTP response, retried or fatal:
+        # the API may bill a call even though the client never gets a result for it.
+        self._on_error_response = on_error_response
 
     def close(self) -> None:
         self._http.close()
@@ -103,6 +107,8 @@ class OddsClient:
                 last_problem = self._mask(f"network error: {type(exc).__name__}")
             else:
                 self._last = self._clock()
+                if resp.status_code >= 400 and self._on_error_response:
+                    self._on_error_response({k.lower(): v for k, v in resp.headers.items()})
                 if resp.status_code == 429 or resp.status_code >= 500:
                     last_problem = f"HTTP {resp.status_code}"
                     retry_after = resp.headers.get("retry-after")

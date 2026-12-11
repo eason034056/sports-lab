@@ -1,9 +1,10 @@
 """End-to-end through the CLI against the synthetic API."""
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 from conftest import KEY, NOW, iso, parse
+from odds_history import config
 from odds_history.config import MARKETS
 
 
@@ -135,7 +136,11 @@ def test_empty_snapshot_is_saved_so_it_is_not_asked_again(run_cli, fake, tmp_pat
     assert len(fake.odds_calls) == before
 
 
-def test_snapshots_before_props_history_or_in_the_future_are_skipped(run_cli, fake, tmp_path):
+def test_snapshots_before_props_history_or_in_the_future_are_skipped(
+    run_cli, fake, tmp_path, monkeypatch
+):
+    # a season that opens before props history exists, to exercise the clamp
+    monkeypatch.setitem(config.SEASONS, "2023-24", (date(2023, 5, 1), date(2024, 6, 17)))
     fake.games = [
         ("old00001", parse("2023-05-03T12:30:00Z")),  # T-12h is before 2023-05-03T05:30Z
         ("future01", NOW + timedelta(hours=4)),  # T-3h and T-1h are still in the future
@@ -156,7 +161,7 @@ def test_snapshots_before_props_history_or_in_the_future_are_skipped(run_cli, fa
     assert ("old00001", "T-6h") in got
     code, _, _ = run_cli(
         "--season",
-        "2025-26",
+        "2026-27",
         "--start-date",
         NOW.date().isoformat(),
         "--end-date",

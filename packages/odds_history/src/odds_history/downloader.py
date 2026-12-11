@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import storage
-from .client import ApiError, OddsClient
+from .client import ApiError, OddsClient, RetryExhausted
 from .config import (
     DATE_FORMAT,
     MARKETS,
@@ -103,8 +103,11 @@ def download_events(
                     raise
                 stats.failed += 1
                 stats.failures.append(f"{ev.id} {label}: {exc}")
-                log(f"failed {label} for one event: HTTP {exc.status}")
+                log(f"failed {ev.id} {label}: {exc}")
                 continue
+            except RetryExhausted as exc:
+                log(f"gave up on {ev.id} {label}: {exc}")
+                raise
             guard.record(resp.headers, estimate)
             body = resp.json
             data = body.get("data") or {}
