@@ -33,6 +33,11 @@ class FakeOdds:
         self.used = 0
         self.calls: list[tuple[str, dict]] = []
         self.fail_next: list[int] = []  # status codes served before normal handling
+        self.bill_failures = 0  # credits the account is charged for each served failure
+        self.failure_headers = False  # whether failure responses carry the quota headers
+        self.missing_events: set[str] = set()  # odds for these events answer 404
+        self.ignore_event_filter = False  # events endpoint leaks games outside the window
+        self.quota_calls: list[str] = []  # free /v4/sports calls, kept out of `calls`
         self.market_filter = lambda event_id, requested, tip, markets: markets
         self.transport = httpx.MockTransport(self._handle)
 
@@ -55,11 +60,19 @@ class FakeOdds:
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         params = dict(request.url.params)
+        authorised = request.headers.get("x-api-key") == KEY
+        if request.url.path == "/v4/sports":
+            if not authorised:
+                return httpx.Response(401, json={"message": "Invalid key"})
+            self.quota_calls.append(request.url.path)
+            return httpx.Response(200, json=[], headers=self._headers(0))
         self.calls.append((request.url.path, params))
-        if request.headers.get("x-api-key") != KEY:
+        if not authorised:
             return httpx.Response(401, json={"message": "Invalid key"})
         if self.fail_next:
-            return httpx.Response(self.fail_next.pop(0), json={"message": "boom"})
+            billed = self._headers(self.bill_failures)
+            headers = billed if self.failure_headers else {}
+            return httpx.Response(self.fail_next.pop(0), json={"message": "boom"}, headers=headers)
         date = parse(params["date"])
         snap = date - timedelta(seconds=160)
         envelope = {
@@ -70,12 +83,18 @@ class FakeOdds:
         if request.url.path.endswith("/events"):
             lo = parse(params["commenceTimeFrom"])
             hi = parse(params["commenceTimeTo"])
-            data = [self._event(eid, tip) for eid, tip in self.games if lo <= tip <= hi]
+            data = [
+                self._event(eid, tip)
+                for eid, tip in self.games
+                if self.ignore_event_filter or lo <= tip <= hi
+            ]
             return httpx.Response(
                 200, json={**envelope, "data": data}, headers=self._headers(1 if data else 0)
             )
         match = re.search(r"/events/([^/]+)/odds$", request.url.path)
         event_id = match.group(1)
+        if event_id in self.missing_events:
+            return httpx.Response(404, json={"message": "Event not found"})
         tip = dict(self.games)[event_id]
         asked = params["markets"].split(",")
         got = list(self.market_filter(event_id, date, tip, asked))

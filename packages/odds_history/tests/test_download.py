@@ -196,3 +196,59 @@ def test_key_never_appears_in_output(run_cli, fake, window):
     fake.fail_next = [500] * 20
     _, out, err = run_cli(*window, "--max-credits", "100000", "--max-retries", "1")
     assert KEY not in out + err
+
+
+def test_credits_used_matches_the_account_counter_when_failed_attempts_are_billed(
+    run_cli, fake, window
+):
+    fake.bill_failures = 100
+    fake.fail_next = [500, 503]  # billed, no quota headers, then retried
+    code, out, err = run_cli(*window, "--max-credits", "100000", "--limit-games", "1")
+    assert code == 0, err
+    assert fake.used > 400
+    assert f"credits used this run: {fake.used:,}" in out
+
+
+def test_billed_retries_cannot_push_the_account_past_the_cap(run_cli, fake, window):
+    fake.bill_failures = 100
+    fake.fail_next = [500]
+    code, _, err = run_cli(*window, "--max-credits", "250")
+    assert code == 3
+    assert "max-credits" in err
+    assert fake.used <= 250
+
+
+def test_account_cap_counts_spend_from_before_this_run(run_cli, fake, window):
+    fake.used = 10_000
+    fake.remaining = 990_000
+    code, _, err = run_cli(*window, "--max-credits", "250", "--max-account-used", "10250")
+    assert code == 3
+    assert fake.used <= 10_250
+
+
+def test_max_account_used_stops_with_its_own_message(run_cli, fake, window):
+    fake.used = 1000
+    code, _, err = run_cli(*window, "--max-credits", "100000", "--max-account-used", "1050")
+    assert code == 3
+    assert "max-account-used" in err
+    assert fake.used <= 1050
+
+
+def test_the_account_counter_is_read_once_for_free_before_any_paid_call(run_cli, fake, window):
+    run_cli(*window, "--max-credits", "100000", "--limit-games", "1")
+    assert len(fake.quota_calls) == 1
+
+
+def test_summary_shows_the_account_counter(run_cli, fake, window):
+    fake.used = 500
+    _, out, _ = run_cli(*window, "--max-credits", "100000", "--limit-games", "1")
+    assert f"account used: {fake.used:,}" in out
+
+
+def test_failed_calls_name_the_event_and_never_the_key(run_cli, fake, window):
+    fake.missing_events = {"evt0001"}
+    code, out, err = run_cli(*window, "--max-credits", "100000")
+    assert code == 1
+    assert "evt0001" in out + err
+    assert "T-12h" in out
+    assert KEY not in out + err

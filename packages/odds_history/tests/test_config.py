@@ -35,11 +35,23 @@ def test_call_cost_is_ten_per_market_per_region():
     assert config.call_cost(("player_points",), ("us", "uk")) == 20
 
 
-def test_three_seasons_with_configurable_windows():
-    assert list(config.SEASONS) == ["2023-24", "2024-25", "2025-26"]
+def test_four_seasons_with_closed_windows():
+    assert list(config.SEASONS) == ["2023-24", "2024-25", "2025-26", "2026-27"]
     start, end = config.SEASONS["2024-25"]
     assert (start.isoformat(), end.isoformat()) == ("2024-10-22", "2025-06-22")
-    assert config.SEASONS["2025-26"][1] is None  # open-ended: runs to today
+    assert all(last is not None for _, last in config.SEASONS.values())
+
+
+def test_2025_26_ends_in_june_2026_and_2026_27_starts_in_october_2026():
+    assert config.SEASONS["2025-26"][1].isoformat() == "2026-06-30"
+    assert config.SEASONS["2026-27"][0].isoformat() == "2026-10-01"
+    assert config.SEASONS["2026-27"][1].isoformat() == "2027-06-30"
+
+
+def test_season_windows_never_overlap():
+    windows = sorted(config.SEASONS.values())
+    for (_, earlier_end), (later_start, _) in zip(windows, windows[1:], strict=False):
+        assert earlier_end < later_start
 
 
 def test_props_history_starts_2023_05_03():

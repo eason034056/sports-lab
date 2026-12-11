@@ -141,3 +141,39 @@ def test_polite_rate_limit_spaces_requests():
     now["t"] += 0.25
     client.get("/v4/x", {})
     assert sleeps == [pytest.approx(0.75)]
+
+
+def test_every_failed_response_reports_its_quota_headers_even_when_retried():
+    seen = []
+    codes = iter([500, 429, 404])
+
+    def handler(request):
+        code = next(codes)
+        headers = {"X-Requests-Used": str(code), "x-requests-last": "100"}
+        return httpx.Response(code, json={"message": "x"}, headers=headers)
+
+    client, _ = make(handler, on_error_response=seen.append)
+    with pytest.raises(ApiError):
+        client.get("/v4/x", {})
+    assert [h["x-requests-used"] for h in seen] == ["500", "429", "404"]
+    assert all(h["x-requests-last"] == "100" for h in seen)
+
+
+def test_success_is_not_reported_to_the_error_callback():
+    seen = []
+    client, _ = make(ok, on_error_response=seen.append)
+    client.get("/v4/x", {})
+    assert seen == []
+
+
+def test_auth_failures_are_reported_before_raising():
+    seen = []
+
+    def handler(request):
+        return httpx.Response(401, json={"message": "bad"}, headers={"x-requests-used": "7"})
+
+    client, _ = make(handler, on_error_response=seen.append)
+    with pytest.raises(AuthError):
+        client.get("/v4/x", {})
+    assert len(seen) == 1
+    assert seen[0]["x-requests-used"] == "7"
