@@ -77,6 +77,11 @@ odds-history-raw/
 .env.*
 !.env.example
 
+# CDK synthesis output. Do not commit templates or account lookup context.
+cdk.out/
+.cdk.staging/
+cdk.context.json
+
 # IDE
 .vscode/
 .idea/

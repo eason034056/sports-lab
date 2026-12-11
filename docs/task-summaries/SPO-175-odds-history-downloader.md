@@ -72,7 +72,7 @@ Local commands match the `python` and `data-guard` jobs, using uv 0.5.19 (the ve
 - `uv sync --frozen`
 - `uv run ruff check .`
 - `uv run ruff format --check .`
-- `uv run pytest` — 332 passed, including all 149 `odds_history` tests (62 of them are the QA probes, 0 expected failures)
+- `uv run pytest` — 365 passed after merging `dev`, including all 149 `odds_history` tests (62 of them are the QA probes, 0 expected failures) and the infra tests
 - `python3 scripts/check_no_data.py .` — passed
 
 `qa-gate` stays red until the PR body has a checked `QA approved at <sha>` line for this head. That is the existing gate, not a failure of this package.
@@ -98,7 +98,7 @@ The second-round probes are in `packages/odds_history/tests/test_qa_probe_pr3_r2
 - A `--dry-run` whose dates clamp to zero days in the season prices 0 games. `--dry-run --fetch-events` reads `/v4/sports` before applying `--max-account-used`, and still refuses a `--max-credits` that cannot pay for one events call before opening a socket.
 - Query names `x-api-key` and `X-API-KEY` are stripped along with `apiKey`. `--events-step-days` must be from 1 to 366. The dry-run total says the estimate counts every requested market.
 
-Re-checked after this round: `uv run pytest` is 332 passed with 0 expected failures, ruff check and format check are clean, and `python3 scripts/check_no_data.py .` passed.
+Re-checked after this round and the merge of `dev`: `uv run pytest` is 365 passed with 0 expected failures (149 in `odds_history`, including these 12 probes, plus the infra tests). Ruff check and format check are clean, and `python3 scripts/check_no_data.py .` passed.
 
 ## Progress notes (for the docs PR)
 
@@ -117,7 +117,7 @@ Re-checked after this round: `uv run pytest` is 332 passed with 0 expected failu
 
 - First landing: 87 `odds_history` tests, 270 tests in the repo, all passing.
 - After QA round 1: 137 `odds_history` tests (50 probes, 0 expected failures), 320 tests in the repo, all passing.
-- After QA round 2: 149 `odds_history` tests (62 probes, 0 expected failures), 332 tests in the repo, all passing.
+- After QA round 2 and the merge of `dev`: 149 `odds_history` tests (62 probes, 0 expected failures), 365 tests in the repo, all passing.
 - Eight season-boundary checks caught (see the list above). Credit-guard drift tests pass. Recorded live 2026-27 pull: guard 108,051, account delta 108,051.
 - Ruff check and format check are clean. Data guard passed. Lockfile syncs with `uv sync --frozen` on uv 0.5.19.
 

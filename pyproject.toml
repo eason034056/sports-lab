@@ -2,10 +2,10 @@
 name = "sports-lab"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["infra"]
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/*", "infra"]
 
 [dependency-groups]
 dev = [
@@ -15,6 +15,7 @@ dev = [
 ]
 
 [tool.uv.sources]
+infra = { workspace = true }
 odds-history = { workspace = true }
 
 [tool.ruff]
@@ -34,6 +35,6 @@ select = [
 ignore = []
 
 [tool.pytest.ini_options]
-testpaths = ["packages", "scripts"]
+testpaths = ["packages", "scripts", "infra"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
