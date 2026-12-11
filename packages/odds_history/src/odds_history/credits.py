@@ -25,11 +25,14 @@ class CreditGuard:
     Spend is the movement of the account's ``x-requests-used`` counter since the run was
     anchored, so billed calls the run never got a result for (retried 5xx/429, timeouts)
     still count as soon as any later response shows the counter. A counter that moves
-    backwards, or a negative header, cannot shrink that total. Responses that carry no
-    counter fall back to ``x-requests-last`` (or the call estimate for ``record``).
-    Once a later response shows ``x-requests-used``, that counter replaces the fallback
-    so the same credits are not added twice. ``--max-account-used`` refuses the next
-    call when the counter is missing or not an integer.
+    backwards starts a new epoch: credits already observed stay banked, and usage after
+    the reset is added on top. A negative or non-integer ``x-requests-used`` is booked
+    from ``x-requests-last`` (or the call estimate) and the next check fails closed.
+    Responses that carry no counter fall back to ``x-requests-last`` (or the call
+    estimate for ``record``). Once a later response shows a usable ``x-requests-used``,
+    that counter replaces the fallback so the same credits are not added twice.
+    ``--max-account-used`` refuses the next call when the counter is missing or not an
+    integer.
     """
 
     def __init__(
@@ -45,6 +48,7 @@ class CreditGuard:
         self.account_used: int | None = None
         self._baseline: int | None = None
         self._unanchored = 0
+        self._banked_spent = 0
         self._bad_used = False
 
     @property
@@ -54,15 +58,24 @@ class CreditGuard:
             anchored = self.account_used - self._baseline
             if anchored < 0:
                 anchored = 0
-        return anchored + self._unanchored
+        return self._banked_spent + anchored + self._unanchored
+
+    def _raw_header(self, headers: Mapping[str, str], name: str) -> tuple[bool, object]:
+        """Case-insensitive header lookup. The bool is whether the name was present."""
+        target = name.lower()
+        for key, value in headers.items():
+            if key.lower() == target:
+                return True, value
+        return False, None
 
     def _nonnegative(self, headers: Mapping[str, str], name: str) -> int | None:
         """Header as a non-negative int. Negative and non-integer values are rejected."""
-        if name not in headers:
+        present, raw = self._raw_header(headers, name)
+        if not present:
             return None
-        value = _parse_int(headers[name])
+        value = _parse_int(raw)
         if value is None or value < 0:
-            if name == "x-requests-used" and value is not None and value < 0:
+            if name == "x-requests-used":
                 self._bad_used = True
             return None
         return value
@@ -80,8 +93,7 @@ class CreditGuard:
         """Raise CreditGuardStop if a call costing up to `estimate` is not allowed."""
         if self._bad_used:
             raise CreditGuardStop(
-                "x-requests-used was negative; refusing the next call so a reset cannot "
-                "refund credits already observed"
+                "x-requests-used was negative or not an integer; refusing the next call"
             )
         if self.max_credits is not None and self.spent + estimate > self.max_credits:
             raise CreditGuardStop(
@@ -108,10 +120,12 @@ class CreditGuard:
 
     def observe(self, headers: Mapping[str, str], fallback: int = 0) -> None:
         """Book any response, finished call or not. `fallback` is used if it shows no cost."""
+        present, _raw = self._raw_header(headers, "x-requests-used")
         used = self._nonnegative(headers, "x-requests-used")
         last = self._nonnegative(headers, "x-requests-last")
-        if used is None and "x-requests-used" in headers:
-            # Present but unusable (negative or not an integer): do not invent a delta.
+        if present and used is None:
+            # Present but unusable: book this call, and fail the next check closed.
+            self._add_unanchored(fallback if last is None else last)
             self._see_remaining(headers)
             return
         if used is not None:
@@ -121,25 +135,34 @@ class CreditGuard:
                 self.account_used = used
                 self._unanchored = 0
             elif self.account_used is not None and used < self.account_used:
-                # A mid-run quota reset must not refund credits this run already booked.
-                pass
+                # Quota reset: keep the pre-reset epoch, then count the new counter.
+                epoch = self.account_used - self._baseline
+                if epoch < 0:
+                    epoch = 0
+                self._banked_spent += epoch + self._unanchored
+                self._unanchored = 0
+                self._baseline = 0
+                self.account_used = used
             else:
                 self.account_used = used
                 # The account counter now includes calls previously booked from a fallback.
                 self._unanchored = 0
         else:
-            add = fallback if last is None else last
-            if add > 0:
-                self._unanchored += add
+            self._add_unanchored(fallback if last is None else last)
         self._see_remaining(headers)
+
+    def _add_unanchored(self, amount: int) -> None:
+        if amount > 0:
+            self._unanchored += amount
 
     def record(self, headers: Mapping[str, str], estimate: int) -> None:
         """Book a finished call: the real counter, else x-requests-last, else the estimate."""
         self.observe(headers, fallback=estimate)
 
     def _see_remaining(self, headers: Mapping[str, str]) -> None:
-        if "x-requests-remaining" not in headers:
+        present, raw = self._raw_header(headers, "x-requests-remaining")
+        if not present:
             return
-        remaining = _parse_int(headers["x-requests-remaining"])
+        remaining = _parse_int(raw)
         if remaining is not None:
             self.remaining = remaining

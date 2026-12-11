@@ -25,7 +25,7 @@ from .config import (
 )
 from .credits import CreditGuard, CreditGuardStop
 from .downloader import SeasonStats, download_events, pending_snapshots
-from .events import discover_events, load_cached_events
+from .events import MAX_STEP_DAYS, discover_events, load_cached_events
 
 DEFAULT_OUT = "/workspace/odds-history-raw"
 EXIT_OK, EXIT_PARTIAL, EXIT_USAGE, EXIT_GUARD, EXIT_API = 0, 1, 2, 3, 4
@@ -103,8 +103,8 @@ def main(
         err(f"ERROR: unknown season {unknown[0]}; choose from {', '.join(SEASONS)} or all")
         return EXIT_USAGE
 
-    if args.events_step_days <= 0:
-        err("ERROR: --events-step-days must be a positive integer")
+    if args.events_step_days <= 0 or args.events_step_days > MAX_STEP_DAYS:
+        err(f"ERROR: --events-step-days must be from 1 to {MAX_STEP_DAYS}")
         return EXIT_USAGE
     if args.start_date and args.end_date and args.start_date > args.end_date:
         err("ERROR: --start-date is after --end-date")
@@ -208,10 +208,13 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
             if not key:
                 err("ERROR: --fetch-events needs ODDS_API_KEY")
                 return EXIT_USAGE
-            # Stop before any socket when the cap cannot pay for one events call.
-            guard.check(EVENTS_CALL_COST)
+            # A cap below one events call stops before any socket, including /v4/sports.
+            if args.max_credits < EVENTS_CALL_COST:
+                guard.check(EVENTS_CALL_COST)
             client = _client(args, key, transport, sleep, guard)
+            # /v4/sports is free. Read the account counter before --max-account-used.
             guard.anchor(client.get("/v4/sports", {}, cost=0).headers)
+            guard.check(EVENTS_CALL_COST)
             fetching = True
         for season in seasons:
             start, end = window(season)
@@ -236,8 +239,12 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
                 events, cached, windows = load_cached_events(
                     out, season, start, end, args.events_step_days
                 )
-                note = f"{cached}/{windows} event-list windows cached"
-                known = windows > 0 and cached == windows
+                if windows == 0:
+                    note = "no days left in this season after the date limits"
+                    known = True
+                else:
+                    note = f"{cached}/{windows} event-list windows cached"
+                    known = cached == windows
                 if args.event_id:
                     events = [e for e in events if e.id in set(args.event_id)]
             if args.limit_games:
@@ -261,5 +268,8 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
     finally:
         if client:
             client.close()
-    say(f"total estimated credits: {_fmt(total)} (upper bound: cost counts returned markets only)")
+    say(
+        f"total estimated credits: {_fmt(total)} "
+        "(upper bound: 10 credits for every requested market and region)"
+    )
     return EXIT_OK

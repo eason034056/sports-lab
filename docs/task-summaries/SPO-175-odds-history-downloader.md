@@ -72,7 +72,7 @@ Local commands match the `python` and `data-guard` jobs, using uv 0.5.19 (the ve
 - `uv sync --frozen`
 - `uv run ruff check .`
 - `uv run ruff format --check .`
-- `uv run pytest` — 320 passed, including all 137 `odds_history` tests (50 of them are the QA probes, 0 expected failures)
+- `uv run pytest` — 332 passed, including all 149 `odds_history` tests (62 of them are the QA probes, 0 expected failures)
 - `python3 scripts/check_no_data.py .` — passed
 
 `qa-gate` stays red until the PR body has a checked `QA approved at <sha>` line for this head. That is the existing gate, not a failure of this package.
@@ -87,7 +87,18 @@ The review probes are in `packages/odds_history/tests/test_qa_probe_pr3.py` and 
 - An event id must match `^[A-Za-z0-9_-]+$` before it is used in a path or a URL. `--events-step-days` of 0 or less is rejected before any window is built.
 - Event rows without `sport_key` are dropped. A malformed row is skipped. A naive `commence_time` is read as UTC. `apiKey` and `api_key` query params are stripped; the key stays in the `x-api-key` header.
 
-Re-checked on this commit: `uv run ruff check .` and `uv run ruff format --check .` are clean, `uv run pytest` is 320 passed with 0 expected failures, and `python3 scripts/check_no_data.py .` passed.
+Re-checked on the QA round-1 commit: `uv run ruff check .` and `uv run ruff format --check .` are clean, `uv run pytest` is 320 passed with 0 expected failures, and `python3 scripts/check_no_data.py .` passed.
+
+## QA round 2
+
+The second-round probes are in `packages/odds_history/tests/test_qa_probe_pr3_r2.py` (12 cases, 0 expected failures).
+
+- A drop in `x-requests-used` banks the credits already observed and then counts the new counter, so a later rise cannot erase the pre-reset total.
+- An `x-requests-used` value that is not a non-negative integer (`100.5`, `1,000`, `nope`, empty) still books `x-requests-last` or the call estimate, and the next `check` stops.
+- A `--dry-run` whose dates clamp to zero days in the season prices 0 games. `--dry-run --fetch-events` reads `/v4/sports` before applying `--max-account-used`, and still refuses a `--max-credits` that cannot pay for one events call before opening a socket.
+- Query names `x-api-key` and `X-API-KEY` are stripped along with `apiKey`. `--events-step-days` must be from 1 to 366. The dry-run total says the estimate counts every requested market.
+
+Re-checked after this round: `uv run pytest` is 332 passed with 0 expected failures, ruff check and format check are clean, and `python3 scripts/check_no_data.py .` passed.
 
 ## Progress notes (for the docs PR)
 
@@ -100,11 +111,13 @@ Re-checked on this commit: `uv run ruff check .` and `uv run ruff format --check
 5. `build: register odds_history in the uv workspace` — package project file, root dev dependency, `uv.lock`.
 6. `docs: add the SPO-175 odds history downloader summary` — this file.
 7. QA round 1 — credit-guard retries, event-id containment, season-window validation, and the 50 probes.
+8. QA round 2 — quota-reset banking, unusable counters, empty date windows, and the 12 probes.
 
 ### Verification
 
 - First landing: 87 `odds_history` tests, 270 tests in the repo, all passing.
 - After QA round 1: 137 `odds_history` tests (50 probes, 0 expected failures), 320 tests in the repo, all passing.
+- After QA round 2: 149 `odds_history` tests (62 probes, 0 expected failures), 332 tests in the repo, all passing.
 - Eight season-boundary checks caught (see the list above). Credit-guard drift tests pass. Recorded live 2026-27 pull: guard 108,051, account delta 108,051.
 - Ruff check and format check are clean. Data guard passed. Lockfile syncs with `uv sync --frozen` on uv 0.5.19.
 

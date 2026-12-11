@@ -16,8 +16,9 @@ _KEY_PARAM = re.compile(r"(?i)(api[_-]?key=)[^&\s\"']+")
 
 
 def _is_key_param(name: str) -> bool:
-    """True for apiKey, api_key, and api-key query names."""
-    return name.lower().replace("-", "").replace("_", "") == "apikey"
+    """True for apiKey and x-api-key query names, with any mix of - and _."""
+    normalized = name.lower().replace("-", "").replace("_", "")
+    return normalized in {"apikey", "xapikey"}
 
 
 def _without_key_params(params: dict[str, str]) -> dict[str, str]:

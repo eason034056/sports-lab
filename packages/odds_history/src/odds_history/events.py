@@ -31,10 +31,13 @@ def parse_time(text: str) -> datetime:
     return parsed
 
 
+MAX_STEP_DAYS = 366
+
+
 def window_starts(start: date, end: date, step_days: int) -> list[datetime]:
     """Query moments (12:00Z of each step) covering start..end. Clamped to props history."""
-    if step_days <= 0:
-        raise ValueError(f"step_days must be positive, got {step_days}")
+    if step_days <= 0 or step_days > MAX_STEP_DAYS:
+        raise ValueError(f"step_days must be from 1 to {MAX_STEP_DAYS}, got {step_days}")
     start = max(start, PROPS_START.date())
     out = []
     day = start
