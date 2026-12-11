@@ -2,16 +2,18 @@
 
 import json
 
+FULL_SHA = "abc1234567890abcdef1234567890abcdef12340"
+
 
 def test_passes_when_qa_approved_exact_match(tmp_path):
-    """QA gate passes when body has checked box with exact sha match."""
+    """QA gate passes when body has checked box with the full head sha."""
     from check_qa_gate import check_qa_approval
 
     event_file = tmp_path / "event.json"
     event_data = {
         "pull_request": {
-            "body": "## Changes\nSome changes\n\n- [x] QA approved at abc1234\n",
-            "head": {"sha": "abc1234567890abcdef1234567890abcdef1234"},
+            "body": f"## Changes\nSome changes\n\n- [x] QA approved at {FULL_SHA}\n",
+            "head": {"sha": FULL_SHA},
         }
     }
     event_file.write_text(json.dumps(event_data))
@@ -21,20 +23,20 @@ def test_passes_when_qa_approved_exact_match(tmp_path):
 
 
 def test_passes_when_qa_approved_prefix_match(tmp_path):
-    """QA gate passes when body sha is a prefix of head sha."""
+    """A short prefix is not enough, because it collides across commits."""
     from check_qa_gate import check_qa_approval
 
     event_file = tmp_path / "event.json"
     event_data = {
         "pull_request": {
             "body": "- [x] QA approved at abc1234567\n",
-            "head": {"sha": "abc1234567890abcdef1234567890abcdef1234"},
+            "head": {"sha": FULL_SHA},
         }
     }
     event_file.write_text(json.dumps(event_data))
 
     result = check_qa_approval(str(event_file))
-    assert result is True
+    assert result is False
 
 
 def test_passes_case_insensitive_uppercase_x(tmp_path):
@@ -44,8 +46,8 @@ def test_passes_case_insensitive_uppercase_x(tmp_path):
     event_file = tmp_path / "event.json"
     event_data = {
         "pull_request": {
-            "body": "- [X] QA approved at abc1234\n",
-            "head": {"sha": "abc1234567890abcdef1234567890abcdef1234"},
+            "body": f"- [X] QA approved at {FULL_SHA}\n",
+            "head": {"sha": FULL_SHA},
         }
     }
     event_file.write_text(json.dumps(event_data))
@@ -61,8 +63,8 @@ def test_passes_case_insensitive_sha(tmp_path):
     event_file = tmp_path / "event.json"
     event_data = {
         "pull_request": {
-            "body": "- [x] QA approved at ABC1234\n",
-            "head": {"sha": "abc1234567890abcdef1234567890abcdef1234"},
+            "body": f"- [x] QA approved at {FULL_SHA.upper()}\n",
+            "head": {"sha": FULL_SHA},
         }
     }
     event_file.write_text(json.dumps(event_data))
@@ -76,7 +78,7 @@ def test_passes_with_full_sha(tmp_path):
     from check_qa_gate import check_qa_approval
 
     event_file = tmp_path / "event.json"
-    full_sha = "abc1234567890abcdef1234567890abcdef1234"
+    full_sha = FULL_SHA
     event_data = {
         "pull_request": {
             "body": f"- [x] QA approved at {full_sha}\n",

@@ -162,7 +162,8 @@ def test_fails_on_odds_api_key_secret(tmp_path):
 
     violations = check_tree(tmp_path)
     assert len(violations) > 0
-    assert any("secret" in v.lower() and "ODDS_API_KEY" in v for v in violations)
+    assert any("API key" in v for v in violations)
+    assert all("a1b2c3d4" not in v for v in violations)
 
 
 def test_fails_on_balldontlie_key_secret(tmp_path):
@@ -174,7 +175,8 @@ def test_fails_on_balldontlie_key_secret(tmp_path):
 
     violations = check_tree(tmp_path)
     assert len(violations) > 0
-    assert any("secret" in v.lower() and "BALLDONTLIE" in v for v in violations)
+    assert any("API key" in v for v in violations)
+    assert all("12345678" not in v for v in violations)
 
 
 def test_fails_on_aws_key(tmp_path):
@@ -186,7 +188,8 @@ def test_fails_on_aws_key(tmp_path):
 
     violations = check_tree(tmp_path)
     assert len(violations) > 0
-    assert any("secret" in v.lower() and "AKIA" in v for v in violations)
+    assert any("AWS access key" in v for v in violations)
+    assert all("IOSFODNN7EXAMPLE" not in v for v in violations)
 
 
 def test_fails_on_postgres_dsn(tmp_path):
@@ -199,7 +202,8 @@ def test_fails_on_postgres_dsn(tmp_path):
 
     violations = check_tree(tmp_path)
     assert len(violations) > 0
-    assert any("secret" in v.lower() and "postgres" in v.lower() for v in violations)
+    assert any("PostgreSQL DSN" in v for v in violations)
+    assert all("pass123" not in v for v in violations)
 
 
 def test_fails_on_private_key(tmp_path):
