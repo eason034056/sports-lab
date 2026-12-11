@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import time
 from collections.abc import Callable
@@ -12,6 +13,16 @@ import httpx
 
 BASE_URL = "https://api.the-odds-api.com"
 _KEY_PARAM = re.compile(r"(?i)(api[_-]?key=)[^&\s\"']+")
+
+
+def _is_key_param(name: str) -> bool:
+    """True for apiKey, api_key, and api-key query names."""
+    return name.lower().replace("-", "").replace("_", "") == "apikey"
+
+
+def _without_key_params(params: dict[str, str]) -> dict[str, str]:
+    """Drop caller-supplied key query params. The key travels in the header only."""
+    return {key: value for key, value in params.items() if not _is_key_param(key)}
 
 
 class ApiError(Exception):
@@ -26,6 +37,20 @@ class AuthError(ApiError):
 
 class RetryExhausted(Exception):
     """429/5xx/network errors persisted through every allowed retry."""
+
+
+def _callback_takes_cost(callback: Callable[..., None]) -> bool:
+    """True when the error callback can accept the call estimate after the headers."""
+    try:
+        signature = inspect.signature(callback)
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        param
+        for param in signature.parameters.values()
+        if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 2
 
 
 def mask_secrets(text: str, key: str | None) -> str:
@@ -56,7 +81,8 @@ class OddsClient:
         timeout: float = 30.0,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
-        on_error_response: Callable[[dict[str, str]], None] | None = None,
+        on_error_response: Callable[..., None] | None = None,
+        before_attempt: Callable[[int], None] | None = None,
     ):
         self._key = api_key
         self._http = httpx.Client(
@@ -72,9 +98,13 @@ class OddsClient:
         self._sleep = sleep
         self._clock = clock
         self._last: float | None = None
-        # Called with the quota headers of every failed HTTP response, retried or fatal:
-        # the API may bill a call even though the client never gets a result for it.
+        # Called with the quota headers of every failed attempt, retried or fatal,
+        # including timeouts. The API may bill a call the client never gets a result for.
+        # A second argument, when the callback accepts one, is the call's credit estimate.
         self._on_error_response = on_error_response
+        # Called with that estimate before each retry, so a billed 429/5xx cannot continue
+        # after the cap is already spent.
+        self._before_attempt = before_attempt
 
     def close(self) -> None:
         self._http.close()
@@ -96,7 +126,18 @@ class OddsClient:
     def _mask(self, text: str) -> str:
         return mask_secrets(text, self._key)
 
-    def get(self, path: str, params: dict[str, str]) -> Response:
+    def _note_error(self, headers: dict[str, str], cost: int) -> None:
+        """Hand a failed attempt to the guard. Pass `cost` when the callback can book it."""
+        callback = self._on_error_response
+        if callback is None:
+            return
+        if _callback_takes_cost(callback):
+            callback(headers, cost)
+        else:
+            callback(headers)
+
+    def get(self, path: str, params: dict[str, str], *, cost: int = 0) -> Response:
+        params = _without_key_params(params)
         last_problem = "no attempt made"
         for attempt in range(self._max_retries + 1):
             self._throttle()
@@ -105,10 +146,12 @@ class OddsClient:
                 resp = self._http.get(path, params=params)
             except httpx.TransportError as exc:
                 last_problem = self._mask(f"network error: {type(exc).__name__}")
+                # No response headers: the guard falls back to the call estimate.
+                self._note_error({}, cost)
             else:
                 self._last = self._clock()
-                if resp.status_code >= 400 and self._on_error_response:
-                    self._on_error_response({k.lower(): v for k, v in resp.headers.items()})
+                if resp.status_code >= 400:
+                    self._note_error({k.lower(): v for k, v in resp.headers.items()}, cost)
                 if resp.status_code == 429 or resp.status_code >= 500:
                     last_problem = f"HTTP {resp.status_code}"
                     retry_after = resp.headers.get("retry-after")
@@ -125,6 +168,8 @@ class OddsClient:
                     headers = {k.lower(): v for k, v in resp.headers.items()}
                     return Response(body, headers, resp.status_code)
             if attempt < self._max_retries:
+                if self._before_attempt is not None:
+                    self._before_attempt(cost)
                 self._sleep(self._backoff(attempt, retry_after))
         raise RetryExhausted(
             f"gave up after {self._max_retries} retries on {path} ({last_problem})"

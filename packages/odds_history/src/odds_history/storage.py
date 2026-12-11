@@ -2,17 +2,33 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
+_SAFE_EVENT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def is_safe_event_id(event_id: str) -> bool:
+    """True when `event_id` is a single path segment and cannot retarget a URL."""
+    return isinstance(event_id, str) and _SAFE_EVENT_ID.fullmatch(event_id) is not None
+
+
+def event_id_dirname(event_id: str) -> str:
+    """Directory name that stays inside the season folder for any event id."""
+    if is_safe_event_id(event_id):
+        return event_id
+    digest = hashlib.sha256(str(event_id).encode("utf-8", "replace")).hexdigest()[:16]
+    return f"rejected-{digest}"
 
 
 def snapshot_path(out: Path, sport: str, season: str, event_id: str, label: str) -> Path:
-    return Path(out) / sport / season / event_id / f"{label}.json"
+    return Path(out) / sport / season / event_id_dirname(event_id) / f"{label}.json"
 
 
 def events_cache_path(out: Path, sport: str, season: str, day: str, step_days: int) -> Path:

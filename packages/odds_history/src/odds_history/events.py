@@ -24,11 +24,17 @@ def iso(dt: datetime) -> str:
 
 
 def parse_time(text: str) -> datetime:
-    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    """Parse an API timestamp. A naive value is UTC."""
+    parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
 
 
 def window_starts(start: date, end: date, step_days: int) -> list[datetime]:
     """Query moments (12:00Z of each step) covering start..end. Clamped to props history."""
+    if step_days <= 0:
+        raise ValueError(f"step_days must be positive, got {step_days}")
     start = max(start, PROPS_START.date())
     out = []
     day = start
@@ -45,12 +51,24 @@ def window_end(query: datetime, step_days: int) -> datetime:
 
 def _events_from(body: dict, lo: datetime, hi: datetime) -> list[Event]:
     """Events of one window. Anything tipping off outside it is dropped, whatever the API sent."""
-    events = (
-        Event(e["id"], parse_time(e["commence_time"]))
-        for e in body.get("data", [])
-        if e.get("sport_key", SPORT) == SPORT
-    )
-    return [e for e in events if lo <= e.commence_time <= hi]
+    found: list[Event] = []
+    for row in body.get("data", []):
+        if not isinstance(row, dict):
+            continue
+        # Missing sport_key is not NBA. A bad row must not drop the rest of the window.
+        if row.get("sport_key") != SPORT:
+            continue
+        event_id = row.get("id")
+        raw_tip = row.get("commence_time")
+        if not isinstance(event_id, str) or not event_id or not isinstance(raw_tip, str):
+            continue
+        try:
+            tip = parse_time(raw_tip)
+        except (TypeError, ValueError):
+            continue
+        if lo <= tip <= hi:
+            found.append(Event(event_id, tip))
+    return found
 
 
 def _select(
@@ -113,6 +131,7 @@ def discover_events(
                     "commenceTimeTo": iso(end_of_window),
                     "dateFormat": "iso",
                 },
+                cost=EVENTS_CALL_COST,
             )
             guard.record(resp.headers, EVENTS_CALL_COST)
             if on_call:

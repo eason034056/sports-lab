@@ -52,6 +52,8 @@ def pending_snapshots(
             if at < PROPS_START or at > now:
                 continue
             path = storage.snapshot_path(out, SPORT, season, ev.id, point_label(h))
+            if not storage.is_safe_event_id(ev.id):
+                continue
             if storage.read_valid_snapshot(path, ev.id) is None:
                 n += 1
     return n
@@ -72,6 +74,11 @@ def download_events(
     stats = SeasonStats(games=len(events))
     estimate = call_cost(markets, regions)
     for ev in events:
+        if not storage.is_safe_event_id(ev.id):
+            stats.failed += 1
+            stats.failures.append(f"{ev.id}: unsafe event id")
+            log(f"skipped unsafe event id {ev.id}")
+            continue
         for h in offsets:
             label = point_label(h)
             path = storage.snapshot_path(out, SPORT, season, ev.id, label)
@@ -97,6 +104,7 @@ def download_events(
                         "oddsFormat": ODDS_FORMAT,
                         "dateFormat": DATE_FORMAT,
                     },
+                    cost=estimate,
                 )
             except ApiError as exc:
                 if exc.status in (401, 403):

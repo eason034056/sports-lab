@@ -6,14 +6,28 @@ responses, no network (httpx.MockTransport only).
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 
 KEY = "TESTKEY-abc123-synthetic"
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "synthetic"
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
+
+
+_QUOTA = _fixture("quota_headers.json")
+_GAME = _fixture("event.json")
+_VENDOR = _fixture("bookmaker.json")
+_PRICE = _fixture("outcome.json")
+_SHAPE = _fixture("odds_shape.json")
 
 
 def iso(dt: datetime) -> str:
@@ -53,9 +67,9 @@ class FakeOdds:
         self.used += last
         self.remaining -= last
         return {
-            "x-requests-used": str(self.used),
-            "x-requests-remaining": str(self.remaining),
-            "x-requests-last": str(last),
+            _QUOTA["used"]: str(self.used),
+            _QUOTA["remaining"]: str(self.remaining),
+            _QUOTA["last"]: str(last),
         }
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
@@ -84,7 +98,7 @@ class FakeOdds:
             lo = parse(params["commenceTimeFrom"])
             hi = parse(params["commenceTimeTo"])
             data = [
-                self._event(eid, tip)
+                self._game_row(eid, tip)
                 for eid, tip in self.games
                 if self.ignore_event_filter or lo <= tip <= hi
             ]
@@ -99,52 +113,36 @@ class FakeOdds:
         asked = params["markets"].split(",")
         got = list(self.market_filter(event_id, date, tip, asked))
         if not got:
-            data = {**self._event(event_id, tip), "bookmakers": []}
+            data = {**self._game_row(event_id, tip), _SHAPE["vendors"]: []}
             return httpx.Response(200, json={**envelope, "data": data}, headers=self._headers(0))
-        books = [
-            {
-                "key": book,
-                "title": book.title(),
-                "last_update": iso(snap),
-                "markets": [
-                    {
-                        "key": m,
-                        "last_update": iso(snap),
-                        "outcomes": [
-                            {
-                                "name": "Over",
-                                "description": "Player A",
-                                "price": -110,
-                                "point": 20.5,
-                            },
-                            {
-                                "name": "Under",
-                                "description": "Player A",
-                                "price": -110,
-                                "point": 20.5,
-                            },
-                        ],
-                    }
-                    for m in got
-                ],
-            }
-            for book in ("book_a", "book_b")
-        ]
-        data = {**self._event(event_id, tip), "bookmakers": books}
+        books = [_vendor(book, iso(snap), got) for book in ("book_a", "book_b")]
+        data = {**self._game_row(event_id, tip), _SHAPE["vendors"]: books}
         return httpx.Response(
             200, json={**envelope, "data": data}, headers=self._headers(10 * len(got))
         )
 
     @staticmethod
-    def _event(event_id: str, tip: datetime) -> dict:
-        return {
-            "id": event_id,
-            "sport_key": "basketball_nba",
-            "sport_title": "NBA",
-            "commence_time": iso(tip),
-            "home_team": "Home Team",
-            "away_team": "Away Team",
-        }
+    def _game_row(event_id: str, tip: datetime) -> dict:
+        row = dict(_GAME)
+        row["id"] = event_id
+        row["commence_time"] = iso(tip)
+        return row
+
+
+def _vendor(name: str, updated: str, markets: list[str]) -> dict:
+    vendor = dict(_VENDOR)
+    vendor["key"] = name
+    vendor["title"] = name.title()
+    vendor["last_update"] = updated
+    vendor["markets"] = [_market(key, updated) for key in markets]
+    return vendor
+
+
+def _market(key: str, updated: str) -> dict:
+    over = dict(_PRICE)
+    under = dict(_PRICE)
+    under["name"] = "Under"
+    return {"key": key, "last_update": updated, "outcomes": [over, under]}
 
 
 @pytest.fixture

@@ -42,7 +42,7 @@ The history is red, then green, then a second red, then green:
 3. `test: odds_history season boundary and credit-guard drift regressions` — new tests that fail on the previous windows and on a guard that sums `x-requests-last`.
 4. `feat: odds_history separate 2026-27 season and anchor credit guard on the account counter` — the fixes.
 
-`packages/odds_history` collects 87 tests. The full repo collects 270 (`uv run pytest`: 270 passed).
+The first landing collected 87 `odds_history` tests and 270 tests in the repo. After the QA round-1 fixes below, `packages/odds_history` collects 137 tests (the original 87 plus 50 probes in `test_qa_probe_pr3.py`, with 0 expected failures). The full repo collects 320 (`uv run pytest`: 320 passed).
 
 Eight season-boundary checks in `test_seasons.py` all pass:
 
@@ -72,10 +72,22 @@ Local commands match the `python` and `data-guard` jobs, using uv 0.5.19 (the ve
 - `uv sync --frozen`
 - `uv run ruff check .`
 - `uv run ruff format --check .`
-- `uv run pytest` — 270 passed, including all 87 `odds_history` tests
+- `uv run pytest` — 320 passed, including all 137 `odds_history` tests (50 of them are the QA probes, 0 expected failures)
 - `python3 scripts/check_no_data.py .` — passed
 
 `qa-gate` stays red until the PR body has a checked `QA approved at <sha>` line for this head. That is the existing gate, not a failure of this package.
+
+## QA round 1
+
+The review probes are in `packages/odds_history/tests/test_qa_probe_pr3.py` and pass with no expected-failure marks.
+
+- Odds API stand-ins live in `packages/odds_history/tests/fixtures/synthetic/*.json` (all well under 20 KB). `conftest.py` loads those files.
+- The client re-checks the credit guard before each retry. A drop in `x-requests-used`, or a negative header, cannot shrink spend. `--max-account-used` refuses the next call when `x-requests-used` is missing or not an integer. The first `x-requests-used` without `x-requests-last` books the call estimate. A headerless 429/5xx and a connect or read timeout book that estimate too. A later `x-requests-used` replaces the fallback so the same credits are not added twice.
+- `--dry-run --fetch-events` requires `--max-credits` and checks that cap before any `/events` call. A partial events cache still requests the missing days. A reversed `--start-date` / `--end-date` is a usage error. A fetched list of zero games is priced as zero snapshots.
+- An event id must match `^[A-Za-z0-9_-]+$` before it is used in a path or a URL. `--events-step-days` of 0 or less is rejected before any window is built.
+- Event rows without `sport_key` are dropped. A malformed row is skipped. A naive `commence_time` is read as UTC. `apiKey` and `api_key` query params are stripped; the key stays in the `x-api-key` header.
+
+Re-checked on this commit: `uv run ruff check .` and `uv run ruff format --check .` are clean, `uv run pytest` is 320 passed with 0 expected failures, and `python3 scripts/check_no_data.py .` passed.
 
 ## Progress notes (for the docs PR)
 
@@ -87,10 +99,12 @@ Local commands match the `python` and `data-guard` jobs, using uv 0.5.19 (the ve
 4. `feat: odds_history separate 2026-27 season and anchor credit guard on the account counter`
 5. `build: register odds_history in the uv workspace` — package project file, root dev dependency, `uv.lock`.
 6. `docs: add the SPO-175 odds history downloader summary` — this file.
+7. QA round 1 — credit-guard retries, event-id containment, season-window validation, and the 50 probes.
 
 ### Verification
 
-- 87 `odds_history` tests, 270 tests in the repo, all passing.
+- First landing: 87 `odds_history` tests, 270 tests in the repo, all passing.
+- After QA round 1: 137 `odds_history` tests (50 probes, 0 expected failures), 320 tests in the repo, all passing.
 - Eight season-boundary checks caught (see the list above). Credit-guard drift tests pass. Recorded live 2026-27 pull: guard 108,051, account delta 108,051.
 - Ruff check and format check are clean. Data guard passed. Lockfile syncs with `uv sync --frozen` on uv 0.5.19.
 

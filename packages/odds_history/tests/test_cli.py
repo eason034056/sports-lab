@@ -102,6 +102,8 @@ def test_dry_run_fetch_events_flag_is_the_only_way_to_spend_credits(
             *window,
             "--dry-run",
             "--fetch-events",
+            "--max-credits",
+            "100000",
             "--rate-per-sec",
             "1000",
         ],

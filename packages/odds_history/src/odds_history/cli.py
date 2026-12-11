@@ -15,6 +15,7 @@ import httpx
 from .client import ApiError, OddsClient, RetryExhausted, mask_secrets
 from .config import (
     ASSUMED_GAMES_PER_SEASON,
+    EVENTS_CALL_COST,
     MARKETS,
     OFFSET_HOURS,
     REGIONS,
@@ -102,6 +103,13 @@ def main(
         err(f"ERROR: unknown season {unknown[0]}; choose from {', '.join(SEASONS)} or all")
         return EXIT_USAGE
 
+    if args.events_step_days <= 0:
+        err("ERROR: --events-step-days must be a positive integer")
+        return EXIT_USAGE
+    if args.start_date and args.end_date and args.start_date > args.end_date:
+        err("ERROR: --start-date is after --end-date")
+        return EXIT_USAGE
+
     def window(season: str) -> tuple[date, date]:
         return season_window(season, args.start_date, args.end_date)
 
@@ -119,7 +127,8 @@ def main(
     client = _client(args, key, transport, sleep, guard)
     code = EXIT_OK
     try:
-        guard.anchor(client.get("/v4/sports", {}).headers)  # free: reads the account counter
+        # /v4/sports is free and reads the account counter before any paid call.
+        guard.anchor(client.get("/v4/sports", {}, cost=0).headers)
         for season in seasons:
             start, end = window(season)
             events = discover_events(
@@ -166,7 +175,9 @@ def _client(args, key, transport, sleep, guard: CreditGuard | None = None) -> Od
         min_interval=1.0 / args.rate_per_sec if args.rate_per_sec > 0 else 0.0,
         max_retries=args.max_retries,
         sleep=sleep,
+        # Headerless failures are booked at the call estimate. Retries re-check the cap.
         on_error_response=guard.observe if guard else None,
+        before_attempt=guard.check if guard else None,
     )
 
 
@@ -188,18 +199,24 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
     guard = CreditGuard(args.max_credits, args.min_remaining, args.max_account_used)
     client = None
     total = 0
+    fetching = False
     try:
+        if args.fetch_events:
+            if args.max_credits is None:
+                err("ERROR: --max-credits is required when --fetch-events spends credits")
+                return EXIT_USAGE
+            if not key:
+                err("ERROR: --fetch-events needs ODDS_API_KEY")
+                return EXIT_USAGE
+            # Stop before any socket when the cap cannot pay for one events call.
+            guard.check(EVENTS_CALL_COST)
+            client = _client(args, key, transport, sleep, guard)
+            guard.anchor(client.get("/v4/sports", {}, cost=0).headers)
+            fetching = True
         for season in seasons:
             start, end = window(season)
-            events, cached, windows = load_cached_events(
-                out, season, start, end, args.events_step_days
-            )
-            note = f"{cached}/{windows} event-list windows cached"
-            if cached == 0 and args.fetch_events:
-                if not key:
-                    err("ERROR: --fetch-events needs ODDS_API_KEY")
-                    return EXIT_USAGE
-                client = client or _client(args, key, transport, sleep, guard)
+            if fetching:
+                assert client is not None
                 say(f"{season}: fetching event lists (events endpoint, 1 credit per call)")
                 events = discover_events(
                     client,
@@ -214,11 +231,18 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
                     event_ids=args.event_id,
                 )
                 note = "event list fetched from the events endpoint"
-            elif args.event_id:
-                events = [e for e in events if e.id in set(args.event_id)]
+                known = True
+            else:
+                events, cached, windows = load_cached_events(
+                    out, season, start, end, args.events_step_days
+                )
+                note = f"{cached}/{windows} event-list windows cached"
+                known = windows > 0 and cached == windows
+                if args.event_id:
+                    events = [e for e in events if e.id in set(args.event_id)]
             if args.limit_games:
                 events = events[: args.limit_games]
-            if events:
+            if known or events:
                 left = pending_snapshots(out, season, events, clock())
                 games = f"{len(events)} games ({note})"
             else:
