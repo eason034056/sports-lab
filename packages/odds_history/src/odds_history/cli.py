@@ -1,0 +1,230 @@
+"""Command line: python -m odds_history download ..."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import httpx
+
+from .client import ApiError, OddsClient, RetryExhausted, mask_secrets
+from .config import (
+    ASSUMED_GAMES_PER_SEASON,
+    MARKETS,
+    OFFSET_HOURS,
+    REGIONS,
+    SEASONS,
+    call_cost,
+)
+from .credits import CreditGuard, CreditGuardStop
+from .downloader import SeasonStats, download_events, pending_snapshots
+from .events import discover_events, load_cached_events
+
+DEFAULT_OUT = "/workspace/odds-history-raw"
+EXIT_OK, EXIT_PARTIAL, EXIT_USAGE, EXIT_GUARD, EXIT_API = 0, 1, 2, 3, 4
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="odds_history")
+    sub = parser.add_subparsers(dest="command", required=True)
+    dl = sub.add_parser("download", help="download historical player-props snapshots")
+    dl.add_argument(
+        "--season",
+        action="append",
+        required=True,
+        help="2023-24, 2024-25, 2025-26 or all (repeatable)",
+    )
+    dl.add_argument("--out", default=DEFAULT_OUT, help="raw data directory (outside git)")
+    dl.add_argument("--limit-games", type=int)
+    dl.add_argument("--event-id", action="append", default=[])
+    dl.add_argument("--start-date", type=date.fromisoformat)
+    dl.add_argument("--end-date", type=date.fromisoformat)
+    dl.add_argument("--events-step-days", type=int, default=1)
+    dl.add_argument("--dry-run", action="store_true", help="no paid calls; print an estimate")
+    dl.add_argument(
+        "--fetch-events",
+        action="store_true",
+        help="with --dry-run: allow the cheap events endpoint (1 credit per call)",
+    )
+    dl.add_argument("--max-credits", type=int, help="hard cap on credits spent in this run")
+    dl.add_argument(
+        "--min-remaining",
+        type=int,
+        default=0,
+        help="stop before remaining credits would fall below this",
+    )
+    dl.add_argument("--rate-per-sec", type=float, default=1.0)
+    dl.add_argument("--max-retries", type=int, default=4)
+    return parser
+
+
+def _fmt(n: int) -> str:
+    return f"{n:,}"
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    transport: httpx.BaseTransport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    now: datetime | None = None,
+) -> int:
+    env = os.environ if env is None else env
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    clock = (lambda: now) if now else (lambda: datetime.now(UTC))
+    out = Path(args.out)
+    key = env.get("ODDS_API_KEY", "")
+
+    def say(msg: str) -> None:
+        print(mask_secrets(msg, key))
+
+    def err(msg: str) -> None:
+        print(mask_secrets(msg, key), file=sys.stderr)
+
+    seasons = list(SEASONS) if "all" in args.season else args.season
+    unknown = [s for s in seasons if s not in SEASONS]
+    if unknown:
+        err(f"ERROR: unknown season {unknown[0]}; choose from {', '.join(SEASONS)} or all")
+        return EXIT_USAGE
+
+    def window(season: str) -> tuple[date, date]:
+        first, last = SEASONS[season]
+        return args.start_date or first, args.end_date or last or clock().date()
+
+    if args.dry_run:
+        return _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
+
+    if args.max_credits is None:
+        err("ERROR: --max-credits is required for a real download")
+        return EXIT_USAGE
+    if not key:
+        err("ERROR: ODDS_API_KEY is not set in the environment")
+        return EXIT_USAGE
+
+    client = _client(args, key, transport, sleep)
+    guard = CreditGuard(args.max_credits, args.min_remaining)
+    code = EXIT_OK
+    try:
+        for season in seasons:
+            start, end = window(season)
+            events = discover_events(
+                client,
+                guard,
+                out,
+                season,
+                start,
+                end,
+                args.events_step_days,
+                clock,
+                limit=args.limit_games,
+                event_ids=args.event_id,
+            )
+            say(f"{season}: {len(events)} games found")
+            stats = SeasonStats()
+            try:
+                stats = download_events(client, guard, out, season, events, clock, log=say)
+            finally:
+                _season_summary(say, season, stats)
+            if stats.failed:
+                code = EXIT_PARTIAL
+    except CreditGuardStop as exc:
+        err(f"STOPPED by credit guard: {exc}")
+        code = EXIT_GUARD
+    except (RetryExhausted, ApiError) as exc:
+        err(f"ERROR: {exc}")
+        code = EXIT_API
+    finally:
+        client.close()
+        remaining = "unknown" if guard.remaining is None else _fmt(guard.remaining)
+        say(f"credits used this run: {_fmt(guard.spent)} (remaining: {remaining})")
+    return code
+
+
+def _client(args, key, transport, sleep) -> OddsClient:
+    return OddsClient(
+        key,
+        transport=transport,
+        min_interval=1.0 / args.rate_per_sec if args.rate_per_sec > 0 else 0.0,
+        max_retries=args.max_retries,
+        sleep=sleep,
+    )
+
+
+def _season_summary(say, season: str, s: SeasonStats) -> None:
+    say(
+        f"{season}: fetched {s.fetched}, skipped {s.skipped} already saved, "
+        f"{s.before_props_start} before props history, {s.in_future} in the future, "
+        f"{s.failed} failed"
+    )
+
+
+def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err) -> int:
+    per_call = call_cost(MARKETS, REGIONS)
+    per_game = per_call * len(OFFSET_HOURS)
+    say(
+        f"dry run: {len(MARKETS)} markets x {len(REGIONS)} region x 10 credits = {per_call} per "
+        f"snapshot; {len(OFFSET_HOURS)} snapshots per game = {per_game} credits per game"
+    )
+    guard = CreditGuard(args.max_credits, args.min_remaining)
+    client = None
+    total = 0
+    try:
+        for season in seasons:
+            start, end = window(season)
+            events, cached, windows = load_cached_events(
+                out, season, start, end, args.events_step_days
+            )
+            note = f"{cached}/{windows} event-list windows cached"
+            if cached == 0 and args.fetch_events:
+                if not key:
+                    err("ERROR: --fetch-events needs ODDS_API_KEY")
+                    return EXIT_USAGE
+                client = client or _client(args, key, transport, sleep)
+                say(f"{season}: fetching event lists (events endpoint, 1 credit per call)")
+                events = discover_events(
+                    client,
+                    guard,
+                    out,
+                    season,
+                    start,
+                    end,
+                    args.events_step_days,
+                    clock,
+                    limit=args.limit_games,
+                    event_ids=args.event_id,
+                )
+                note = "event list fetched from the events endpoint"
+            elif args.event_id:
+                events = [e for e in events if e.id in set(args.event_id)]
+            if args.limit_games:
+                events = events[: args.limit_games]
+            if events:
+                left = pending_snapshots(out, season, events, clock())
+                games = f"{len(events)} games ({note})"
+            else:
+                games_n = args.limit_games or ASSUMED_GAMES_PER_SEASON
+                left = games_n * len(OFFSET_HOURS)
+                games = f"assumed {games_n} games (no cached event list)"
+            cost = left * per_call
+            total += cost
+            say(f"{season}: {games}, {left} snapshots left to fetch, ~{_fmt(cost)} credits")
+    except CreditGuardStop as exc:
+        err(f"STOPPED by credit guard: {exc}")
+        return EXIT_GUARD
+    except (RetryExhausted, ApiError) as exc:
+        err(f"ERROR: {exc}")
+        return EXIT_API
+    finally:
+        if client:
+            client.close()
+    say(f"total estimated credits: {_fmt(total)} (upper bound: cost counts returned markets only)")
+    return EXIT_OK

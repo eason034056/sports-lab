@@ -1,6 +1,5 @@
 import httpx
 import pytest
-
 from odds_history.client import ApiError, AuthError, OddsClient, RetryExhausted, mask_secrets
 
 KEY = "SECRET-KEY-123"

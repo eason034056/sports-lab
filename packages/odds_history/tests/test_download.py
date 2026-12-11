@@ -137,8 +137,8 @@ def test_empty_snapshot_is_saved_so_it_is_not_asked_again(run_cli, fake, tmp_pat
 
 def test_snapshots_before_props_history_or_in_the_future_are_skipped(run_cli, fake, tmp_path):
     fake.games = [
-        ("old00001", parse("2023-05-03T08:00:00Z")),  # T-12h is before 2023-05-03T05:30Z
-        ("future01", NOW + timedelta(hours=2)),  # T-1h is in the future, T-3h too
+        ("old00001", parse("2023-05-03T12:30:00Z")),  # T-12h is before 2023-05-03T05:30Z
+        ("future01", NOW + timedelta(hours=4)),  # T-3h and T-1h are still in the future
     ]
     code, out, _ = run_cli(
         "--season",
@@ -174,7 +174,7 @@ def test_event_list_is_cached_on_disk(run_cli, fake, window):
     run_cli(*window, "--max-credits", "100000", "--limit-games", "1")
     n_events = len(fake.event_calls)
     assert n_events >= 1
-    run_cli(*window, "--max-credits", "100000")
+    run_cli(*window, "--max-credits", "100000", "--limit-games", "1")
     assert len(fake.event_calls) == n_events
 
 

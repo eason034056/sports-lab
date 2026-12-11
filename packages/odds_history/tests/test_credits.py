@@ -1,5 +1,4 @@
 import pytest
-
 from odds_history.credits import CreditGuard, CreditGuardStop
 
 
@@ -36,9 +35,9 @@ def test_missing_cost_header_falls_back_to_the_estimate():
 
 def test_stops_when_remaining_would_fall_below_the_floor():
     g = CreditGuard(max_credits=10_000, min_remaining=500)
-    g.record({"x-requests-last": "100", "x-requests-remaining": "650"}, 100)
+    g.record({"x-requests-last": "100", "x-requests-remaining": "550"}, 100)
     with pytest.raises(CreditGuardStop, match="min-remaining"):
-        g.check(100)  # 650 - 100 < 500
+        g.check(100)  # 550 - 100 < 500
 
 
 def test_stops_when_already_below_the_floor():

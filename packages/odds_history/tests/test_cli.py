@@ -1,5 +1,4 @@
 import httpx
-
 from conftest import KEY
 from odds_history.cli import main
 

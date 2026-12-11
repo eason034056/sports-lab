@@ -12,7 +12,6 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-
 KEY = "TESTKEY-abc123-synthetic"
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 
