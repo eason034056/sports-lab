@@ -11,7 +11,11 @@ members = ["packages/*"]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.8.0",
+    "odds-history",
 ]
+
+[tool.uv.sources]
+odds-history = { workspace = true }
 
 [tool.ruff]
 line-length = 100
