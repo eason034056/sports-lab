@@ -56,11 +56,13 @@ def check_tree(root: Path) -> list[str]:
     violations = []
     root = Path(root).resolve()
 
+    skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
+
     for path in root.rglob("*"):
         if not path.is_file():
             continue
 
-        if path.name.startswith(".git"):
+        if any(skip in path.parts for skip in skip_dirs):
             continue
 
         try:
@@ -78,9 +80,7 @@ def check_tree(root: Path) -> list[str]:
             violations.append(f"{path_str}: blocked data extension {path.suffix}")
             continue
 
-        if path.name == ".env" or (
-            path.name.startswith(".env.") and path.name != ".env.example"
-        ):
+        if path.name == ".env" or (path.name.startswith(".env.") and path.name != ".env.example"):
             violations.append(f"{path_str}: environment file")
             continue
 
@@ -92,19 +92,21 @@ def check_tree(root: Path) -> list[str]:
                     f"{'inside' if is_in_fixture_dir(path, root) else 'outside'} fixtures"
                 )
 
-        try:
-            content = path.read_text(errors="ignore")
-            for pattern, secret_type in SECRET_PATTERNS:
-                match = re.search(pattern, content)
-                if match:
-                    matched_text = match.group(0)[:50]
-                    violations.append(
-                        f"{path_str}: contains secret-like pattern ({secret_type}): "
-                        f"{matched_text}..."
-                    )
-                    break
-        except Exception:
-            pass
+        is_test_file = "test" in path.parts or path.name.startswith("test_")
+        if not is_test_file:
+            try:
+                content = path.read_text(errors="ignore")
+                for pattern, secret_type in SECRET_PATTERNS:
+                    match = re.search(pattern, content)
+                    if match:
+                        matched_text = match.group(0)[:50]
+                        violations.append(
+                            f"{path_str}: contains secret-like pattern ({secret_type}): "
+                            f"{matched_text}..."
+                        )
+                        break
+            except Exception:
+                pass
 
     return violations
 

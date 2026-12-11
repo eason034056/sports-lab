@@ -1,10 +1,6 @@
 """Tests for check_qa_gate.py script - written test-first."""
 
 import json
-import tempfile
-from pathlib import Path
-
-import pytest
 
 
 def test_passes_when_qa_approved_exact_match(tmp_path):

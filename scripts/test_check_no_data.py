@@ -1,10 +1,5 @@
 """Tests for check_no_data.py script - written test-first."""
 
-import tempfile
-from pathlib import Path
-
-import pytest
-
 
 def test_passes_on_clean_tree(tmp_path):
     """Data guard passes on a normal code tree."""
@@ -162,9 +157,7 @@ def test_fails_on_odds_api_key_secret(tmp_path):
     """Data guard fails on ODDS_API_KEY with hex value."""
     from check_no_data import check_tree
 
-    (tmp_path / "config.py").write_text(
-        'ODDS_API_KEY = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"'
-    )
+    (tmp_path / "config.py").write_text('ODDS_API_KEY = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"')
 
     violations = check_tree(tmp_path)
     assert len(violations) > 0
@@ -175,9 +168,7 @@ def test_fails_on_balldontlie_key_secret(tmp_path):
     """Data guard fails on BALLDONTLIE with hex value."""
     from check_no_data import check_tree
 
-    (tmp_path / "config.py").write_text(
-        'BALLDONTLIE_API_KEY = "12345678901234567890123456789012"'
-    )
+    (tmp_path / "config.py").write_text('BALLDONTLIE_API_KEY = "12345678901234567890123456789012"')
 
     violations = check_tree(tmp_path)
     assert len(violations) > 0
