@@ -8,8 +8,7 @@ from decimal import Decimal
 import pytest
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from db.median import VendorQuote, main_ou_median
-
-from .conftest import insert_game, insert_model, insert_player, insert_teams
+from support import insert_game, insert_model, insert_player, insert_teams
 
 EXPECTED_COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
     "teams": {

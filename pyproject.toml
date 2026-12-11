@@ -2,10 +2,15 @@
 name = "sports-lab"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "db",
+]
 
 [tool.uv.workspace]
 members = ["packages/*"]
+
+[tool.uv.sources]
+db = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -33,3 +38,4 @@ ignore = []
 testpaths = ["packages", "scripts"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = "-v --tb=short"
+pythonpath = ["packages/core/src", "packages/db/src", "packages/db/tests"]

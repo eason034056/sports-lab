@@ -7,8 +7,7 @@ from decimal import Decimal
 
 import pytest
 from db.ingest import PlayerGameStat, upsert_player_game_stat, upsert_player_game_stats
-
-from .conftest import insert_game, insert_player, insert_teams
+from support import insert_game, insert_player, insert_teams
 
 TIP = datetime(2026, 1, 15, 0, 0, tzinfo=UTC)
 
