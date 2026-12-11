@@ -1,0 +1,494 @@
+"""Production AWS stack for sports-lab.
+
+One stack, us-east-1, no staging environment. Fargate tasks use public subnets
+with a public IP, so the VPC has no NAT gateway and no VPC endpoints. RDS
+Postgres sits in isolated subnets.
+
+The database is a standard Single-AZ instance, which AWS can stop. Off-season
+is July through September (months 7, 8, and 9). Stop it with StopDBInstance and
+start it with StartDBInstance. AWS starts a stopped instance again after 7
+days, so repeat the stop through September. Automated backups are kept for 7
+days, which is what enables point-in-time recovery. The subnet group covers
+two Availability Zones because RDS rejects a subnet group that does not; the
+instance itself stays Single-AZ (MultiAZ false).
+"""
+
+from __future__ import annotations
+
+from aws_cdk import (
+    Acknowledgment,
+    App,
+    Aws,
+    Duration,
+    Environment,
+    RemovalPolicy,
+    Stack,
+    Tags,
+    Validations,
+)
+from aws_cdk import aws_budgets as budgets
+from aws_cdk import aws_cloudfront as cloudfront
+from aws_cdk import aws_cloudfront_origins as origins
+from aws_cdk import aws_ec2 as ec2
+from aws_cdk import aws_ecr as ecr
+from aws_cdk import aws_iam as iam
+from aws_cdk import aws_rds as rds
+from aws_cdk import aws_s3 as s3
+from aws_cdk import aws_secretsmanager as secretsmanager
+from aws_cdk import aws_ssm as ssm
+from constructs import Construct
+
+REGION = "us-east-1"
+STACK_NAME = "SportsLabProd"
+GITHUB_REPOSITORY_SUBJECT = "repo:eason034056/sports-lab:ref:refs/heads/master"
+OIDC_PROVIDER_URL = "https://token.actions.githubusercontent.com"
+# Public GitHub OIDC certificate thumbprints published by AWS. Not credentials.
+GITHUB_OIDC_THUMBPRINTS = [
+    "6938fd4d98bab03faadb97b34396831e3780aea1",
+    "1c58a3a8518e8759bf075b76b750d4f2df264fcd",
+]
+DEFAULT_ALERT_EMAIL = "alerts@example.com"
+OFF_SEASON_STOP_MONTHS = "7,8,9"
+LATEST_TTL = Duration.seconds(60)
+IMMUTABLE_TTL = Duration.seconds(31_536_000)
+BUDGET_LIMIT_USD = 110
+BUDGET_ALERT_THRESHOLDS_USD = (50, 65)
+VPC_AVAILABILITY_ZONES = ["us-east-1a", "us-east-1b"]
+CDK_QUALIFIER = "hnb659fds"
+
+
+def alert_email(scope: Construct) -> str:
+    """Return the budget address from the alertEmail context, or the placeholder."""
+    value = scope.node.try_get_context("alertEmail")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_ALERT_EMAIL
+
+
+def _cache_policy(
+    scope: Construct,
+    construct_id: str,
+    default_ttl: Duration,
+    *,
+    min_ttl: Duration | None = None,
+    max_ttl: Duration | None = None,
+) -> cloudfront.CachePolicy:
+    """Build a cache policy that compresses with gzip and brotli."""
+    return cloudfront.CachePolicy(
+        scope,
+        construct_id,
+        min_ttl=default_ttl if min_ttl is None else min_ttl,
+        default_ttl=default_ttl,
+        max_ttl=default_ttl if max_ttl is None else max_ttl,
+        enable_accept_encoding_gzip=True,
+        enable_accept_encoding_brotli=True,
+        cookie_behavior=cloudfront.CacheCookieBehavior.none(),
+        header_behavior=cloudfront.CacheHeaderBehavior.none(),
+        query_string_behavior=cloudfront.CacheQueryStringBehavior.none(),
+    )
+
+
+def _https_behavior(
+    origin: cloudfront.IOrigin,
+    cache_policy: cloudfront.ICachePolicy,
+) -> cloudfront.BehaviorOptions:
+    """Serve one origin over HTTPS with compression turned on."""
+    return cloudfront.BehaviorOptions(
+        origin=origin,
+        compress=True,
+        cache_policy=cache_policy,
+        viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+    )
+
+
+class SportsLabStack(Stack):
+    """The only sports-lab environment. The construct id is SportsLabProd."""
+
+    @property
+    def availability_zones(self) -> list[str]:
+        """Return fixed AZ names so synthesis does not call EC2 DescribeAvailabilityZones."""
+        return list(VPC_AVAILABILITY_ZONES)
+
+    def __init__(self, scope: Construct, construct_id: str, **kwargs: object) -> None:
+        super().__init__(scope, construct_id, **kwargs)
+        Validations.of(self).acknowledge(
+            Acknowledgment(
+                id="CloudFormation-Validate::W3010",
+                reason=(
+                    "Availability zone names are fixed so synthesis does not query a live account."
+                ),
+            )
+        )
+        email = alert_email(self)
+        vpc = self._network()
+        database_sg = self._security_groups(vpc)
+        self._database(vpc, database_sg)
+        buckets = self._buckets()
+        distribution = self._distribution(buckets["site"], buckets["public-data"])
+        repository = self._repository()
+        self._secrets_and_parameters(buckets, repository, distribution, email)
+        self._github_deploy_role(buckets, repository, distribution)
+        self._budget(email)
+
+    def _network(self) -> ec2.Vpc:
+        """Create a two-AZ VPC with public subnets, isolated subnets, and no NAT."""
+        return ec2.Vpc(
+            self,
+            "Vpc",
+            ip_addresses=ec2.IpAddresses.cidr("10.0.0.0/16"),
+            availability_zones=list(VPC_AVAILABILITY_ZONES),
+            nat_gateways=0,
+            subnet_configuration=[
+                ec2.SubnetConfiguration(
+                    name="Public",
+                    subnet_type=ec2.SubnetType.PUBLIC,
+                    cidr_mask=24,
+                ),
+                ec2.SubnetConfiguration(
+                    name="Isolated",
+                    subnet_type=ec2.SubnetType.PRIVATE_ISOLATED,
+                    cidr_mask=24,
+                ),
+            ],
+        )
+
+    def _security_groups(self, vpc: ec2.Vpc) -> ec2.SecurityGroup:
+        """Open Postgres only to the Fargate task security group, which has no inbound rules."""
+        fargate_sg = ec2.SecurityGroup(
+            self,
+            "FargateTaskSg",
+            vpc=vpc,
+            description="Fargate pipeline tasks. No inbound; tasks use a public IP.",
+            allow_all_outbound=True,
+        )
+        database_sg = ec2.SecurityGroup(
+            self,
+            "DatabaseSg",
+            vpc=vpc,
+            description="Postgres accepts TCP 5432 from Fargate tasks only.",
+            allow_all_outbound=True,
+        )
+        database_sg.add_ingress_rule(
+            fargate_sg,
+            ec2.Port.tcp(5432),
+            "Postgres from Fargate tasks",
+        )
+        return database_sg
+
+    def _database(self, vpc: ec2.Vpc, database_sg: ec2.SecurityGroup) -> rds.DatabaseInstance:
+        """Create a stoppable Single-AZ Postgres 16 instance in the isolated subnets."""
+        instance = rds.DatabaseInstance(
+            self,
+            "Postgres",
+            engine=rds.DatabaseInstanceEngine.postgres(version=rds.PostgresEngineVersion.VER_16),
+            instance_type=ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
+            vpc=vpc,
+            vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PRIVATE_ISOLATED),
+            security_groups=[database_sg],
+            multi_az=False,
+            allocated_storage=20,
+            storage_type=rds.StorageType.GP3,
+            storage_encrypted=True,
+            publicly_accessible=False,
+            backup_retention=Duration.days(7),
+            credentials=rds.Credentials.from_generated_secret(
+                "postgres",
+                secret_name="sports-lab/rds/credentials",
+            ),
+            database_name="sportslab",
+            deletion_protection=False,
+            removal_policy=RemovalPolicy.SNAPSHOT,
+        )
+        if instance.secret is not None:
+            instance.secret.apply_removal_policy(RemovalPolicy.RETAIN)
+        return instance
+
+    def _buckets(self) -> dict[str, s3.Bucket]:
+        """Create the four private buckets. Only public-data expires gamelog/ after 3 days."""
+        buckets = {
+            "raw": self._bucket("RawBucket", "raw"),
+            "models": self._bucket("ModelsBucket", "models", versioned=True),
+            "public-data": self._bucket(
+                "PublicDataBucket",
+                "public-data",
+                lifecycle_rules=[
+                    s3.LifecycleRule(
+                        id="expire-gamelog",
+                        prefix="gamelog/",
+                        expiration=Duration.days(3),
+                        enabled=True,
+                    )
+                ],
+            ),
+            "site": self._bucket("SiteBucket", "site"),
+        }
+        return buckets
+
+    def _bucket(self, construct_id: str, purpose: str, **kwargs: object) -> s3.Bucket:
+        """Create one bucket that blocks public access, encrypts with SSE-S3, and requires TLS."""
+        bucket = s3.Bucket(
+            self,
+            construct_id,
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            removal_policy=RemovalPolicy.RETAIN,
+            **kwargs,
+        )
+        Tags.of(bucket).add("purpose", purpose)
+        return bucket
+
+    def _distribution(
+        self, site_bucket: s3.Bucket, data_bucket: s3.Bucket
+    ) -> cloudfront.Distribution:
+        """Serve the static site and /data/v1 JSON from the default cloudfront.net hostname."""
+        short_cache = _cache_policy(self, "ShortLivedJsonCache", LATEST_TTL)
+        immutable_cache = _cache_policy(self, "ImmutableJsonCache", IMMUTABLE_TTL)
+        site_cache = _cache_policy(
+            self,
+            "SiteCache",
+            Duration.hours(1),
+            min_ttl=Duration.seconds(0),
+            max_ttl=Duration.days(365),
+        )
+        site_origin = origins.S3BucketOrigin.with_origin_access_control(site_bucket)
+        data_origin = origins.S3BucketOrigin.with_origin_access_control(data_bucket)
+        return cloudfront.Distribution(
+            self,
+            "Cdn",
+            default_root_object="index.html",
+            price_class=cloudfront.PriceClass.PRICE_CLASS_100,
+            default_behavior=_https_behavior(site_origin, site_cache),
+            additional_behaviors={
+                "/data/v1/public/latest/*": _https_behavior(data_origin, short_cache),
+                "/data/v1/public/slates/*": _https_behavior(data_origin, short_cache),
+                "/data/v1/public/games/*": _https_behavior(data_origin, immutable_cache),
+                "/data/v1/*": _https_behavior(data_origin, short_cache),
+            },
+        )
+
+    def _repository(self) -> ecr.Repository:
+        """Create the arm64 pipeline repository and expire untagged and excess images."""
+        repository = ecr.Repository(
+            self,
+            "PipelineRepository",
+            image_scan_on_push=True,
+            removal_policy=RemovalPolicy.RETAIN,
+            lifecycle_rules=[
+                ecr.LifecycleRule(
+                    description="Expire untagged images",
+                    tag_status=ecr.TagStatus.UNTAGGED,
+                    max_image_age=Duration.days(1),
+                    rule_priority=1,
+                ),
+                ecr.LifecycleRule(
+                    description="Keep the last 10 images",
+                    max_image_count=10,
+                    rule_priority=2,
+                ),
+            ],
+        )
+        Tags.of(repository).add("platform", "linux/arm64")
+        return repository
+
+    def _secrets_and_parameters(
+        self,
+        buckets: dict[str, s3.Bucket],
+        repository: ecr.Repository,
+        distribution: cloudfront.Distribution,
+        email: str,
+    ) -> None:
+        """Publish runtime config to SSM and create an empty BallDontLie secret."""
+        bdl_secret = secretsmanager.CfnSecret(
+            self,
+            "BdlApiKey",
+            name="sports-lab/bdl-api-key",
+            description=(
+                "Placeholder for the BallDontLie API key. "
+                "Set the value out of band. Do not commit the key."
+            ),
+        )
+        bdl_secret.apply_removal_policy(RemovalPolicy.RETAIN)
+        parameter_values: list[tuple[str, str, str]] = [
+            ("RawBucketName", "/sports-lab/buckets/raw", buckets["raw"].bucket_name),
+            ("ModelsBucketName", "/sports-lab/buckets/models", buckets["models"].bucket_name),
+            (
+                "PublicDataBucketName",
+                "/sports-lab/buckets/public-data",
+                buckets["public-data"].bucket_name,
+            ),
+            ("SiteBucketName", "/sports-lab/buckets/site", buckets["site"].bucket_name),
+            ("PipelineRepositoryUri", "/sports-lab/ecr/repository-uri", repository.repository_uri),
+            (
+                "DistributionId",
+                "/sports-lab/cloudfront/distribution-id",
+                distribution.distribution_id,
+            ),
+            ("AlertEmail", "/sports-lab/alerts/email", email),
+            (
+                "OffSeasonStopMonths",
+                "/sports-lab/rds/off-season-stop-months",
+                OFF_SEASON_STOP_MONTHS,
+            ),
+            ("FargateAssignPublicIp", "/sports-lab/network/fargate-assign-public-ip", "ENABLED"),
+            ("FargateSubnetType", "/sports-lab/network/fargate-subnet-type", "PUBLIC"),
+            ("BdlApiKeyArn", "/sports-lab/secrets/bdl-api-key-arn", bdl_secret.ref),
+        ]
+        for construct_id, name, value in parameter_values:
+            ssm.StringParameter(self, construct_id, parameter_name=name, string_value=value)
+
+    def _oidc_provider_arn(self) -> str:
+        """Create the GitHub OIDC provider, or reuse the ARN passed in context."""
+        existing = self.node.try_get_context("githubOidcProviderArn")
+        if isinstance(existing, str) and existing.strip():
+            return existing.strip()
+        provider = iam.CfnOIDCProvider(
+            self,
+            "GitHubOidc",
+            url=OIDC_PROVIDER_URL,
+            client_id_list=["sts.amazonaws.com"],
+            thumbprint_list=GITHUB_OIDC_THUMBPRINTS,
+        )
+        provider.apply_removal_policy(RemovalPolicy.RETAIN)
+        return provider.attr_arn
+
+    def _github_deploy_role(
+        self,
+        buckets: dict[str, s3.Bucket],
+        repository: ecr.Repository,
+        distribution: cloudfront.Distribution,
+    ) -> iam.Role:
+        """Trust GitHub Actions on master and grant only deploy, push, and invalidation rights."""
+        role = iam.Role(
+            self,
+            "GitHubDeployRole",
+            description="Deploy sports-lab from GitHub Actions on the master branch.",
+            assumed_by=iam.WebIdentityPrincipal(
+                self._oidc_provider_arn(),
+                conditions={
+                    "StringEquals": {
+                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                        "token.actions.githubusercontent.com:sub": GITHUB_REPOSITORY_SUBJECT,
+                    }
+                },
+            ),
+        )
+        account = Aws.ACCOUNT_ID
+        bootstrap_roles = [
+            (f"arn:aws:iam::{account}:role/cdk-{CDK_QUALIFIER}-{name}-{account}-{REGION}")
+            for name in (
+                "deploy-role",
+                "file-publishing-role",
+                "image-publishing-role",
+                "lookup-role",
+            )
+        ]
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="AssumeCdkBootstrapRoles",
+                actions=["sts:AssumeRole"],
+                resources=bootstrap_roles,
+            )
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrAuthToken",
+                actions=["ecr:GetAuthorizationToken"],
+                resources=["*"],
+            )
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrPush",
+                actions=[
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:CompleteLayerUpload",
+                    "ecr:DescribeImages",
+                    "ecr:DescribeRepositories",
+                    "ecr:GetDownloadUrlForLayer",
+                    "ecr:InitiateLayerUpload",
+                    "ecr:ListImages",
+                    "ecr:PutImage",
+                    "ecr:UploadLayerPart",
+                ],
+                resources=[repository.repository_arn],
+            )
+        )
+        object_arns = [bucket.arn_for_objects("*") for bucket in buckets.values()]
+        bucket_arns = [bucket.bucket_arn for bucket in buckets.values()]
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="PublishBuckets",
+                actions=[
+                    "s3:AbortMultipartUpload",
+                    "s3:DeleteObject",
+                    "s3:GetBucketLocation",
+                    "s3:GetObject",
+                    "s3:ListBucket",
+                    "s3:ListMultipartUploadParts",
+                    "s3:PutObject",
+                ],
+                resources=[*bucket_arns, *object_arns],
+            )
+        )
+        distribution_arn = (
+            f"arn:aws:cloudfront::{account}:distribution/{distribution.distribution_id}"
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="InvalidateDistribution",
+                actions=[
+                    "cloudfront:CreateInvalidation",
+                    "cloudfront:GetInvalidation",
+                    "cloudfront:ListInvalidations",
+                ],
+                resources=[distribution_arn],
+            )
+        )
+        return role
+
+    def _budget(self, email: str) -> None:
+        """Email the alert address when monthly cost passes $50 and $65 on a $110 cap."""
+        budgets.CfnBudget(
+            self,
+            "MonthlyCostBudget",
+            budget=budgets.CfnBudget.BudgetDataProperty(
+                budget_name="sports-lab-monthly",
+                budget_type="COST",
+                time_unit="MONTHLY",
+                budget_limit=budgets.CfnBudget.SpendProperty(
+                    amount=BUDGET_LIMIT_USD,
+                    unit="USD",
+                ),
+            ),
+            notifications_with_subscribers=[
+                budgets.CfnBudget.NotificationWithSubscribersProperty(
+                    notification=budgets.CfnBudget.NotificationProperty(
+                        comparison_operator="GREATER_THAN",
+                        notification_type="ACTUAL",
+                        threshold=threshold,
+                        threshold_type="ABSOLUTE_VALUE",
+                    ),
+                    subscribers=[
+                        budgets.CfnBudget.SubscriberProperty(
+                            address=email,
+                            subscription_type="EMAIL",
+                        )
+                    ],
+                )
+                for threshold in BUDGET_ALERT_THRESHOLDS_USD
+            ],
+        )
+
+
+def create_app(context: dict[str, str] | None = None) -> App:
+    """Build the CDK app. It always contains the single production stack."""
+    app = App(context=context)
+    SportsLabStack(
+        app,
+        STACK_NAME,
+        env=Environment(region=REGION),
+        description="sports-lab production stack in us-east-1. There is no staging environment.",
+    )
+    return app
