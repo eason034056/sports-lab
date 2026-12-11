@@ -91,6 +91,31 @@ def migrated_database(admin_url: str) -> Iterator[str]:
         _drop_database(admin_url, name)
 
 
+def _guard_execute(connection: object) -> None:
+    """Roll a failed statement back to a savepoint so the test can keep going.
+
+    Postgres aborts the whole transaction when a statement raises. The schema
+    tests then read the rows that statement did not change. ``TRUNCATE`` is
+    one of those statements: the trigger rejects it, and the next ``SELECT``
+    still has to see the stored rung. ``connection.transaction()`` uses its
+    own command path, so this guard does not wrap those savepoints.
+    """
+    raw_execute = connection.execute  # type: ignore[attr-defined]
+
+    def execute(query: object, params: object = None, **kwargs: object) -> object:
+        raw_execute("SAVEPOINT stmt_guard")
+        try:
+            result = raw_execute(query, params, **kwargs)
+        except Exception:
+            raw_execute("ROLLBACK TO SAVEPOINT stmt_guard")
+            raw_execute("RELEASE SAVEPOINT stmt_guard")
+            raise
+        raw_execute("RELEASE SAVEPOINT stmt_guard")
+        return result
+
+    connection.execute = execute  # type: ignore[attr-defined]
+
+
 @pytest.fixture
 def conn(migrated_database: str) -> Iterator[object]:
     """Yield a connection that rolls back when the test ends."""
@@ -100,5 +125,6 @@ def conn(migrated_database: str) -> Iterator[object]:
     with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
         # Open the outer transaction first so helper savepoints cannot commit it.
         connection.execute("SELECT 1")
+        _guard_execute(connection)
         yield connection
         connection.rollback()

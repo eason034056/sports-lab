@@ -159,3 +159,24 @@ uv run python scripts/check_no_data.py .
 ```
 
 `upgrade(database_url)` and `downgrade(database_url)` take a normal `postgresql://` URL. Callers should pass that URL from the environment rather than commit it.
+
+## QA round 1
+
+Postgres 16.16 re-check after the review probes. Non-finite `numeric` and `double precision` values are rejected (on this server `NaN` equals itself and sorts above every finite value, so the open bounds do the rejecting). American prices inside (-100, 100) are rejected. The main rung is the one closest to 0.5 after `p_over = implied_over / (implied_over + implied_under)`. `player_game_stats` follows an ET-date change through `ON UPDATE CASCADE`. `odds_raw` rejects `TRUNCATE`. One statement can rotate `model_version` when every row agrees, and the model market must match the snapshot. `odds_median` requires `book_count >= bdl_overlap_book_count` and `cardinality(vendors) = bdl_overlap_book_count`. Home and away teams must differ. There is still no `league` column: v2 is NBA-only.
+
+```
+uv run ruff check .
+# All checks passed!
+
+uv run ruff format --check .
+# 27 files already formatted
+
+PGHOST=127.0.0.1 PGPORT=5432 PGUSER=sports PGPASSWORD=sports PGDATABASE=sports_lab \
+  uv run pytest
+# 246 passed, 1 xfailed in 3.99s
+
+uv run python scripts/check_no_data.py .
+# Data guard check passed
+```
+
+The xfail is `test_core_tables_carry_a_league_key` in `packages/db/tests/test_qa_probe_pr5.py`. The other 35 probes in that file passed.

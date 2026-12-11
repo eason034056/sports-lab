@@ -13,8 +13,23 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
+    model_market text;
     other_version text;
 BEGIN
+    -- A reb model cannot be stored on an stl snapshot. The foreign key only
+    -- proves the version exists.
+    SELECT market
+      INTO model_market
+      FROM model_versions
+     WHERE version = NEW.model_version;
+    IF model_market IS DISTINCT FROM NEW.market THEN
+        RAISE EXCEPTION 'model_version % belongs to market %, not %',
+            NEW.model_version, model_market, NEW.market
+            USING ERRCODE = '23514';
+    END IF;
+
+    -- Runs at statement end (or at commit, if the constraint is deferred),
+    -- so every row of this UPDATE is already the new version.
     SELECT model_version
       INTO other_version
       FROM prediction_snapshots
@@ -88,7 +103,8 @@ CREATE TABLE games (
     CONSTRAINT games_game_id_game_date_et_key UNIQUE (game_id, game_date_et),
     CONSTRAINT games_game_date_et_matches_tip CHECK (
         game_date_et = CAST((tip_utc AT TIME ZONE 'America/New_York') AS date)
-    )
+    ),
+    CONSTRAINT games_distinct_teams CHECK (home_team_id <> away_team_id)
 );
 -- statement-break
 CREATE TABLE player_game_stats (
@@ -107,10 +123,49 @@ CREATE TABLE player_game_stats (
     PRIMARY KEY (game_id, player_id),
     CONSTRAINT player_game_stats_game_date_fkey
         FOREIGN KEY (game_id, game_date_et)
-        REFERENCES games (game_id, game_date_et),
+        REFERENCES games (game_id, game_date_et)
+        ON UPDATE CASCADE,
     CONSTRAINT player_game_stats_one_game_per_player_date
         UNIQUE (player_id, game_date_et),
-    CONSTRAINT player_game_stats_min_nonnegative CHECK ("min" >= 0)
+    -- numeric NaN compares equal to itself and sorts above every finite value,
+    -- so "min >= 0" alone accepts both NaN and Infinity.
+    CONSTRAINT player_game_stats_min_nonnegative CHECK (
+        "min" <> 'NaN'::numeric
+        AND "min" >= 0
+        AND "min" < 'Infinity'::numeric
+    ),
+    CONSTRAINT player_game_stats_counting_stats_finite CHECK (
+        (pts IS NULL OR (
+            pts <> 'NaN'::numeric
+            AND pts > '-Infinity'::numeric
+            AND pts < 'Infinity'::numeric
+        ))
+        AND (reb IS NULL OR (
+            reb <> 'NaN'::numeric
+            AND reb > '-Infinity'::numeric
+            AND reb < 'Infinity'::numeric
+        ))
+        AND (ast IS NULL OR (
+            ast <> 'NaN'::numeric
+            AND ast > '-Infinity'::numeric
+            AND ast < 'Infinity'::numeric
+        ))
+        AND (fg3m IS NULL OR (
+            fg3m <> 'NaN'::numeric
+            AND fg3m > '-Infinity'::numeric
+            AND fg3m < 'Infinity'::numeric
+        ))
+        AND (stl IS NULL OR (
+            stl <> 'NaN'::numeric
+            AND stl > '-Infinity'::numeric
+            AND stl < 'Infinity'::numeric
+        ))
+        AND (blk IS NULL OR (
+            blk <> 'NaN'::numeric
+            AND blk > '-Infinity'::numeric
+            AND blk < 'Infinity'::numeric
+        ))
+    )
 );
 -- statement-break
 CREATE TABLE stats_quarantine (
@@ -164,12 +219,29 @@ CREATE TABLE odds_raw (
     CONSTRAINT odds_raw_snapshot_point_check CHECK (
         snapshot_point IN ('12h', '6h', '3h', '1h')
     ),
-    CONSTRAINT odds_raw_market_type_over_under CHECK (market_type = 'over_under')
+    CONSTRAINT odds_raw_market_type_over_under CHECK (market_type = 'over_under'),
+    CONSTRAINT odds_raw_line_finite CHECK (
+        line <> 'NaN'::numeric
+        AND line > '-Infinity'::numeric
+        AND line < 'Infinity'::numeric
+    ),
+    -- One side may be missing. A present American price is at or outside 100.
+    CONSTRAINT odds_raw_over_odds_american CHECK (
+        over_odds IS NULL OR over_odds <= -100 OR over_odds >= 100
+    ),
+    CONSTRAINT odds_raw_under_odds_american CHECK (
+        under_odds IS NULL OR under_odds <= -100 OR under_odds >= 100
+    )
 );
 -- statement-break
 CREATE TRIGGER odds_raw_append_only
 BEFORE UPDATE OR DELETE ON odds_raw
 FOR EACH ROW
+EXECUTE FUNCTION reject_odds_raw_mutation();
+-- statement-break
+CREATE TRIGGER odds_raw_reject_truncate
+BEFORE TRUNCATE ON odds_raw
+FOR EACH STATEMENT
 EXECUTE FUNCTION reject_odds_raw_mutation();
 -- statement-break
 CREATE TABLE odds_median (
@@ -187,9 +259,20 @@ CREATE TABLE odds_median (
     CONSTRAINT odds_median_snapshot_point_check CHECK (
         snapshot_point IN ('12h', '6h', '3h', '1h')
     ),
+    CONSTRAINT odds_median_line_finite CHECK (
+        line <> 'NaN'::numeric
+        AND line > '-Infinity'::numeric
+        AND line < 'Infinity'::numeric
+    ),
     CONSTRAINT odds_median_book_count_positive CHECK (book_count >= 1),
     CONSTRAINT odds_median_bdl_overlap_positive CHECK (bdl_overlap_book_count >= 1),
-    CONSTRAINT odds_median_vendors_present CHECK (cardinality(vendors) >= 1)
+    CONSTRAINT odds_median_book_count_covers_overlap CHECK (
+        book_count >= bdl_overlap_book_count
+    ),
+    CONSTRAINT odds_median_vendors_present CHECK (cardinality(vendors) >= 1),
+    CONSTRAINT odds_median_vendors_match_overlap CHECK (
+        cardinality(vendors) = bdl_overlap_book_count
+    )
 );
 -- statement-break
 CREATE TABLE snapshot_runs (
@@ -229,11 +312,32 @@ CREATE TABLE prediction_snapshots (
     ),
     CONSTRAINT prediction_snapshots_status_check CHECK (
         status IN ('active', 'superseded')
+    ),
+    -- On PostgreSQL 16, NaN equals NaN and sorts above every finite float,
+    -- so the open bounds are what reject NaN and both infinities.
+    CONSTRAINT prediction_snapshots_prediction_finite CHECK (
+        prediction = prediction
+        AND prediction > '-Infinity'::double precision
+        AND prediction < 'Infinity'::double precision
+    ),
+    CONSTRAINT prediction_snapshots_edge_finite CHECK (
+        edge = edge
+        AND edge > '-Infinity'::double precision
+        AND edge < 'Infinity'::double precision
+    ),
+    CONSTRAINT prediction_snapshots_line_finite CHECK (
+        line <> 'NaN'::numeric
+        AND line > '-Infinity'::numeric
+        AND line < 'Infinity'::numeric
     )
 );
 -- statement-break
-CREATE TRIGGER prediction_snapshots_same_model_version
-BEFORE INSERT OR UPDATE ON prediction_snapshots
+-- Statement-end check: one UPDATE may rotate every row for a game, market,
+-- and tip when they agree afterwards. SET CONSTRAINTS ... DEFERRED moves
+-- the same check to commit time.
+CREATE CONSTRAINT TRIGGER prediction_snapshots_same_model_version
+AFTER INSERT OR UPDATE ON prediction_snapshots
+DEFERRABLE INITIALLY IMMEDIATE
 FOR EACH ROW
 EXECUTE FUNCTION enforce_prediction_model_version();
 -- statement-break
@@ -282,4 +386,4 @@ COMMENT ON TABLE stats_quarantine IS
     'Rows whose player and ET date already belong to a different game_id.';
 -- statement-break
 COMMENT ON TABLE odds_raw IS
-    'Append-only over/under ladder. The primary key includes line. Milestone rows are rejected.';
+    'Append-only over/under ladder. The primary key includes line. Updates, deletes, and truncates are rejected. Milestone rows are rejected.';

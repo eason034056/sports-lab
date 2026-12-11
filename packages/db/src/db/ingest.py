@@ -7,8 +7,11 @@ that did not track it.
 When ``(player_id, game_date_et)`` already belongs to a different
 ``game_id``, the new row is inserted into ``stats_quarantine`` instead of
 replacing the stored stat or aborting the surrounding batch. The same
-``(game_id, player_id)`` updates the stored row. Call
-``upsert_player_game_stats`` with the whole batch.
+``(game_id, player_id)`` updates the stored row. A primary-key conflict
+updates that one row and checks that the update changed it. Call
+``upsert_player_game_stats`` with the whole batch. ``minutes`` and the
+counting stats must be finite; ``NaN`` and infinities are rejected before
+the write.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from psycopg.types.json import Jsonb
 PLAYER_DATE_CONFLICT = "player_date_game_id_collision"
 _DATE_CONSTRAINT = "player_game_stats_one_game_per_player_date"
 _PK_CONSTRAINT = "player_game_stats_pkey"
+_COUNTING_STATS = ("pts", "reb", "ast", "fg3m", "stl", "blk")
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,21 @@ class UpsertResult:
     player_id: int
     game_date_et: date
     outcome: Literal["inserted", "updated", "quarantined"]
+
+
+def _require_finite_stats(stat: PlayerGameStat) -> None:
+    """Reject NaN and infinities before they can pass a ``>= 0`` check.
+
+    ``Decimal('NaN')`` is not finite. ``None`` is allowed on the counting
+    stats. A negative minute value is left for the database check.
+    """
+    values: list[tuple[str, Decimal | None]] = [("minutes", stat.minutes)]
+    values.extend((name, getattr(stat, name)) for name in _COUNTING_STATS)
+    for name, value in values:
+        if value is None:
+            continue
+        if not isinstance(value, Decimal) or not value.is_finite():
+            raise ValueError(f"{name} must be a finite number")
 
 
 def payload_for(stat: PlayerGameStat) -> dict[str, Any]:
@@ -141,6 +160,11 @@ def _update(cur: psycopg.Cursor[Any], stat: PlayerGameStat) -> None:
         """,
         _bind(stat),
     )
+    if cur.rowcount != 1:
+        raise RuntimeError(
+            "player_game_stats update changed "
+            f"{cur.rowcount} rows for game_id={stat.game_id} player_id={stat.player_id}"
+        )
 
 
 def _quarantine(
@@ -235,6 +259,7 @@ def upsert_player_game_stat(
     not written to quarantine. The write runs inside a savepoint when the
     caller already has a transaction open.
     """
+    _require_finite_stats(stat)
     payload = payload_for(stat) if raw_payload is None else raw_payload
     try:
         with conn.transaction():
