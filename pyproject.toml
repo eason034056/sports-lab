@@ -13,11 +13,13 @@ members = ["packages/*", "infra"]
 [tool.uv.sources]
 db = { workspace = true }
 infra = { workspace = true }
+odds-history = { workspace = true }
 
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.8.0",
+    "odds-history",
 ]
 
 [tool.ruff]

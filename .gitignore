@@ -49,23 +49,28 @@ out/
 *.xls
 *.pdf
 *.sqlite
+*.sqlite3
 *.db
 *.dump
 *.sql.gz
 *.pkl
 *.jsonl
 *.ndjson
+*.tsv
 *.npz
 *.h5
 *.zip
 *.gz
+*.tgz
 *.tar
+*.tar.gz
 
 # Data directories
 data/
 raw/
 dumps/
 odds-history-raw/
+/workspace/
 
 # Environment files
 .env
