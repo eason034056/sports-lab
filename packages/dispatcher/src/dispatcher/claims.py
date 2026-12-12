@@ -134,9 +134,12 @@ def record_claim_status(
 ) -> bool:
     """Write ``running``, ``completed``, or ``failed`` onto the claim for this point.
 
-    The snapshot task calls this after it records lines. A missing object is
-    created. An existing object is replaced only when the etag just read still
-    matches. A lost conditional write returns False and does not raise.
+    The snapshot task calls this before the fetch (``running``) and again
+    after the write (``completed`` or ``failed``). A missing object is
+    created. An existing object is replaced only when the etag just read
+    still matches. ``missed`` and ``completed`` are terminal: the object is
+    left unchanged and this returns False. A lost conditional write also
+    returns False and does not raise.
     """
     if status not in {"running", "completed", "failed"}:
         raise ValueError(f"unsupported claim status {status}")
@@ -154,6 +157,8 @@ def record_claim_status(
                 raise
             return False
         return True
+    if existing.status in {"missed", "completed"}:
+        return False
     try:
         _put(s3, bucket, key, document, etag=existing.etag)
     except Exception as exc:
@@ -161,6 +166,17 @@ def record_claim_status(
             raise
         return False
     return True
+
+
+def claim_object_status(s3: Any, bucket: str, point: DuePoint) -> str | None:
+    """Return the status stored for this point, or None when the object is absent."""
+    key = claim_key(point.game_id, point.tip_utc, point.point)
+    try:
+        return _read(s3, bucket, key).status
+    except Exception as exc:
+        if _is_missing(exc):
+            return None
+        raise
 
 
 def mark_failed(s3: Any, bucket: str, acquired: AcquiredClaim, now: datetime) -> None:

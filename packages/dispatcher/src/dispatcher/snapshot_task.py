@@ -19,7 +19,7 @@ from urllib.parse import quote_plus
 
 from ingest.bdl_client import BdlClient, BdlError, resolve_api_key
 
-from dispatcher.claims import record_claim_status
+from dispatcher.claims import claim_object_status, record_claim_status
 from dispatcher.live_lines import SnapshotJob, record_snapshot
 from dispatcher.plan import DuePoint
 from dispatcher.points import SNAPSHOT_POINTS, parse_utc
@@ -30,7 +30,11 @@ RDS_SECRET_ID = "sports-lab/rds/credentials"
 
 @dataclass(frozen=True)
 class SnapshotOutcome:
-    """What one claimed point did. ``status`` is ``completed`` or ``failed``."""
+    """What one claimed point did.
+
+    ``status`` is ``completed``, ``failed``, or ``missed``. ``missed`` means
+    the claim was already terminal, so this run stored nothing.
+    """
 
     game_id: int
     point: str
@@ -89,22 +93,41 @@ def run_claimed_snapshots(
 ) -> tuple[SnapshotOutcome, ...]:
     """Fetch props for each claimed point and store the ladder and the median.
 
-    ``client`` must provide ``player_props(game_id)``. A ``BdlError``, an empty
-    market, or a write error on one game does not stop the next game.
+    ``client`` must provide ``player_props(game_id)``. Each claim moves from
+    ``claimed`` to ``running`` before the fetch, so a slow board cannot be
+    marked ``missed`` and then stored late. A claim that is already
+    ``missed`` is left alone and writes no database rows. A ``BdlError``, an
+    empty market, or a write error on one game does not stop the next game.
     """
     outcomes: list[SnapshotOutcome] = []
     for job in jobs:
+        _mark_claim(s3, bucket, job, "running", now)
+        if _claim_status(s3, bucket, job) == "missed":
+            outcomes.append(_missed(job))
+            continue
         try:
             payload = client.player_props(job.game_id)
         except BdlError as exc:
+            if _claim_status(s3, bucket, job) == "missed":
+                outcomes.append(_missed(job))
+                continue
             outcomes.append(_fail(conn, job, now, s3, bucket, str(exc)))
+            continue
+        if _claim_status(s3, bucket, job) == "missed":
+            outcomes.append(_missed(job))
             continue
         try:
             with conn.transaction():
                 result = record_snapshot(conn, job, payload, now=now)
                 _sync(conn, job, "completed", now)
         except Exception as exc:
+            if _claim_status(s3, bucket, job) == "missed":
+                outcomes.append(_missed(job))
+                continue
             outcomes.append(_fail(conn, job, now, s3, bucket, str(exc)))
+            continue
+        if _claim_status(s3, bucket, job) == "missed":
+            outcomes.append(_missed(job))
             continue
         _mark_claim(s3, bucket, job, "completed", now)
         outcomes.append(
@@ -130,8 +153,9 @@ def run_from_environment(
 ) -> int:
     """Run the batch in ``SNAPSHOT_BATCH``. Return 2 when the batch is unusable.
 
-    Return 1 when any point failed and 0 when every point completed. Database
-    and API clients are opened only after the batch parses.
+    Return 1 when any point failed and 0 when every point completed or was
+    already missed. Database and API clients are opened only after the batch
+    parses.
     """
     raw = env.get("SNAPSHOT_BATCH", "").strip()
     if not raw:
@@ -171,7 +195,7 @@ def run_from_environment(
         print(f"{item.game_id} {item.point} {item.status} observations={item.observations}")
         if item.error:
             print(item.error, file=sys.stderr)
-    if any(item.status != "completed" for item in outcomes):
+    if any(item.status == "failed" for item in outcomes):
         return 1
     return 0
 
@@ -282,17 +306,43 @@ def _sync(conn: Any, job: SnapshotJob, status: str, now: datetime) -> None:
     )
 
 
-def _mark_claim(s3: Any, bucket: str, job: SnapshotJob, status: str, now: datetime) -> None:
-    if s3 is None or not bucket:
-        return
-    point = DuePoint(
+def _due_point(job: SnapshotJob) -> DuePoint:
+    return DuePoint(
         game_id=job.game_id,
         tip_utc=job.tip_utc,
         point=job.point,
         target_at=job.target_at,
     )
+
+
+def _missed(job: SnapshotJob) -> SnapshotOutcome:
+    """A late task found ``missed`` and stored no rows for this point."""
+    return SnapshotOutcome(
+        game_id=job.game_id,
+        point=job.point,
+        status="missed",
+        observations=0,
+        medians=0,
+        error="claim already missed",
+    )
+
+
+def _claim_status(s3: Any, bucket: str, job: SnapshotJob) -> str | None:
+    """Return the claim status, or None when this run is not tracking a bucket."""
+    if s3 is None or not bucket:
+        return None
     try:
-        record_claim_status(s3, bucket, point, status, now)
+        return claim_object_status(s3, bucket, _due_point(job))
+    except Exception as exc:
+        print(f"claim read failed for {job.claim_key}: {exc}", file=sys.stderr)
+        return None
+
+
+def _mark_claim(s3: Any, bucket: str, job: SnapshotJob, status: str, now: datetime) -> None:
+    if s3 is None or not bucket:
+        return
+    try:
+        record_claim_status(s3, bucket, _due_point(job), status, now)
     except Exception as exc:
         print(f"claim update failed for {job.claim_key}: {exc}", file=sys.stderr)
 
