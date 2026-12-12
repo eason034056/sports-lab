@@ -36,6 +36,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Restore the original snapshot_runs status check."""
+    """Map completed to done and claimed or running to failed, then restore the check."""
     for statement in _statements("0002_downgrade.sql"):
         op.execute(statement)

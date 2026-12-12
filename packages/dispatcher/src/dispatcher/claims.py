@@ -4,6 +4,8 @@ A new object is created with ``If-None-Match: *``. An existing object is
 replaced only with ``If-Match`` of the etag just read, and only when the
 point may be reclaimed: status ``failed``, or status ``claimed`` with
 ``claimed_at`` more than 8 minutes ago, and only while ``now < tip``.
+HTTP 412 ``PreconditionFailed`` and HTTP 409 ``ConditionalRequestConflict``
+are both a lost conditional-write race.
 """
 
 from __future__ import annotations
@@ -199,4 +201,7 @@ def _is_precondition_failed(exc: BaseException) -> bool:
     code = str(error.get("Code", "")) if isinstance(error, dict) else ""
     metadata = response.get("ResponseMetadata") or {}
     status = metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
-    return code in {"PreconditionFailed", "412"} or status == 412
+    return code in {"PreconditionFailed", "412", "ConditionalRequestConflict", "409"} or status in {
+        412,
+        409,
+    }

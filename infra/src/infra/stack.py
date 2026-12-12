@@ -668,7 +668,8 @@ class SportsLabStack(Stack):
             iam.PolicyStatement(
                 sid="RunSnapshotTask",
                 actions=["ecs:RunTask"],
-                resources=[task_definition.task_definition_arn, cluster.cluster_arn],
+                resources=[task_definition.task_definition_arn],
+                conditions={"ArnEquals": {"ecs:cluster": cluster.cluster_arn}},
             )
         )
         dispatcher_role.add_to_policy(

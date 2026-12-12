@@ -40,8 +40,9 @@ def dispatch(
 
     Earlier due points are stored as ``missed`` and are not part of the batch.
     When no point was newly claimed, ``RunTask`` is not called. When ``RunTask``
-    raises, each claim won in this tick is marked ``failed`` and the error
-    propagates.
+    raises, or the response places no task, each claim won in this tick is
+    marked ``failed`` and the original error propagates. A failure while
+    marking one claim does not skip the remaining claims.
     """
     plan = plan_due(parse_schedule(schedule), now)
     missed = _record_missed(s3, bucket, plan, now)
@@ -63,9 +64,12 @@ def dispatch(
             assign_public_ip=assign_public_ip,
             items=tuple(item.point for item in acquired),
         )
-    except Exception:
+    except Exception as exc:
         for item in acquired:
-            mark_failed(s3, bucket, item, now)
+            try:
+                mark_failed(s3, bucket, item, now)
+            except Exception as rollback_error:
+                exc.add_note(f"{item.key}: {rollback_error}")
         raise
     claimed = tuple(item.point for item in acquired)
     return DispatchResult(ran_task=True, claimed=claimed, missed=tuple(missed))

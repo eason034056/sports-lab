@@ -73,12 +73,13 @@ def sync_claims(conn: psycopg.Connection, claims: Sequence[ClaimSync]) -> None:
     A ``missed`` claim stores null ``started_at`` and ``published_at``.
     ``completed`` stores ``published_at`` equal to ``claimed_at``. The other
     copyable statuses store ``started_at`` equal to ``claimed_at``.
+    When one game has more than one tip in the batch, the tip with the latest
+    ``claimed_at`` wins. An equal ``claimed_at`` keeps the later ``tip_utc``.
+    Input order does not choose the winner.
     """
     for claim in claims:
         _check(claim)
-    current_tip: dict[int, datetime] = {}
-    for claim in claims:
-        current_tip[claim.game_id] = claim.tip_utc
+    current_tip = _winning_tips(claims)
     for game_id, tip in current_tip.items():
         params = {"game_id": game_id, "tip_utc": tip}
         conn.execute(_SUPERSEDE_RUNS, params)
@@ -100,6 +101,17 @@ def sync_claims(conn: psycopg.Connection, claims: Sequence[ClaimSync]) -> None:
                 "json_key": claim.claim_key,
             },
         )
+
+
+def _winning_tips(claims: Sequence[ClaimSync]) -> dict[int, datetime]:
+    """Pick one tip per game: latest claimed_at, then latest tip_utc."""
+    winners: dict[int, tuple[datetime, datetime]] = {}
+    for claim in claims:
+        rank = (claim.claimed_at, claim.tip_utc)
+        current = winners.get(claim.game_id)
+        if current is None or rank > current:
+            winners[claim.game_id] = rank
+    return {game_id: tip for game_id, (_claimed_at, tip) in winners.items()}
 
 
 def _check(claim: ClaimSync) -> None:

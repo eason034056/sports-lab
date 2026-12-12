@@ -20,6 +20,28 @@ from dispatcher.points import format_utc
 SNAPSHOT_BATCH_ENV = "SNAPSHOT_BATCH"
 
 
+def _require_placed_task(response: object) -> None:
+    """Raise when RunTask accepted the call but placed no task."""
+    if not isinstance(response, dict):
+        raise RuntimeError("RunTask placed no task: no task")
+    failures = response.get("failures") or []
+    tasks = response.get("tasks") or []
+    if not isinstance(failures, list):
+        failures = [failures]
+    if not isinstance(tasks, list):
+        tasks = []
+    if failures or not tasks:
+        reasons = [_failure_reason(failure) for failure in failures]
+        detail = ", ".join(reasons) if reasons else "no task"
+        raise RuntimeError(f"RunTask placed no task: {detail}")
+
+
+def _failure_reason(failure: object) -> str:
+    if isinstance(failure, dict) and failure.get("reason"):
+        return str(failure["reason"])
+    return str(failure)
+
+
 def run_snapshot_batch(
     ecs: Any,
     *,
@@ -31,7 +53,11 @@ def run_snapshot_batch(
     assign_public_ip: str,
     items: Sequence[DuePoint],
 ) -> None:
-    """Call ``RunTask`` once. The caller skips this when ``items`` is empty."""
+    """Call ``RunTask`` once. An empty batch, or a response that placed no task, raises.
+
+    The caller skips this when ``items`` is empty. A response with failures, or
+    with no tasks, raises ``RuntimeError`` so the caller can mark the claims failed.
+    """
     if not items:
         raise ValueError("refusing to start a task with an empty batch")
     payload = {
@@ -46,7 +72,7 @@ def run_snapshot_batch(
             for item in items
         ]
     }
-    ecs.run_task(
+    response = ecs.run_task(
         cluster=cluster,
         taskDefinition=task_definition,
         launchType="FARGATE",
@@ -71,3 +97,4 @@ def run_snapshot_batch(
             ]
         },
     )
+    _require_placed_task(response)

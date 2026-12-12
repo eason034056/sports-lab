@@ -127,3 +127,45 @@ The dispatcher tests inject fake S3 and ECS clients. They do not call AWS. `disp
 ## Blast radius
 
 `packages/ingest` has no diff. `.github/workflows` has no diff. `packages/db` gains revision `0002` only. Columns, primary keys, and the `prediction_snapshots` status check are unchanged. Existing inserts of `done`, `missed`, `failed`, and `superseded` still pass, and `pending` is still rejected. `infra` adds the dispatcher, cluster, task definition, and three service roles. The GitHub deploy role is still the only role that trusts `token.actions.githubusercontent.com`, and it still trusts only `repo:eason034056/sports-lab:ref:refs/heads/master`. IAM statements still cannot use `Resource: "*"` except `ecr:GetAuthorizationToken`. The template still has no NAT gateway, no VPC endpoint, no log group, four buckets, and one Postgres ingress rule.
+
+## Round 2
+
+Six review fixes. Tests were run red before the production edits.
+
+### RED
+
+```
+uv run pytest <the ten new tests> --tb=line -q
+10 failed in 2.68s
+```
+
+| Test | Failure before the fix |
+| --- | --- |
+| HTTP 409 create, reclaim, missed, and mark_failed | `ConditionalRequestConflict` |
+| `RunTask` `{"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}]}` | `Failed: DID NOT RAISE RuntimeError` |
+| rollback of claim 1 raises | expected `RunTask failed`, actual `mark_failed failed` |
+| unsorted `(newer tip, older tip)` and equal `claimed_at` | older tip stayed `claimed` |
+| `0002` downgrade with claim rows | `CheckViolation` `23514` on `snapshot_runs_status_check` |
+| `ecs:RunTask` resource | `assert 2 == 1`; resources were the task definition and the cluster ARN |
+
+### What changed
+
+`_is_precondition_failed` treats HTTP 409 `ConditionalRequestConflict` the same way as HTTP 412 on create, reclaim, `record_missed`, and `mark_failed`. `run_snapshot_batch` raises `RuntimeError` when `failures` is non-empty or `tasks` is empty, and `dispatch` then marks the new claims `failed`. The rollback loop isolates each `mark_failed` error and re-raises the original `RunTask` error. `sync_claims` picks the tip with the latest `claimed_at`, and the later `tip_utc` when those timestamps match. `0002_downgrade.sql` maps `completed` to `done` and `claimed` / `running` to `failed` before restoring the narrower check. `ecs:RunTask` names only the task-definition ARN and sets `Condition.ArnEquals["ecs:cluster"]` to the snapshot cluster.
+
+### GREEN
+
+```
+uv run pytest
+# 584 passed, 1 xfailed in 12.28s
+
+uv run ruff check .
+# All checks passed!
+
+uv run ruff format --check .
+# 105 files already formatted
+
+uv run python scripts/check_no_data.py .
+# Data guard check passed
+```
+
+The xfail is still `packages/db/tests/test_qa_probe_pr5.py::test_core_tables_carry_a_league_key`. `packages/ingest` and `.github/workflows` have no diff. The template still has no NAT gateway, no VPC endpoint, and no log group. The GitHub deploy role is still the only role that trusts `token.actions.githubusercontent.com`, and it still trusts only `repo:eason034056/sports-lab:ref:refs/heads/master`.
