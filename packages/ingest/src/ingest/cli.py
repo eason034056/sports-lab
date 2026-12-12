@@ -7,7 +7,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,13 @@ from urllib.parse import quote_plus
 from ingest.bdl_client import BdlClient, MissingApiKey, resolve_api_key
 from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
+from ingest.injury_backfill import (
+    DEFAULT_CHECKPOINT_PATH,
+    DEFAULT_REPORT_PATH,
+    MIN_REQUEST_INTERVAL,
+    as_of_date,
+    run_backfill,
+)
 from ingest.injury_parse import (
     InjuryParseError,
     parse_archived_injury_report,
@@ -66,6 +73,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     as_of = sub.add_parser("injury-as-of", help="select the injury report in effect at a timestamp")
     as_of.add_argument("--at", required=True, help="timezone-aware ISO-8601 timestamp")
+    backfill = sub.add_parser(
+        "injury-backfill",
+        help="backfill official injury PDFs for each game snapshot from 2020-21 on",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    backfill.add_argument("--s3-bucket", help="raw bucket that stores the PDFs")
+    backfill.add_argument(
+        "--report",
+        type=Path,
+        default=DEFAULT_REPORT_PATH,
+        help="JSON coverage report; must be outside the git checkout",
+    )
+    backfill.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=DEFAULT_CHECKPOINT_PATH,
+        help="resume file; must be outside the git checkout",
+    )
+    backfill.add_argument(
+        "--min-interval",
+        type=float,
+        default=MIN_REQUEST_INTERVAL,
+        help="seconds between injury-report HTTP calls",
+    )
+    backfill.add_argument(
+        "--season",
+        action="append",
+        dest="seasons",
+        help="limit the run to this season label; repeat to name more than one",
+    )
+    backfill.add_argument(
+        "--on",
+        help="YYYY-MM-DD used to choose the current season; default is today in Eastern time",
+    )
+    backfill.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="write the report from games already stored and do not fetch PDFs",
+    )
     return parser
 
 
@@ -89,7 +135,13 @@ def main(
         args = build_parser().parse_args(list(argv) if argv is not None else None)
     except SystemExit as exc:
         return int(exc.code or 0)
-    needs_bdl = args.command not in {"check", "injury-report", "injury-parse", "injury-as-of"}
+    needs_bdl = args.command not in {
+        "check",
+        "injury-report",
+        "injury-parse",
+        "injury-as-of",
+        "injury-backfill",
+    }
     owns_client = client is None and needs_bdl
     if client is None and needs_bdl:
         try:
@@ -107,6 +159,17 @@ def main(
         print("database connection is not configured", file=sys.stderr)
         return 2
     try:
+        if args.command == "injury-backfill":
+            return _run_injury_backfill(
+                args,
+                conn,
+                s3_client=s3_client,
+                transport=transport,
+                sleep=sleep,
+                monotonic=monotonic,
+                commit=commit,
+                now=clock,
+            )
         if args.command == "injury-parse":
             return _run_injury_parse(
                 args,
@@ -186,6 +249,63 @@ def _parse_timestamp(text: str) -> datetime:
     if parsed.tzinfo is None:
         raise ValueError("timestamp must be timezone-aware")
     return parsed
+
+
+def _run_injury_backfill(
+    args: argparse.Namespace,
+    conn: Any,
+    *,
+    s3_client: Any | None,
+    transport: Any | None,
+    sleep: Callable[[float], None] | None,
+    monotonic: Callable[[], float] | None,
+    commit: bool,
+    now: datetime,
+) -> int:
+    """Backfill injury PDFs. Return 0 when the report is written, 2 on a bad argument."""
+    if args.on:
+        try:
+            on = date.fromisoformat(args.on)
+        except ValueError:
+            print("on must be YYYY-MM-DD", file=sys.stderr)
+            return 2
+    else:
+        try:
+            on = as_of_date(now)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    if not args.dry_run and not args.s3_bucket:
+        print("s3 bucket is required", file=sys.stderr)
+        return 2
+    try:
+        report = run_backfill(
+            conn,
+            report_path=args.report,
+            checkpoint_path=args.checkpoint,
+            bucket=args.s3_bucket or "",
+            s3_client=s3_client,
+            on=on,
+            seasons=args.seasons,
+            dry_run=args.dry_run,
+            min_interval=args.min_interval,
+            transport=transport,
+            sleep=time.sleep if sleep is None else sleep,
+            clock=time.monotonic if monotonic is None else monotonic,
+            generated_at=now,
+            commit=commit,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    below = [
+        row["season"]
+        for row in report["seasons"]
+        if row["parsed_rows"] and not row["meets_match_target"]
+    ]
+    listed = ",".join(below) if below else "none"
+    print(f"dry_run={report['dry_run']} report={args.report} below_target={listed}")
+    return 0
 
 
 def _run_injury_parse(
