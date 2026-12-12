@@ -19,13 +19,21 @@ from urllib.parse import quote_plus
 
 from ingest.bdl_client import BdlClient, BdlError, resolve_api_key
 
-from dispatcher.claims import claim_object_status, record_claim_status
+from dispatcher.claims import claim_object_status, transition_claim
 from dispatcher.live_lines import SnapshotJob, record_snapshot
 from dispatcher.plan import DuePoint
 from dispatcher.points import SNAPSHOT_POINTS, parse_utc
 from dispatcher.rds_sync import ClaimSync, sync_claims
 
 RDS_SECRET_ID = "sports-lab/rds/credentials"
+
+
+class _MissedDuringWrite(Exception):
+    """The claim became missed while the database transaction was open."""
+
+
+class _UnverifiedClaim(Exception):
+    """The claim status could not be read, so the database transaction must roll back."""
 
 
 @dataclass(frozen=True)
@@ -94,42 +102,57 @@ def run_claimed_snapshots(
     """Fetch props for each claimed point and store the ladder and the median.
 
     ``client`` must provide ``player_props(game_id)``. Each claim moves from
-    ``claimed`` to ``running`` before the fetch, so a slow board cannot be
-    marked ``missed`` and then stored late. A claim that is already
-    ``missed`` is left alone and writes no database rows. A ``BdlError``, an
-    empty market, or a write error on one game does not stop the next game.
+    ``claimed`` to ``running`` before the fetch. The status learned from that
+    read is kept: a claim already ``missed`` or ``completed`` is not fetched
+    and writes nothing. A ``missed`` claim discovered during the database
+    write rolls that transaction back. A ``BdlError`` or a write error on one
+    game does not stop the next game. Any other fetch error marks the claim
+    ``failed`` and is raised again.
     """
     outcomes: list[SnapshotOutcome] = []
     for job in jobs:
-        _mark_claim(s3, bucket, job, "running", now)
-        if _claim_status(s3, bucket, job) == "missed":
+        prepared = _prepare_claim(s3, bucket, job, now)
+        if prepared == "missed":
             outcomes.append(_missed(job))
+            continue
+        if prepared == "completed":
+            outcomes.append(_already_completed(job))
+            continue
+        if prepared == "unverified":
+            outcomes.append(_unverified(job))
             continue
         try:
             payload = client.player_props(job.game_id)
         except BdlError as exc:
-            if _claim_status(s3, bucket, job) == "missed":
-                outcomes.append(_missed(job))
-                continue
-            outcomes.append(_fail(conn, job, now, s3, bucket, str(exc)))
+            outcomes.append(_after_fetch_error(conn, job, now, s3, bucket, exc))
             continue
-        if _claim_status(s3, bucket, job) == "missed":
+        except Exception:
+            _mark_failed_best_effort(s3, bucket, job, now)
+            raise
+        seen = _status_after_fetch(s3, bucket, job)
+        if seen == "missed":
             outcomes.append(_missed(job))
+            continue
+        if seen == "completed":
+            outcomes.append(_already_completed(job))
+            continue
+        if seen == "unverified":
+            outcomes.append(_unverified(job))
             continue
         try:
             with conn.transaction():
                 result = record_snapshot(conn, job, payload, now=now)
                 _sync(conn, job, "completed", now)
-        except Exception as exc:
-            if _claim_status(s3, bucket, job) == "missed":
-                outcomes.append(_missed(job))
-                continue
-            outcomes.append(_fail(conn, job, now, s3, bucket, str(exc)))
-            continue
-        if _claim_status(s3, bucket, job) == "missed":
+                _settle_before_commit(s3, bucket, job, now)
+        except _MissedDuringWrite:
             outcomes.append(_missed(job))
             continue
-        _mark_claim(s3, bucket, job, "completed", now)
+        except _UnverifiedClaim as exc:
+            outcomes.append(_unverified(job, str(exc)))
+            continue
+        except Exception as exc:
+            outcomes.append(_after_fetch_error(conn, job, now, s3, bucket, exc))
+            continue
         outcomes.append(
             SnapshotOutcome(
                 game_id=job.game_id,
@@ -266,6 +289,71 @@ def _database_url(raw: str) -> str:
     )
 
 
+def _prepare_claim(s3: Any, bucket: str, job: SnapshotJob, now: datetime) -> str | None:
+    """Move a live claim to ``running`` and return the status that one read saw.
+
+    ``None`` means this run is not tracking a bucket. ``unverified`` means the
+    read failed, so the caller must not write the database. A terminal status
+    is returned without a second read and without changing the object. A put
+    error on an object that is still ``claimed`` returns ``claimed``.
+    """
+    if s3 is None or not bucket:
+        return None
+    try:
+        observed = transition_claim(s3, bucket, _due_point(job), "running", now)
+    except Exception as exc:
+        print(f"claim read failed for {job.claim_key}: {exc}", file=sys.stderr)
+        return "unverified"
+    return observed.status
+
+
+def _status_after_fetch(s3: Any, bucket: str, job: SnapshotJob) -> str | None:
+    """Re-read after the fetch. A read error is ``unverified``, not "still open"."""
+    if s3 is None or not bucket:
+        return None
+    try:
+        return claim_object_status(s3, bucket, _due_point(job))
+    except Exception as exc:
+        print(f"claim read failed for {job.claim_key}: {exc}", file=sys.stderr)
+        return "unverified"
+
+
+def _settle_before_commit(s3: Any, bucket: str, job: SnapshotJob, now: datetime) -> None:
+    """Finish the S3 claim before the database transaction commits.
+
+    ``missed`` raises so the transaction rolls back and the object stays
+    missed. An unread claim raises for the same reason. ``completed`` is
+    written here when the object is still open.
+    """
+    if s3 is None or not bucket:
+        return
+    try:
+        settled = transition_claim(s3, bucket, _due_point(job), "completed", now)
+    except Exception as exc:
+        raise _UnverifiedClaim(str(exc)) from exc
+    if settled.status == "missed":
+        raise _MissedDuringWrite()
+
+
+def _after_fetch_error(
+    conn: Any,
+    job: SnapshotJob,
+    now: datetime,
+    s3: Any,
+    bucket: str,
+    exc: BaseException,
+) -> SnapshotOutcome:
+    """Record a fetch or write failure unless the claim is already terminal."""
+    seen = _status_after_fetch(s3, bucket, job)
+    if seen == "missed":
+        return _missed(job)
+    if seen == "completed":
+        return _already_completed(job)
+    if seen == "unverified":
+        return _unverified(job, str(exc))
+    return _fail(conn, job, now, s3, bucket, str(exc))
+
+
 def _fail(
     conn: Any,
     job: SnapshotJob,
@@ -279,7 +367,7 @@ def _fail(
             _sync(conn, job, "failed", now)
     except Exception as exc:
         message = f"{message}; snapshot_runs update failed: {exc}"
-    _mark_claim(s3, bucket, job, "failed", now)
+    _mark_failed_best_effort(s3, bucket, job, now)
     return SnapshotOutcome(
         game_id=job.game_id,
         point=job.point,
@@ -327,22 +415,35 @@ def _missed(job: SnapshotJob) -> SnapshotOutcome:
     )
 
 
-def _claim_status(s3: Any, bucket: str, job: SnapshotJob) -> str | None:
-    """Return the claim status, or None when this run is not tracking a bucket."""
-    if s3 is None or not bucket:
-        return None
-    try:
-        return claim_object_status(s3, bucket, _due_point(job))
-    except Exception as exc:
-        print(f"claim read failed for {job.claim_key}: {exc}", file=sys.stderr)
-        return None
+def _already_completed(job: SnapshotJob) -> SnapshotOutcome:
+    """The claim was already completed, so this run does not downgrade it."""
+    return SnapshotOutcome(
+        game_id=job.game_id,
+        point=job.point,
+        status="completed",
+        observations=0,
+        medians=0,
+    )
 
 
-def _mark_claim(s3: Any, bucket: str, job: SnapshotJob, status: str, now: datetime) -> None:
+def _unverified(job: SnapshotJob, message: str = "claim status unread") -> SnapshotOutcome:
+    """The claim could not be read, so nothing was committed."""
+    return SnapshotOutcome(
+        game_id=job.game_id,
+        point=job.point,
+        status="failed",
+        observations=0,
+        medians=0,
+        error=message,
+    )
+
+
+def _mark_failed_best_effort(s3: Any, bucket: str, job: SnapshotJob, now: datetime) -> None:
+    """Leave ``running`` when the put works. A put error does not raise."""
     if s3 is None or not bucket:
         return
     try:
-        record_claim_status(s3, bucket, _due_point(job), status, now)
+        transition_claim(s3, bucket, _due_point(job), "failed", now)
     except Exception as exc:
         print(f"claim update failed for {job.claim_key}: {exc}", file=sys.stderr)
 
