@@ -246,3 +246,58 @@ def test_parse_database_error_rolls_back_to_savepoint(conn: object, tmp_path: Pa
     assert players == 1
     alive = conn.execute("SELECT 1").fetchone()  # type: ignore[attr-defined]
     assert alive is not None
+
+
+def test_resume_keeps_fallback_published_at(conn: object, tmp_path: Path) -> None:
+    """A resumed 06:40 UTC snapshot reuses the PDF stored at 05:30 UTC."""
+    _seed_roster(conn)
+    _insert_game(conn, 1, "2021-22", TARGET_EARLY + timedelta(hours=1))
+    shared = injury_report_url(FALLBACK_EARLY)
+    assert injury_report_url(FALLBACK_LATE) == shared
+    report_path, checkpoint_path = _paths(tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == shared:
+            return httpx.Response(200, content=ONE)
+        return httpx.Response(404)
+
+    first_clock = _Clock()
+    _run(
+        conn,
+        first_clock,
+        handler,
+        report_path,
+        checkpoint_path,
+        seasons=["2021-22"],
+    )
+    assert first_clock.urls.count(shared) == 1
+    assert (1, "1h") in _completed(checkpoint_path)
+    before = conn.execute(  # type: ignore[attr-defined]
+        "SELECT report_id, published_at_et FROM injury_reports"
+    ).fetchone()
+    assert before["published_at_et"].astimezone(UTC) == FALLBACK_EARLY
+
+    _insert_game(conn, 2, "2021-22", TARGET_LATE + timedelta(hours=1))
+    second_clock = _Clock()
+    _run(
+        conn,
+        second_clock,
+        handler,
+        report_path,
+        checkpoint_path,
+        seasons=["2021-22"],
+    )
+    assert second_clock.urls.count(shared) == 0
+    after = conn.execute(  # type: ignore[attr-defined]
+        "SELECT report_id, published_at_et FROM injury_reports"
+    ).fetchone()
+    assert after["report_id"] == before["report_id"]
+    assert after["published_at_et"].astimezone(UTC) == FALLBACK_EARLY
+    early = select_injury_report_as_of(conn, TARGET_EARLY)
+    late = select_injury_report_as_of(conn, TARGET_LATE)
+    assert early is not None
+    assert late is not None
+    assert early.report_id == late.report_id == before["report_id"]
+    assert shared in early.url
+    assert early.published_at.astimezone(UTC) == FALLBACK_EARLY
+    assert _counts(conn)[0] == 1

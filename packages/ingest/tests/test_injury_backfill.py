@@ -642,7 +642,7 @@ def test_backfill_fetches_parses_and_spaces_requests(conn: object, tmp_path: Pat
 
 
 def test_reruns_skip_or_upsert_without_duplicate_rows(conn: object, tmp_path: Path) -> None:
-    """A checkpoint skips HTTP. Deleting it re-fetches and still leaves one row per PDF."""
+    """A ready stored PDF is not fetched again. Deleting the row upserts once."""
     _seed_roster(conn)
     _insert_game(conn, 1, "2020-21", TIP_2021)
     report_path, checkpoint_path = _paths(tmp_path)
@@ -687,9 +687,18 @@ def test_reruns_skip_or_upsert_without_duplicate_rows(conn: object, tmp_path: Pa
 
     checkpoint_path.unlink()
     fourth = _Clock()
-    _run(conn, fourth, _pdf(200, RICH), report_path, checkpoint_path, min_interval=2.0)
-    assert set(fourth.urls) == urls
-    assert len(fourth.urls) == 4
+    kept = _run(conn, fourth, boom, report_path, checkpoint_path, min_interval=2.0)
+    assert fourth.requested == []
+    assert kept["errors"] == []
+    assert _counts(conn) == (4, 8)
+
+    conn.execute("DELETE FROM injury_report_rows")  # type: ignore[attr-defined]
+    conn.execute("DELETE FROM injury_reports")  # type: ignore[attr-defined]
+    checkpoint_path.unlink()
+    fifth = _Clock()
+    _run(conn, fifth, _pdf(200, RICH), report_path, checkpoint_path, min_interval=2.0)
+    assert set(fifth.urls) == urls
+    assert len(fifth.urls) == 4
     assert _counts(conn) == (4, 8)
 
 
