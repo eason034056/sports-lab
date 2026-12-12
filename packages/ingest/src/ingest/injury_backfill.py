@@ -5,13 +5,20 @@ bytes back and matches player names. This module asks for the report in
 effect at each game's 12h, 6h, 3h, and 1h snapshot. The bytes always come
 from that fetch. A file already on disk is not opened.
 
-The same URL is requested once per run. A later game that needs that slot
-reuses the archived report. Postgres upserts ``injury_reports`` on ``url``
-and replaces ``injury_report_rows`` for that report, so a second run does
-not insert a duplicate. A checkpoint outside the checkout records points
-that finished (a PDF was parsed, or the 24-hour window was unpublished).
-Points that failed with a network error, an HTTP error, or a bad PDF are
-left out of the checkpoint and tried again next time.
+Each official URL is requested at most once per run. A snapshot walks
+``candidate_slots`` from newest to oldest. A 403 or 404 is remembered, so
+a later snapshot does not probe that file again. A URL that was archived
+and parsed is reused as soon as a later walk reaches it, with no second
+fetch and no change to ``published_at_et``. Snapshots run oldest target
+first, so the stored publication time stays on the earlier slot when the
+fall-back hour repeats an Eastern clock time. Postgres upserts
+``injury_reports`` on ``url`` and replaces ``injury_report_rows`` for that
+report, so a second run does not insert a duplicate. A checkpoint outside
+the checkout records points that finished (a PDF was parsed, or the
+24-hour window was unpublished). Points that failed with a network error,
+an HTTP error, a database error, or a bad PDF are left out of the
+checkpoint and tried again next time. A database error rolls back only
+that snapshot's savepoint, so the connection can continue.
 
 The coverage report is JSON, also outside the checkout. Its default path
 is ``/workspace/reports/spo-186-injury-backfill-report.json``.
@@ -32,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psycopg
 
 from ingest.injury_parse import (
     InjuryParseError,
@@ -46,6 +54,7 @@ from ingest.injury_reports import (
     InjuryReportHttpError,
     candidate_slots,
     fetch_injury_report,
+    injury_report_url,
 )
 from ingest.schedule import path_inside_repository, season_label
 
@@ -512,12 +521,69 @@ def load_game_tips(conn: Any, seasons: Sequence[str]) -> tuple[GameTip, ...]:
     return tuple(GameTip(int(row["game_id"]), str(row["season"]), row["tip_utc"]) for row in rows)
 
 
-def _slot_key(target: datetime) -> str:
-    """Identity of the first injury-report slot ``target`` would request."""
-    slots = candidate_slots(target)
-    if not slots:
-        raise ValueError("timestamp must be timezone-aware")
-    return slots[0].astimezone(UTC).isoformat()
+class _DatabaseFailure(Exception):
+    """Postgres rejected one snapshot. The caller rolls that savepoint back."""
+
+    def __init__(self, kind: str, cause: BaseException) -> None:
+        self.kind = kind
+        detail = str(cause).strip() or type(cause).__name__
+        self.detail = detail
+        super().__init__(detail)
+
+
+class _OneSlotClient:
+    """HTTP view of one injury-report URL.
+
+    ``fetch_injury_report`` walks every 15-minute slot in a 24-hour window.
+    The backfill walks that window itself and remembers each URL, so this
+    client performs a real GET only for ``url``. An older slot answers as
+    unpublished and does not sleep or open a socket. The fetcher then stores
+    this URL alone, or reports it missing, and the backfill chooses the next
+    URL. ``requested`` is true after that one GET.
+    """
+
+    def __init__(self, inner: InjuryReportClient, url: str) -> None:
+        self._inner = inner
+        self._url = url
+        self.requested = False
+
+    def get(self, url: str) -> bytes | None:
+        """Return the body of ``url`` when it is the slot under test.
+
+        Any other URL returns ``None`` without calling the inner client, so
+        the fetcher stops this probe instead of downloading the lookback.
+        """
+        if url != self._url:
+            return None
+        self.requested = True
+        return self._inner.get(url)
+
+
+_SAVEPOINT = "SAVEPOINT injury_backfill_point"
+_ROLLBACK_TO_SAVEPOINT = "ROLLBACK TO SAVEPOINT injury_backfill_point"
+_RELEASE_SAVEPOINT = "RELEASE SAVEPOINT injury_backfill_point"
+
+
+def _open_savepoint(conn: Any) -> None:
+    """Open ``injury_backfill_point`` around one snapshot's database writes."""
+    conn.execute(_SAVEPOINT)
+
+
+def _release_savepoint(conn: Any) -> None:
+    """Keep this snapshot's writes and drop ``injury_backfill_point``."""
+    conn.execute(_RELEASE_SAVEPOINT)
+
+
+def _rollback_savepoint(conn: Any) -> None:
+    """Undo this snapshot's writes and drop ``injury_backfill_point``.
+
+    After a Postgres error the connection refuses every statement except
+    rollback. Rolling back to the savepoint clears that state. The next
+    snapshot can run, and ``SELECT 1`` succeeds. Rows written before the
+    savepoint stay in place.
+    """
+    conn.execute(_ROLLBACK_TO_SAVEPOINT)
+    conn.execute(_RELEASE_SAVEPOINT)
 
 
 def _parse_detail(outcome_status: str, unresolved: Sequence[str]) -> str:
@@ -527,32 +593,44 @@ def _parse_detail(outcome_status: str, unresolved: Sequence[str]) -> str:
     return detail
 
 
-def _fetch_and_parse(
+def _fetch_one_url(
     conn: Any,
-    target: datetime,
+    slot: datetime,
+    url: str,
     *,
     client: InjuryReportClient,
     s3_client: Any,
     bucket: str,
 ) -> _Attempt:
-    """Fetch one timestamp and, when a PDF arrives, parse it.
+    """Fetch ``url`` only and, when a PDF arrives, parse it.
 
     Network and HTTP failures leave the database unchanged. A PDF that
     cannot be parsed is stored with ``parse_status`` ``failed`` and is not
-    treated as done.
+    treated as done. A Postgres error is raised as ``_DatabaseFailure`` so
+    the caller can roll back the savepoint. That URL is not cached.
     """
+    probe = _OneSlotClient(client, url)
     try:
         fetched = fetch_injury_report(
-            target,
-            client=client,
+            slot,
+            client=probe,
             s3_client=s3_client,
             bucket=bucket,
             conn=conn,
         )
+    except psycopg.Error as exc:
+        raise _DatabaseFailure("fetch", exc) from exc
     except InjuryReportHttpError as exc:
         return _Attempt(status="failed", mutated=False, error_kind="http", error_detail=str(exc))
     except InjuryReportError as exc:
         return _Attempt(status="failed", mutated=False, error_kind="fetch", error_detail=str(exc))
+    if not probe.requested or (fetched.status == "ok" and fetched.url != url):
+        return _Attempt(
+            status="failed",
+            mutated=False,
+            error_kind="fetch",
+            error_detail="injury report slot was not requested",
+        )
     if fetched.status == "missing":
         return _Attempt(status="missing", mutated=False)
     if fetched.report_id is None:
@@ -569,6 +647,8 @@ def _fetch_and_parse(
             s3_client=s3_client,
             bucket=bucket,
         )
+    except psycopg.Error as exc:
+        raise _DatabaseFailure("parse", exc) from exc
     except InjuryParseError as exc:
         return _Attempt(
             status="failed",
@@ -590,7 +670,10 @@ def _fetch_and_parse(
             error_kind="parse",
             error_detail=_parse_detail(outcome.parse_status, outcome.unresolved),
         )
-    metrics = injury_unmatched_metrics(conn, report_id=fetched.report_id)
+    try:
+        metrics = injury_unmatched_metrics(conn, report_id=fetched.report_id)
+    except psycopg.Error as exc:
+        raise _DatabaseFailure("parse", exc) from exc
     return _Attempt(
         status="fetched",
         mutated=True,
@@ -639,6 +722,69 @@ def _commit(conn: Any, enabled: bool) -> None:
         conn.commit()
 
 
+def _remember(attempt: _Attempt, url: str, archived: dict[str, _Attempt]) -> None:
+    """Keep a parsed PDF so a later snapshot can reuse it by URL."""
+    if attempt.status == "fetched" and attempt.fetch_url:
+        archived[attempt.fetch_url] = attempt
+    elif attempt.status == "fetched":
+        archived[url] = attempt
+
+
+def _resolve_target(
+    conn: Any,
+    target: datetime,
+    *,
+    client: InjuryReportClient,
+    s3_client: Any,
+    bucket: str,
+    archived: dict[str, _Attempt],
+    missing_urls: set[str],
+) -> tuple[_Attempt, bool]:
+    """Walk ``candidate_slots`` and return the report in effect at ``target``.
+
+    The walk is newest slot first, which is the order ``candidate_slots``
+    already returns. A URL in ``archived`` is a PDF this run already parsed.
+    It is returned immediately, and ``fetch_injury_report`` is not called.
+    A URL in ``missing_urls`` was a 403 or 404 and is not requested again.
+    The bool is true when this call wrote to the database. A failed URL is
+    left out of both caches so a later snapshot can retry it.
+    """
+    for slot in candidate_slots(target):
+        url = injury_report_url(slot)
+        cached = archived.get(url)
+        if cached is not None:
+            return cached, False
+        if url in missing_urls:
+            continue
+        attempt = _fetch_one_url(
+            conn,
+            slot,
+            url,
+            client=client,
+            s3_client=s3_client,
+            bucket=bucket,
+        )
+        if attempt.status == "missing":
+            missing_urls.add(url)
+            continue
+        if attempt.status == "fetched":
+            _remember(attempt, url, archived)
+            return attempt, True
+        return attempt, attempt.mutated
+    return _Attempt(status="missing", mutated=False), False
+
+
+def _failure(need: SnapshotNeed, kind: str, detail: str) -> BackfillError:
+    return BackfillError(
+        game_id=need.game_id,
+        season=need.season,
+        snapshot_point=need.snapshot_point,
+        target_utc=need.target_utc,
+        kind=kind,
+        detail=detail,
+    )
+
+
 def run_backfill(
     conn: Any,
     *,
@@ -661,10 +807,15 @@ def run_backfill(
     ``report_path`` and ``checkpoint_path`` must be outside the git checkout.
     ``dry_run`` writes the report from the database and any checkpoint already
     on disk, and does not call the network. Otherwise each unfinished
-    snapshot is fetched with ``fetch_injury_report`` and parsed with
-    ``parse_archived_injury_report``. The caller sets ``commit`` when each
-    finished point should be durable before the next request. The returned
-    dict is the same object written to ``report_path``.
+    snapshot is resolved by walking ``candidate_slots``. A new URL is fetched
+    with ``fetch_injury_report`` and parsed with ``parse_archived_injury_report``.
+    Needs are oldest target first. A URL already parsed in this run is reused
+    without another request, which leaves ``published_at_et`` on the earlier
+    slot. Each snapshot's database work sits in savepoint
+    ``injury_backfill_point``. A Postgres error rolls that savepoint back,
+    records the snapshot, and does not cache the URL. The caller sets
+    ``commit`` when each finished point should be durable before the next
+    request. The returned dict is the same object written to ``report_path``.
     """
     interval = _require_interval(min_interval)
     report_dest = _outside(report_path, "report")
@@ -705,41 +856,52 @@ def run_backfill(
         clock=time.monotonic if clock is None else clock,
     )
     errors: list[BackfillError] = []
-    memo: dict[str, _Attempt] = {}
+    archived: dict[str, _Attempt] = {}
+    missing_urls: set[str] = set()
+    # Oldest target first. A shared fall-back URL is archived at the earlier
+    # slot, and a later snapshot reuses that row instead of rewriting
+    # published_at_et.
+    ordered = sorted(
+        needs,
+        key=lambda item: (
+            item.target_utc,
+            item.game_id,
+            SNAPSHOT_POINTS.index(item.snapshot_point),
+        ),
+    )
     try:
-        for need in needs:
+        for need in ordered:
             key = _point_key(need.game_id, need.snapshot_point)
             existing = checkpoint.get(key)
             if existing is not None and _holds(conn, existing):
                 continue
-            slot = _slot_key(need.target_utc)
-            if slot in memo:
-                attempt = memo[slot]
-                did_work = False
-            else:
-                attempt = _fetch_and_parse(
+            _open_savepoint(conn)
+            try:
+                attempt, did_work = _resolve_target(
                     conn,
                     need.target_utc,
                     client=client,
                     s3_client=store,
                     bucket=bucket,
+                    archived=archived,
+                    missing_urls=missing_urls,
                 )
-                memo[slot] = attempt
-                did_work = attempt.mutated
+            except _DatabaseFailure as failure:
+                _rollback_savepoint(conn)
+                errors.append(_failure(need, failure.kind, failure.detail))
+                continue
             if attempt.status in {"fetched", "missing"}:
                 checkpoint[key] = _record(need, attempt)
                 _write_json(checkpoint_dest, _checkpoint_payload(tuple(checkpoint.values())))
             else:
                 errors.append(
-                    BackfillError(
-                        game_id=need.game_id,
-                        season=need.season,
-                        snapshot_point=need.snapshot_point,
-                        target_utc=need.target_utc,
-                        kind=attempt.error_kind or "fetch",
-                        detail=attempt.error_detail or "injury report failed",
+                    _failure(
+                        need,
+                        attempt.error_kind or "fetch",
+                        attempt.error_detail or "injury report failed",
                     )
                 )
+            _release_savepoint(conn)
             if did_work:
                 _commit(conn, commit)
         report = build_backfill_report(
