@@ -1,4 +1,4 @@
-"""Command line: ``python -m ingest schedule|box-scores|check|daily|injury-report``."""
+"""Command line for schedule, box scores, checks, and injury reports."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -15,6 +16,11 @@ from urllib.parse import quote_plus
 from ingest.bdl_client import BdlClient, MissingApiKey, resolve_api_key
 from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
+from ingest.injury_parse import (
+    InjuryParseError,
+    parse_archived_injury_report,
+    select_injury_report_as_of,
+)
 from ingest.injury_reports import (
     InjuryReportClient,
     InjuryReportError,
@@ -50,6 +56,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="also write the PDF here; the directory must be outside the git checkout",
     )
+    parsed = sub.add_parser("injury-parse", help="parse an archived injury PDF into player rows")
+    parsed.add_argument("--report-id", type=int, required=True)
+    parsed.add_argument("--s3-bucket", help="raw bucket; required when --pdf is omitted")
+    parsed.add_argument(
+        "--pdf",
+        type=Path,
+        help="local PDF outside the git checkout; used instead of the raw bucket",
+    )
+    as_of = sub.add_parser("injury-as-of", help="select the injury report in effect at a timestamp")
+    as_of.add_argument("--at", required=True, help="timezone-aware ISO-8601 timestamp")
     return parser
 
 
@@ -73,7 +89,7 @@ def main(
         args = build_parser().parse_args(list(argv) if argv is not None else None)
     except SystemExit as exc:
         return int(exc.code or 0)
-    needs_bdl = args.command not in {"check", "injury-report"}
+    needs_bdl = args.command not in {"check", "injury-report", "injury-parse", "injury-as-of"}
     owns_client = client is None and needs_bdl
     if client is None and needs_bdl:
         try:
@@ -91,6 +107,15 @@ def main(
         print("database connection is not configured", file=sys.stderr)
         return 2
     try:
+        if args.command == "injury-parse":
+            return _run_injury_parse(
+                args,
+                conn,
+                s3_client=s3_client,
+                commit=commit,
+            )
+        if args.command == "injury-as-of":
+            return _run_injury_as_of(args, conn)
         if args.command == "injury-report":
             return _run_injury_report(
                 args,
@@ -161,6 +186,68 @@ def _parse_timestamp(text: str) -> datetime:
     if parsed.tzinfo is None:
         raise ValueError("timestamp must be timezone-aware")
     return parsed
+
+
+def _run_injury_parse(
+    args: argparse.Namespace,
+    conn: Any,
+    *,
+    s3_client: Any | None,
+    commit: bool,
+) -> int:
+    """Parse one archived PDF. Return 0 when rows are stored, 1 on a bad file, 2 on a bad path."""
+    if args.pdf is None and not args.s3_bucket:
+        print("s3 bucket is required", file=sys.stderr)
+        return 2
+    client = s3_client
+    if args.pdf is None and client is None:
+        client = _s3_client()
+    try:
+        outcome = parse_archived_injury_report(
+            conn,
+            args.report_id,
+            s3_client=client,
+            bucket=args.s3_bucket,
+            local_path=args.pdf,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except InjuryParseError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if commit:
+        conn.commit()
+    if outcome.parse_status == "failed":
+        print(f"report_id={outcome.report_id} parse_status=failed", file=sys.stderr)
+        return 1
+    rate = Fraction(outcome.unmatched, outcome.stored) if outcome.stored else Fraction(0, 1)
+    print(
+        f"report_id={outcome.report_id} parse_status={outcome.parse_status} "
+        f"rows={outcome.stored} unmatched={outcome.unmatched} "
+        f"unresolved={len(outcome.unresolved)} "
+        f"rate={rate.numerator}/{rate.denominator}"
+    )
+    return 0
+
+
+def _run_injury_as_of(args: argparse.Namespace, conn: Any) -> int:
+    """Print the report in effect at ``--at``. Return 1 when none exists."""
+    try:
+        target = _parse_timestamp(args.at)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    selected = select_injury_report_as_of(conn, target)
+    if selected is None:
+        print("missing", file=sys.stderr)
+        return 1
+    published = selected.published_at.astimezone(UTC).isoformat()
+    print(
+        f"report_id={selected.report_id} published_at={published} "
+        f"parse_status={selected.parse_status} s3_key={selected.s3_key}"
+    )
+    return 0
 
 
 def _run_injury_report(

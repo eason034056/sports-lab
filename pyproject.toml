@@ -24,6 +24,7 @@ dev = [
     "pytest>=8.0.0",
     "ruff>=0.8.0",
     "odds-history",
+    "reportlab>=5.1.3",
 ]
 
 [tool.ruff]
