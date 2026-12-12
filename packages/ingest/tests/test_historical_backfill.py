@@ -43,6 +43,11 @@ from synthetic import game, stat_line
 
 NOW = datetime(2026, 12, 12, 15, 0, tzinfo=UTC)
 REPO = Path(__file__).resolve().parents[3]
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "synthetic"
+
+
+def _fixture(name: str) -> object:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
 def _pace(**kwargs) -> Pace:
@@ -98,7 +103,7 @@ def test_season_window_starts_in_2020_and_follows_new_york():
     assert season_starts(datetime(2026, 10, 1, 3, tzinfo=UTC)) == list(range(2020, 2026))
     assert season_starts(datetime(2026, 10, 1, 4, tzinfo=UTC)) == list(range(2020, 2027))
     assert 2019 not in season_starts(NOW)
-    assert BACKFILL_SEASON_TYPES == ("regular", "playin", "playoffs")
+    assert BACKFILL_SEASON_TYPES == ("regular", "ist", "playin", "playoffs")
     assert "preseason" not in BACKFILL_SEASON_TYPES
 
 
@@ -185,35 +190,7 @@ def test_historical_available_at_is_tip_plus_three_hours():
 
 
 def test_opening_props_keep_the_earliest_line_and_skip_milestones():
-    rows = [
-        {
-            "game_id": 81001,
-            "player_id": 91001,
-            "vendor": "draftkings",
-            "prop_type": "points",
-            "line_value": "22.5",
-            "market": {"type": "over_under", "over_odds": -110, "under_odds": -110},
-            "opened_at": "2021-01-15T20:00:00Z",
-        },
-        {
-            "game_id": 81001,
-            "player_id": 91001,
-            "vendor": "draftkings",
-            "prop_type": "points",
-            "line_value": "21.5",
-            "market": {"type": "over_under", "over_odds": -115, "under_odds": -105},
-            "opened_at": "2021-01-15T18:00:00Z",
-        },
-        {
-            "game_id": 81001,
-            "player_id": 91001,
-            "vendor": "draftkings",
-            "prop_type": "points",
-            "line_value": "20",
-            "market": {"type": "milestone", "odds": -200},
-            "opened_at": "2021-01-15T12:00:00Z",
-        },
-    ]
+    rows = _fixture("dry_run_opening_props.json")
     props = prepare_opening_props(rows, 81001)
     assert len(props) == 1
     assert props[0].line == Decimal("21.5")
@@ -345,6 +322,7 @@ def test_resume_skips_finished_units_and_retries_the_failed_one(tmp_path):
     second, _report, _checkpoint = _run(None, source, tmp_path)
     replayed = source.calls[marker:]
     assert ("games", 2020, "regular") not in replayed
+    assert ("games", 2020, "ist") not in replayed
     assert ("games", 2020, "playin") not in replayed
     assert ("games", 2020, "playoffs") in replayed
     assert second["duplicate_player_game_dates"] == 0
@@ -415,17 +393,14 @@ def test_opening_props_client_treats_404_and_null_as_unavailable():
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if request.url.path.endswith("/opening") and request.url.params["game_id"] == "1":
-            return httpx.Response(404, json={"message": "missing"})
+            return httpx.Response(404, json=_fixture("bdl_opening_missing.json"))
         if request.url.params.get("game_id") == "2":
-            return httpx.Response(200, json={"data": None, "meta": {}})
+            return httpx.Response(200, json=_fixture("bdl_opening_null.json"))
         if request.url.path == "/v1/games":
-            return httpx.Response(200, json={"data": [], "meta": {}})
+            return httpx.Response(200, json=_fixture("bdl_games_empty.json"))
         if request.url.path == "/v1/stats":
-            return httpx.Response(200, json={"data": [{"id": 1}], "meta": {"next_cursor": None}})
-        return httpx.Response(
-            200,
-            json={"data": [{"game_id": 3, "player_id": 4}], "meta": {"next_cursor": 9}},
-        )
+            return httpx.Response(200, json=_fixture("bdl_stats_page.json"))
+        return httpx.Response(200, json=_fixture("bdl_opening_page.json"))
 
     client = BdlClient("test-key", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
     source = BdlHistoricalSource(client)
@@ -465,7 +440,7 @@ def test_postgres_backfill_is_idempotent_and_has_no_duplicate_dates(conn, tmp_pa
     assert first["excluded_preseason"] == 1
     assert first["errors"] == []
     calls = {call[2] for call in source.calls if call[0] == "games"}
-    assert calls == {"regular", "playin", "playoffs"}
+    assert calls == set(BACKFILL_SEASON_TYPES)
     assert "preseason" not in calls
 
     late = conn.execute(
@@ -504,7 +479,7 @@ def test_postgres_backfill_is_idempotent_and_has_no_duplicate_dates(conn, tmp_pa
         row["season_type"]
         for row in conn.execute("SELECT DISTINCT season_type FROM games").fetchall()
     }
-    assert kinds <= {"regular", "playin", "playoffs"}
+    assert kinds <= set(BACKFILL_SEASON_TYPES)
 
     same_day = conn.execute(
         """

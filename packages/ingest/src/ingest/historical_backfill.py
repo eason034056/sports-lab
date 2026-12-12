@@ -3,8 +3,10 @@
 The window is the 2020-21 season through the season that contains ``now``
 in America/New_York. October through December use that calendar year as the
 season start. January through September use the previous year. Requested
-season types are regular season, play-in, and playoffs. Preseason is never
-requested. A row labeled preseason is dropped and counted.
+season types are regular season, NBA Cup (``ist``), play-in, and playoffs.
+Preseason is never requested. A row labeled preseason is dropped and counted.
+``parse_game`` already drops the NBA Cup championship. Every other game it
+returns is kept.
 
 ``game_date_et`` is the America/New_York calendar date of the game's tip.
 The API ``date`` field is not stored. When that field disagrees with the tip
@@ -13,17 +15,18 @@ the tip date is the one that is kept.
 
 Historical box scores were not observed live. ``GAME_DURATION_BUFFER`` is
 three hours, a full NBA game plus overtime and a short delay before the
-final line is knowable. ``player_game_stats.available_at`` is ``tip_utc``
-plus that buffer, so an as-of query at tip time does not see the result.
-``games.available_at`` is the tip itself: the original publish time is not
-in the feed, and the schedule is not shown before tip. Opening props use
-``opened_at`` as ``available_at``.
+final line is knowable. A new ``player_game_stats`` row uses ``tip_utc`` plus
+that buffer. A conflict keeps the later ``available_at``, so a live box score
+posted the next morning stays hidden until that later stamp. A new game row
+uses the tip as ``available_at``. A conflict keeps the earlier stamp, so a
+schedule published before tip stays visible. Opening props use ``opened_at``.
 
-A second run with the same checkpoint skips finished units. Writes are
-upserts, so a unit that is repeated after ``--refresh`` or a missing
-checkpoint lands on the same rows. ``(player_id, game_date_et)`` is folded
-to one row before the write, and the database unique key rejects a second
-row. The other game for that player and date goes to ``stats_quarantine``.
+A second run with the same checkpoint skips finished units. A dry-run file
+sets ``dry_run`` true. A database run refuses that file unless ``--refresh``
+replaces it. Writes are upserts, so a repeated unit lands on the same rows.
+``(player_id, game_date_et)`` is folded to one row before the write. Before
+a tip change moves ``game_date_et`` onto a date a player already has, the
+higher ``game_id`` row is quarantined and deleted so the cascade can land.
 
 Opening props come from ``/nba/v2/odds/player_props/opening``. BDL only
 keeps that history for recent seasons. HTTP 404, HTTP 422, and ``data:
@@ -47,8 +50,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from db.ingest import PlayerGameStat, upsert_player_game_stat
+from db.ingest import PLAYER_DATE_CONFLICT, PlayerGameStat, upsert_player_game_stat
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from ingest.bdl_client import BdlApiError, BdlAuthError, BdlRetryExhausted
 from ingest.box_scores import ParsedStat
@@ -67,7 +71,7 @@ from ingest.schedule import (
 )
 
 BACKFILL_FIRST_SEASON = 2020
-BACKFILL_SEASON_TYPES = ("regular", "playin", "playoffs")
+BACKFILL_SEASON_TYPES = ("regular", "ist", "playin", "playoffs")
 # A regulation game is 48 minutes. With stoppages, overtime, and the lag
 # before the final box is posted, three hours after tip is the earliest
 # instant a historical final line is treated as known.
@@ -275,7 +279,11 @@ def prepare_games(
     requested_season_type: str,
     season_year: int,
 ) -> GameBatch:
-    """Parse one season type. Drop preseason. Date the game from its tip."""
+    """Parse one season type. Drop preseason. Date the game from its tip.
+
+    A row ``parse_game`` returns is kept, including NBA Cup group games.
+    The Cup championship never comes back from ``parse_game``.
+    """
     kept: dict[int, tuple[ScheduleGame, str | None]] = {}
     excluded = 0
     problems: list[str] = []
@@ -291,7 +299,7 @@ def prepare_games(
         except ScheduleParseError as exc:
             problems.append(str(exc))
             continue
-        if parsed is None or parsed.season_type not in BACKFILL_SEASON_TYPES:
+        if parsed is None:
             continue
         if season_start_year(parsed.season) != season_year:
             problems.append(f"game {parsed.game_id} is not in season {season_year}")
@@ -459,11 +467,22 @@ class BdlHistoricalSource:
 
 
 class Checkpoint:
-    """JSON file of finished unit keys. Missing file means nothing is finished."""
+    """JSON file of finished unit keys. Missing file means nothing is finished.
 
-    def __init__(self, path: Path, units: dict[str, dict[str, Any]]) -> None:
+    ``dry_run`` records whether the file was produced without a database.
+    A later database run refuses a dry-run file unless the caller refreshes.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        units: dict[str, dict[str, Any]],
+        *,
+        dry_run: bool = False,
+    ) -> None:
         self.path = path
         self.units = units
+        self.dry_run = dry_run
 
     @classmethod
     def load(cls, path: Path) -> Checkpoint:
@@ -474,14 +493,22 @@ class Checkpoint:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise BackfillPathError(f"checkpoint could not be read: {path}") from exc
-        units = data.get("units") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            raise BackfillPathError(f"checkpoint units must be an object: {path}")
+        units = data.get("units")
         if not isinstance(units, dict):
             raise BackfillPathError(f"checkpoint units must be an object: {path}")
-        return cls(path, units)
+        dry_run = data.get("dry_run", False)
+        if not isinstance(dry_run, bool):
+            raise BackfillPathError(f"checkpoint dry_run must be a boolean: {path}")
+        return cls(path, units, dry_run=dry_run)
 
     def save(self) -> None:
         """Replace the file. A path inside a git checkout is refused."""
-        _atomic_json(self.path, {"version": 1, "units": self.units})
+        _atomic_json(
+            self.path,
+            {"version": 1, "dry_run": self.dry_run, "units": self.units},
+        )
 
 
 def run_backfill(
@@ -500,15 +527,28 @@ def run_backfill(
     """Fetch, upsert, and write the coverage report.
 
     ``conn`` None is a dry run: nothing is written to Postgres. Finished
-    units in the checkpoint are skipped unless ``refresh`` is set. Each
-    database unit commits when ``commit`` is true, and otherwise runs inside
-    a savepoint so a failed unit does not abort earlier units.
+    units in the checkpoint are skipped unless ``refresh`` is set. A
+    database run refuses a checkpoint whose ``dry_run`` flag is true unless
+    ``refresh`` replaces that file. Each database unit commits when
+    ``commit`` is true, and otherwise runs inside a savepoint so a failed
+    unit does not abort earlier units.
     """
     _refuse_inside_repo(report_path)
     _refuse_inside_repo(checkpoint_path)
     if buffer <= timedelta(0):
         raise ValueError("game duration buffer must be positive")
-    store = Checkpoint(checkpoint_path, {}) if refresh else Checkpoint.load(checkpoint_path)
+    existed = checkpoint_path.exists()
+    if refresh:
+        store = Checkpoint(checkpoint_path, {}, dry_run=conn is None)
+    else:
+        store = Checkpoint.load(checkpoint_path)
+        if conn is not None and store.dry_run:
+            raise BackfillPathError(
+                "checkpoint was written by a dry run; use a separate checkpoint path "
+                f"or --refresh: {checkpoint_path}"
+            )
+        if not existed:
+            store.dry_run = conn is None
     paced = source if isinstance(source, PacedSource) else PacedSource(source, pace or Pace())
     errors: list[dict[str, str]] = []
     try:
@@ -629,40 +669,7 @@ class DryRunSource:
             "playin": [_sample_stat(playin, 91003, "Jordan", "Sample")],
             "playoffs": [_sample_stat(playoffs, 91004, "Avery", "Sample")],
         }
-        self._props = {
-            81001: (
-                {
-                    "id": 1,
-                    "game_id": 81001,
-                    "player_id": 91001,
-                    "vendor": "draftkings",
-                    "prop_type": "points",
-                    "line_value": "22.5",
-                    "market": {"type": "over_under", "over_odds": -110, "under_odds": -110},
-                    "opened_at": "2021-01-15T20:00:00Z",
-                },
-                {
-                    "id": 2,
-                    "game_id": 81001,
-                    "player_id": 91001,
-                    "vendor": "draftkings",
-                    "prop_type": "points",
-                    "line_value": "21.5",
-                    "market": {"type": "over_under", "over_odds": -115, "under_odds": -105},
-                    "opened_at": "2021-01-15T18:00:00Z",
-                },
-                {
-                    "id": 3,
-                    "game_id": 81001,
-                    "player_id": 91001,
-                    "vendor": "draftkings",
-                    "prop_type": "points",
-                    "line_value": "20",
-                    "market": {"type": "milestone", "odds": -200},
-                    "opened_at": "2021-01-15T12:00:00Z",
-                },
-            )
-        }
+        self._props = {81001: tuple(_load_synthetic("dry_run_opening_props.json"))}
 
     def season_games(self, season: int, season_type: str) -> list[dict[str, Any]]:
         """Return the 2020 sample for one requested season type, else nothing."""
@@ -685,6 +692,12 @@ class DryRunSource:
         if rows is None:
             return OpeningPropsResult(rows=(), unavailable=True)
         return OpeningPropsResult(rows=tuple(rows), unavailable=False)
+
+
+def _load_synthetic(name: str) -> Any:
+    """Read a packaged synthetic JSON file next to this module."""
+    path = Path(__file__).resolve().parent / "synthetic" / name
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _sample_game(
@@ -1086,12 +1099,116 @@ def _run_unit(conn: Any, commit: bool, write: Callable[[], int]) -> int:
     return count
 
 
+def _release_player_date_conflicts(conn: Any, game: ScheduleGame) -> None:
+    """Quarantine the higher game when a new tip lands on an occupied ET date.
+
+    ``games.game_date_et`` is generated from ``tip_utc`` and cascades onto
+    ``player_game_stats``. The unique player/date key would abort that update
+    when the player already has another game on the target date. The higher
+    ``game_id`` row is removed first. The lower row stays.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT game_date_et, game_date_et_from_tip(%s) AS target_date
+            FROM games
+            WHERE game_id = %s
+            """,
+            (game.tip_utc, game.game_id),
+        )
+        current = cur.fetchone()
+        if current is None or current["game_date_et"] == current["target_date"]:
+            return
+        target = current["target_date"]
+        cur.execute(
+            """
+            SELECT other.game_id AS other_game_id, moving.player_id
+            FROM player_game_stats AS moving
+            JOIN player_game_stats AS other
+              ON other.player_id = moving.player_id
+             AND other.game_date_et = %s
+             AND other.game_id <> moving.game_id
+            WHERE moving.game_id = %s
+            """,
+            (target, game.game_id),
+        )
+        conflicts = list(cur.fetchall())
+    for conflict in conflicts:
+        loser = max(game.game_id, int(conflict["other_game_id"]))
+        _quarantine_replaced_stat(conn, int(conflict["player_id"]), loser, target)
+
+
+def _quarantine_replaced_stat(conn: Any, player_id: int, game_id: int, on: date) -> None:
+    """Move one stat into ``stats_quarantine`` and delete it."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT game_id, player_id, starter, "min" AS minutes,
+                   pts, reb, ast, fg3m, stl, blk, available_at
+            FROM player_game_stats
+            WHERE game_id = %s AND player_id = %s
+            """,
+            (game_id, player_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return
+        cur.execute(
+            """
+            INSERT INTO stats_quarantine (
+                player_id, game_date_et, game_id, conflict_reason, source, raw_payload
+            ) VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (player_id, game_date_et, game_id) DO UPDATE
+            SET conflict_reason = EXCLUDED.conflict_reason,
+                source = EXCLUDED.source,
+                raw_payload = EXCLUDED.raw_payload
+            """,
+            (
+                player_id,
+                on,
+                game_id,
+                PLAYER_DATE_CONFLICT,
+                "bdl_historical",
+                Jsonb(_quarantine_payload(row, on)),
+            ),
+        )
+        cur.execute(
+            "DELETE FROM player_game_stats WHERE game_id = %s AND player_id = %s",
+            (game_id, player_id),
+        )
+
+
+def _quarantine_payload(row: Mapping[str, Any], on: date) -> dict[str, Any]:
+    def _number(value: object) -> str | None:
+        if value is None:
+            return None
+        return format(value, "f")
+
+    available = row["available_at"]
+    return {
+        "game_id": row["game_id"],
+        "player_id": row["player_id"],
+        "game_date_et": on.isoformat(),
+        "starter": row["starter"],
+        "min": format(row["minutes"], "f"),
+        "pts": _number(row["pts"]),
+        "reb": _number(row["reb"]),
+        "ast": _number(row["ast"]),
+        "fg3m": _number(row["fg3m"]),
+        "stl": _number(row["stl"]),
+        "blk": _number(row["blk"]),
+        "available_at": available.isoformat(),
+    }
+
+
 def _write_games(conn: Any, games: Sequence[ScheduleGame]) -> int:
     teams: dict[int, Team] = {}
     for game in games:
         teams[game.home.team_id] = game.home
         teams[game.away.team_id] = game.away
     upsert_teams(conn, list(teams.values()))
+    for game in games:
+        _release_player_date_conflicts(conn, game)
     with conn.cursor() as cur:
         for game in games:
             cur.execute(
@@ -1107,7 +1224,7 @@ def _write_games(conn: Any, games: Sequence[ScheduleGame]) -> int:
                     status = EXCLUDED.status,
                     home_team_id = EXCLUDED.home_team_id,
                     away_team_id = EXCLUDED.away_team_id,
-                    available_at = EXCLUDED.available_at
+                    available_at = LEAST(games.available_at, EXCLUDED.available_at)
                 """,
                 (
                     game.game_id,
@@ -1467,7 +1584,7 @@ def _dry_available(store: Checkpoint, buffer: timedelta) -> dict[str, Any]:
     for item in keys:
         tip = parse_tip(item[3])
         available = parse_tip(item[4])
-        if available != estimated_stat_available_at(tip, buffer):
+        if available < estimated_stat_available_at(tip, buffer):
             mismatch += 1
         if available <= tip:
             early += 1
@@ -1495,7 +1612,7 @@ def _sql_available(conn: Any, labels: Sequence[str], buffer: timedelta) -> dict[
             """
             SELECT COUNT(*) AS checked,
                    COUNT(*) FILTER (
-                       WHERE s.available_at IS DISTINCT FROM (g.tip_utc + %(buffer)s)
+                       WHERE s.available_at < (g.tip_utc + %(buffer)s)
                    ) AS mismatch,
                    COUNT(*) FILTER (
                        WHERE s.available_at <= g.tip_utc
