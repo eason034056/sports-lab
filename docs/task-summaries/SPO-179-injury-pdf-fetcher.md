@@ -9,11 +9,11 @@
 | URL | `https://ak-static.cms.nba.com/referee/injury/Injury-Report_YYYY-MM-DD_HHMMAM.pdf` or `PM`. Hour is Eastern, 01-12. Minutes are always two digits. 12:00 AM is `1200AM` and 12:00 PM is `1200PM`. |
 | Slot | 15 minutes. The first request is `T` floored to that grid. A hit stops the walk. |
 | Fallback | Step back in UTC, at most 24 hours. Each instant is formatted in `America/New_York`. The spring-forward gap is not requested. The repeated fall-back hour produces one URL and is requested once. |
-| HTTP | 403 and 404 are unpublished. That URL is not retried in the same run. Other statuses raise. |
-| Pace | At least 1.0s between outbound requests. The clock and sleeper are injectable. |
+| HTTP | 403 and 404 are unpublished. That URL is not retried in the same run. Other statuses raise. A 200 is kept only when the bytes start with `%PDF-`. |
+| Pace | At least 1.0s between outbound requests. The interval must be finite. The clock and sleeper are injectable. |
 | Archive | Raw bucket key `nba/injury-reports/YYYY/MM/DD/<filename>`, Eastern date. `injury_reports` is upserted on `url` with `published_at_et`, `sha256`, `s3_key`, and `parse_status`. |
 | `parse_status` | `ok` means the PDF bytes were archived. Player rows are not parsed. |
-| Local copy | Optional `--out` directory. A path inside the git checkout, including `..` and a symlink, raises before any request. An existing local file is not read as a cache. |
+| Local copy | Optional `--out` directory. The checkout root itself, a symlink to it, a `..` path, a relative path, or any path inside the checkout raises before any request or S3 write. An existing local file is not read as a cache. |
 
 `packages/db`, `infra`, CI workflows, and the root `pyproject.toml` are unchanged. The `injury_reports` table is the one from revision `0001_core_schema`.
 
@@ -81,6 +81,44 @@ FAILED test_repeat_run_keeps_one_row_and_refreshes_bytes
 UniqueViolation: duplicate key value violates unique constraint "injury_reports_url_key"
 1 failed, 15 passed in 0.32s
 ```
+
+## Round 2
+
+Three follow-up fixes. Tests were committed first and failed on the previous behavior.
+
+```
+uv run pytest packages/ingest/tests/test_qa_probe_pr8.py --tb=line -q
+9 failed, 1 passed in 0.28s
+```
+
+The HTML 200 did not raise. The checkout root, a symlink to it, `packages/..`, and a relative `.` were treated as outside the repo. The CLI then issued the injury GET. `float("nan")` and `float("inf")` did not raise. `float("-inf")` raised the old message, which does not say `finite`.
+
+Fixes:
+
+- `InjuryReportClient.get` raises `InjuryReportError` unless the body starts with `%PDF-`. That happens before `put_object` and before the `injury_reports` upsert. Both synthetic PDF fixtures start with `%PDF-`.
+- `_under_git_root` checks `(path, *path.parents)`. The checkout root is rejected with `ValueError` mentioning `git` before HTTP or S3. `injury-report --out <checkout>` exits 2.
+- `InjuryReportClient` rejects a non-finite interval with `ValueError` (`min_interval must be finite and >= 1.0`).
+
+Same Postgres 16.16. Schedule callers still pass: `test_schedule.py` and `test_qa_probe_pr7.py` are in the 51 below, and a file outside the checkout is still published.
+
+```
+uv run pytest packages/ingest/tests/test_qa_probe_pr8.py packages/ingest/tests/test_injury_reports.py packages/ingest/tests/test_qa_probe_pr7.py packages/ingest/tests/test_schedule.py --tb=line -q
+# 51 passed in 0.45s
+
+uv run pytest
+# 570 passed, 1 xfailed in 9.77s
+
+uv run ruff check .
+# All checks passed!
+
+uv run ruff format --check .
+# 90 files already formatted
+
+uv run python scripts/check_no_data.py .
+# Data guard check passed
+```
+
+The xfail is unchanged. Probe tests: 10 passed (the three non-finite values are one parametrized test). Injury tests: 16 passed.
 
 ## How to run locally
 

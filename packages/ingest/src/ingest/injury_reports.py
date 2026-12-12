@@ -22,6 +22,7 @@ bytes are archived. This module does not read player rows out of the PDF.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import tempfile
 import time
@@ -161,9 +162,10 @@ class InjuryReportClient:
     """HTTP client for one injury-report PDF.
 
     Consecutive requests are at least ``min_interval`` seconds apart.
-    ``min_interval`` cannot be below 1 second. ``clock`` and ``sleep`` are
-    injectable so a test can prove the gap without waiting on the wall clock.
-    A 403 or 404 is returned as ``None`` and is not retried.
+    ``min_interval`` must be finite and at least 1 second. ``clock`` and
+    ``sleep`` are injectable so a test can prove the gap without waiting on
+    the wall clock. A 403 or 404 is returned as ``None`` and is not retried.
+    A 200 whose bytes do not start with ``%PDF-`` is an error.
     """
 
     def __init__(
@@ -175,8 +177,8 @@ class InjuryReportClient:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if min_interval < MIN_REQUEST_INTERVAL:
-            raise ValueError("min_interval must be at least 1.0 seconds")
+        if not math.isfinite(min_interval) or min_interval < MIN_REQUEST_INTERVAL:
+            raise ValueError(f"min_interval must be finite and >= {MIN_REQUEST_INTERVAL}")
         self._http = httpx.Client(
             transport=transport,
             timeout=timeout,
@@ -203,7 +205,8 @@ class InjuryReportClient:
         """GET ``url`` once.
 
         ``None`` means the file is not published (HTTP 403 or 404). Any other
-        non-200 status, an empty body, or a transport failure is raised.
+        non-200 status, an empty body, a body that does not start with
+        ``%PDF-``, or a transport failure is raised.
         """
         self._throttle()
         self._last = self._clock()
@@ -218,6 +221,8 @@ class InjuryReportClient:
         body = response.content
         if not body:
             raise InjuryReportError("injury report body was empty")
+        if not body.startswith(b"%PDF-"):
+            raise InjuryReportError("injury report body is not a PDF")
         return body
 
 

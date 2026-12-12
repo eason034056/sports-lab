@@ -365,9 +365,13 @@ def _path_views(path: Path) -> tuple[Path, Path]:
 
 
 def _under_git_root(path: Path) -> bool:
-    """True when ``path`` sits inside a directory that contains ``.git``."""
-    for parent in path.parents:
-        if (parent / ".git").exists():
+    """True when ``path`` is a git work tree or sits inside one.
+
+    The path itself is included. A checkout root contains ``.git`` directly,
+    so checking only ``path.parents`` would treat that root as outside the repo.
+    """
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
             return True
     return False
 
