@@ -321,9 +321,10 @@ def _status_after_fetch(s3: Any, bucket: str, job: SnapshotJob) -> str | None:
 def _settle_before_commit(s3: Any, bucket: str, job: SnapshotJob, now: datetime) -> None:
     """Finish the S3 claim before the database transaction commits.
 
-    ``missed`` raises so the transaction rolls back and the object stays
-    missed. An unread claim raises for the same reason. ``completed`` is
-    written here when the object is still open.
+    A landed ``completed`` write, or an object that is already ``completed``,
+    lets the transaction commit. A write that does not land is read again.
+    ``missed`` rolls the transaction back. Any other status, or a failed
+    re-read, rolls it back as unverified so Postgres is not left ``completed``.
     """
     if s3 is None or not bucket:
         return
@@ -331,8 +332,23 @@ def _settle_before_commit(s3: Any, bucket: str, job: SnapshotJob, now: datetime)
         settled = transition_claim(s3, bucket, _due_point(job), "completed", now)
     except Exception as exc:
         raise _UnverifiedClaim(str(exc)) from exc
-    if settled.status == "missed":
+    if settled.wrote or settled.status == "completed":
+        return
+    live = _live_claim_status(s3, bucket, job)
+    if live == "missed":
         raise _MissedDuringWrite()
+    if live == "completed":
+        return
+    raise _UnverifiedClaim(live or "claim status unread")
+
+
+def _live_claim_status(s3: Any, bucket: str, job: SnapshotJob) -> str | None:
+    """Return the status stored now, or None when that read fails."""
+    try:
+        return claim_object_status(s3, bucket, _due_point(job))
+    except Exception as exc:
+        print(f"claim read failed for {job.claim_key}: {exc}", file=sys.stderr)
+        return None
 
 
 def _after_fetch_error(
