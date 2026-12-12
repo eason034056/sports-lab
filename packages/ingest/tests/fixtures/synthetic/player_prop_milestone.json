@@ -1,0 +1,14 @@
+{
+  "id": 2,
+  "game_id": 7001,
+  "player_id": 9001,
+  "vendor": "betrivers",
+  "deeplinks": null,
+  "prop_type": "points",
+  "line_value": "18",
+  "market": {
+    "type": "milestone",
+    "odds": -150
+  },
+  "updated_at": "2026-01-15T05:00:00.000Z"
+}

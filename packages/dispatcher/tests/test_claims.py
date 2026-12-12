@@ -32,9 +32,11 @@ def test_reclaim_rules() -> None:
     assert claim_is_reclaimable("claimed", now - timedelta(minutes=8, seconds=1), now, tip) is True
     assert claim_is_reclaimable("claimed", now - timedelta(minutes=8), now, tip) is False
     assert claim_is_reclaimable("claimed", now - timedelta(minutes=1), now, tip) is False
+    assert claim_is_reclaimable("running", now - timedelta(minutes=8, seconds=1), now, tip) is True
+    assert claim_is_reclaimable("running", now - timedelta(minutes=8), now, tip) is False
     assert claim_is_reclaimable("failed", now, tip, tip) is False
     assert claim_is_reclaimable("failed", now, tip + timedelta(seconds=1), tip) is False
-    for status in ("running", "completed", "missed", "superseded"):
+    for status in ("completed", "missed", "superseded"):
         old = now - timedelta(hours=1)
         assert claim_is_reclaimable(status, old, now, tip) is False
 
@@ -124,17 +126,35 @@ def test_stale_claimed_is_reclaimed_and_fresh_claimed_is_not() -> None:
     assert stale.stored(key)["claimed_at"] == now.isoformat()
 
 
-def test_terminal_and_running_claims_are_not_reclaimed() -> None:
-    """completed, running, missed, and superseded stay as they are before tip."""
+def test_terminal_claims_stay_and_stale_running_can_be_reclaimed() -> None:
+    """completed, missed, and superseded stay. Running older than 8 minutes can be taken."""
     tip = tip_of(7001)
     now = tip - timedelta(hours=1)
     key = claim_key(7001, tip, "1h")
-    for status in ("completed", "running", "missed", "superseded"):
+    for status in ("completed", "missed", "superseded"):
         s3 = FakeS3()
         _seed(s3, key, status, now - timedelta(hours=2), 7001, tip, "1h")
         result = dispatch(**dispatch_kwargs(now, s3, FakeEcs(), schedule=_only(7001)))
         assert result.ran_task is False
         assert s3.stored(key)["status"] == status
+
+    fresh = FakeS3()
+    _seed(fresh, key, "running", now - timedelta(minutes=1), 7001, tip, "1h")
+    held = dispatch(**dispatch_kwargs(now, fresh, FakeEcs(), schedule=_only(7001)))
+    assert held.ran_task is False
+    assert fresh.stored(key)["status"] == "running"
+
+    stale = FakeS3()
+    _seed(stale, key, "running", now - timedelta(minutes=30), 7001, tip, "1h")
+    taken = dispatch(**dispatch_kwargs(now, stale, FakeEcs(), schedule=_only(7001)))
+    assert [item.point for item in taken.claimed] == ["1h"]
+    assert stale.stored(key)["status"] == "claimed"
+
+    missed_key = claim_key(7001, tip, "12h")
+    stranded = FakeS3()
+    _seed(stranded, missed_key, "running", now - timedelta(minutes=30), 7001, tip, "12h")
+    dispatch(**dispatch_kwargs(now, stranded, FakeEcs(), schedule=_only(7001)))
+    assert stranded.stored(missed_key)["status"] == "missed"
 
 
 def test_create_treats_409_conditional_request_conflict_as_a_lost_race() -> None:

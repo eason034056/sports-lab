@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
+from pathlib import Path
 
 import httpx
 import pytest
@@ -250,3 +252,39 @@ def test_missing_configuration_raises():
     with pytest.raises(MissingApiKey) as exc:
         resolve_api_key({})
     assert KEY not in str(exc.value)
+
+
+def test_player_props_reads_one_page_and_does_not_follow_a_cursor():
+    """Live props are one GET. The documented response is not paginated."""
+    prop = json.loads(
+        (Path(__file__).resolve().parent / "fixtures" / "synthetic" / "player_prop.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={"data": [prop], "meta": {"per_page": 1, "next_cursor": 5}},
+        )
+
+    client, _ = make(handler)
+    rows = client.player_props(7001)
+    assert len(seen) == 1
+    assert seen[0].url.path == "/v2/odds/player_props"
+    assert seen[0].url.params["game_id"] == "7001"
+    assert KEY not in str(seen[0].url)
+    assert rows == [prop]
+
+
+def test_player_props_treats_null_data_as_an_empty_board():
+    """An unpublished board is an empty list, not an error."""
+
+    def handler(request):
+        del request
+        return httpx.Response(200, json={"data": None, "meta": {"per_page": 0}})
+
+    client, _ = make(handler)
+    assert client.player_props(7001) == []

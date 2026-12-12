@@ -268,6 +268,22 @@ class BdlClient:
             },
         )
 
+    def player_props(self, game_id: int) -> list[dict[str, Any]]:
+        """Return live player props for one game from ``/v2/odds/player_props``.
+
+        The documented response is a single page. ``meta.next_cursor`` is not
+        followed. ``data: null`` is an unpublished board and returns no rows.
+        """
+        body = self.get("/v2/odds/player_props", {"game_id": game_id}).json
+        if not isinstance(body, dict):
+            raise BdlApiError(0, "response was not a JSON object")
+        data = body.get("data", [])
+        if data is None:
+            return []
+        if not isinstance(data, list):
+            raise BdlApiError(0, "response data was not a list")
+        return [item for item in data if isinstance(item, dict)]
+
     def _message(self, resp: httpx.Response) -> str:
         try:
             data = resp.json()

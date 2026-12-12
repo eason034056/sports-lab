@@ -32,6 +32,7 @@ EXPECTED_TABLES = [
     "player_game_stats",
     "players",
     "prediction_snapshots",
+    "prop_line_observations",
     "snapshot_runs",
     "stats_quarantine",
     "teams",
