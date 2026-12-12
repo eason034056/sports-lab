@@ -37,7 +37,6 @@ from pdfminer.layout import LAParams, LTChar, LTComponent
 from ingest.schedule import path_inside_repository
 
 _SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
-_DATE = re.compile(r"\d{1,2}/\d{1,2}/\d{4}")
 _PAGE = re.compile(r"page \d+ of \d+")
 _WORD_GAP = 2.0
 _HEADER_PHRASES = (
@@ -294,6 +293,41 @@ def _union_forms(parts: Sequence[_NameForms]) -> _NameForms:
     )
 
 
+def _is_suffix_word(word: str) -> bool:
+    """True when ``word`` is Jr, Sr, II, III, or IV, ignoring a trailing period."""
+    tokens = _name_tokens(_fold(word))
+    return len(tokens) == 1 and tokens[0] in _SUFFIXES
+
+
+def _comma_reorder(name: str) -> str | None:
+    """Turn an official ``Last, First`` line into ``First Last``.
+
+    ``Payton II, Gary`` and ``Cenac Jr., Christopher`` keep the suffix after
+    the last name. ``Udeh, Jr., Ernest`` is that same shape with the suffix
+    between the commas. A name with no comma is left untouched.
+    """
+    parts = [part for part in (_clean(piece) for piece in name.split(",")) if part]
+    if len(parts) < 2:
+        return None
+    if len(parts) >= 3 and all(_is_suffix_word(part) for part in parts[1:-1]):
+        return _clean(f"{parts[-1]} {parts[0]} {' '.join(parts[1:-1])}")
+    last_words = parts[0].split()
+    suffix: list[str] = []
+    while last_words and _is_suffix_word(last_words[-1]):
+        suffix.insert(0, last_words.pop())
+    first = " ".join(parts[1:])
+    last = " ".join(last_words)
+    return _clean(f"{first} {last} {' '.join(suffix)}")
+
+
+def _query_forms(name: str) -> _NameForms:
+    """Forms for a PDF name, including the ``First Last`` rewrite of a comma name."""
+    reordered = _comma_reorder(name)
+    if reordered is None:
+        return _forms(name)
+    return _union_forms((_forms(name), _forms(reordered)))
+
+
 def _player_forms(player: PlayerRecord) -> _NameForms:
     return _union_forms(
         (_forms(player.full_name), _forms(f"{player.first_name} {player.last_name}"))
@@ -339,11 +373,13 @@ def match_player(
     """Map a PDF name to one BDL ``player_id``.
 
     A kept-suffix hit wins over a stripped one, so ``Gary Trent`` does not
-    steal ``Gary Trent Jr.`` when both exist. One remaining candidate matches
-    even if that player's ``team_id`` differs. Several candidates are reduced
-    to the one on ``team_id``. Zero or several after that are ``unmatched``.
+    steal ``Gary Trent Jr.`` when both exist, and ``Payton II, Gary`` does not
+    steal ``Gary Payton``. ``Last, First`` is compared as ``First Last``.
+    One remaining candidate matches even if that player's ``team_id`` differs.
+    Several candidates are reduced to the one on ``team_id``. Zero or several
+    after that are ``unmatched``.
     """
-    query = _forms(player_name)
+    query = _query_forms(player_name)
     indexed = [(player, _player_forms(player)) for player in players]
     kept = [player for player, forms in indexed if _overlaps(query, forms, stripped=False)]
     chosen = kept or [player for player, forms in indexed if _overlaps(query, forms, stripped=True)]
@@ -424,9 +460,9 @@ def _walk_glyphs(obj: object) -> list[_Glyph]:
     return glyphs
 
 
-def _line_groups(glyphs: Sequence[_Glyph]) -> list[list[_Glyph]]:
+def _line_groups(glyphs: Sequence[_Glyph]) -> list[tuple[float, list[_Glyph]]]:
     ordered = sorted(glyphs, key=lambda glyph: (-round(glyph.y0, 1), glyph.x0))
-    lines: list[list[_Glyph]] = []
+    lines: list[tuple[float, list[_Glyph]]] = []
     current: list[_Glyph] = []
     anchor: float | None = None
     for glyph in ordered:
@@ -435,11 +471,12 @@ def _line_groups(glyphs: Sequence[_Glyph]) -> list[list[_Glyph]]:
             if anchor is None:
                 anchor = glyph.y0
         else:
-            lines.append(current)
+            if anchor is not None:
+                lines.append((anchor, current))
             current = [glyph]
             anchor = glyph.y0
-    if current:
-        lines.append(current)
+    if current and anchor is not None:
+        lines.append((anchor, current))
     return lines
 
 
@@ -531,81 +568,178 @@ def _new_row(cells: dict[str, str]) -> ParsedInjuryRow:
     )
 
 
-def _extend(row: ParsedInjuryRow, cells: dict[str, str]) -> ParsedInjuryRow:
-    def join(old: str, extra: str) -> str:
-        extra = _clean(extra)
-        if not extra:
-            return old
-        if not old:
-            return extra
-        return f"{old} {extra}"
+@dataclass
+class _TextLine:
+    y: float
+    tokens: list[tuple[float, str]]
 
-    return ParsedInjuryRow(
-        game=join(row.game, cells["matchup"]),
-        game_date=row.game_date,
-        game_time=join(row.game_time, cells["game_time"]),
-        team=join(row.team, cells["team"]),
-        player_name=join(row.player_name, cells["player_name"]),
-        status=join(row.status, cells["status"]),
-        reason=join(row.reason, cells["reason"]),
+
+@dataclass
+class _OpenRow:
+    """One player baseline, plus reason fragments that belong on that name."""
+
+    y: float
+    row: ParsedInjuryRow
+    baseline_reason: str
+    pieces: list[tuple[float, str]]
+
+
+# A wrapped reason sits about 7pt from the centered name. Synthetic rows are
+# 16pt apart, so a continuation one line under a name stays outside this band.
+_REASON_BAND = 10.5
+_CARRY = ("game_date", "game_time", "matchup", "team")
+
+
+def _pages(pdf: bytes) -> list[list[_TextLine]]:
+    try:
+        extracted = list(extract_pages(BytesIO(pdf), laparams=LAParams()))
+    except Exception as exc:
+        raise InjuryParseError("injury report PDF could not be read") from exc
+    pages: list[list[_TextLine]] = []
+    for page in extracted:
+        lines: list[_TextLine] = []
+        for y, group in _line_groups(_walk_glyphs(page)):
+            tokens = _tokens(group)
+            if tokens:
+                lines.append(_TextLine(y, tokens))
+        pages.append(lines)
+    return pages
+
+
+def _not_yet(text: str) -> bool:
+    return _clean(text).casefold() == "not yet submitted"
+
+
+def _placeholder(cells: dict[str, str]) -> bool:
+    """True for a ``NOT YET SUBMITTED`` line that names no player."""
+    if _not_yet(cells["player_name"]):
+        return True
+    if _clean(cells["player_name"]):
+        return False
+    return _not_yet(cells["status"]) or _not_yet(cells["reason"])
+
+
+def _continuation(cells: dict[str, str]) -> bool:
+    """True when the line is only more reason text for a nearby player."""
+    if not _clean(cells["reason"]):
+        return False
+    return not any(
+        _clean(cells[name])
+        for name in ("game_date", "game_time", "matchup", "team", "player_name", "status")
     )
 
 
-def _page_token_lines(pdf: bytes) -> list[list[tuple[float, str]]]:
-    try:
-        pages = list(extract_pages(BytesIO(pdf), laparams=LAParams()))
-    except Exception as exc:
-        raise InjuryParseError("injury report PDF could not be read") from exc
-    lines: list[list[tuple[float, str]]] = []
-    for page in pages:
-        for group in _line_groups(_walk_glyphs(page)):
-            tokens = _tokens(group)
-            if tokens:
-                lines.append(tokens)
-    return lines
+def _remember(carry: dict[str, str], cells: dict[str, str]) -> None:
+    for name in _CARRY:
+        cleaned = _clean(cells[name])
+        if cleaned:
+            carry[name] = cleaned
+
+
+def _filled(carry: dict[str, str], cells: dict[str, str]) -> dict[str, str]:
+    merged = {name: _clean(value) for name, value in cells.items()}
+    for name in _CARRY:
+        if not merged[name]:
+            merged[name] = carry[name]
+    return merged
+
+
+def _nearest(y: float, rows: Sequence[_OpenRow]) -> _OpenRow | None:
+    """Choose the player row that owns a reason-only line.
+
+    Inside the tight band, a name whose own baseline has no reason wins, so
+    the upper half of a wrap centered on that name does not stick to the
+    player above. Outside the band, the line stays with the nearest player
+    above it. That keeps a reason printed under the name with the name.
+    """
+    if not rows:
+        return None
+    band = [row for row in rows if abs(row.y - y) <= _REASON_BAND]
+    bare = [row for row in band if not _clean(row.baseline_reason)]
+    pool = bare or band
+    if pool:
+        return min(pool, key=lambda row: (abs(row.y - y), -row.y))
+    above = [row for row in rows if row.y > y]
+    if above:
+        return min(above, key=lambda row: row.y)
+    return max(rows, key=lambda row: row.y)
+
+
+def _finish(open_row: _OpenRow) -> ParsedInjuryRow:
+    ordered = sorted(open_row.pieces, key=lambda piece: -piece[0])
+    reason = _clean(" ".join(text for _y, text in ordered if _clean(text)))
+    base = open_row.row
+    return ParsedInjuryRow(
+        game=base.game,
+        game_date=base.game_date,
+        game_time=base.game_time,
+        team=base.team,
+        player_name=base.player_name,
+        status=base.status,
+        reason=reason,
+    )
 
 
 def parse_injury_pdf(pdf: bytes) -> tuple[ParsedInjuryRow, ...]:
     """Read player rows from one injury-report PDF.
 
-    The header row supplies the columns. A later line with no game date
-    continues the previous reason. ``NOT YET SUBMITTED`` is not a player.
-    A PDF that has the header and no players returns an empty tuple. Bytes
-    that are not a PDF, or a PDF with no header, raise ``InjuryParseError``.
+    Column x positions come from the first header. Later pages that omit the
+    header keep those positions. A blank game date, time, matchup, or team
+    repeats the last value, including across a page break. A new player, team,
+    or game starts a new row. ``NOT YET SUBMITTED`` with no player name is
+    dropped and does not extend the previous reason. A reason-only line joins
+    the player it sits nearest. A PDF that has the header and no players
+    returns an empty tuple. Bytes that are not a PDF, or a PDF with no header,
+    raise ``InjuryParseError``.
     """
     if not pdf.startswith(b"%PDF-"):
         raise InjuryParseError("injury report body is not a PDF")
-    lines = _page_token_lines(pdf)
     anchors: dict[str, float] | None = None
     saw_header = False
-    current: ParsedInjuryRow | None = None
+    carry = dict.fromkeys(_CARRY, "")
     rows: list[ParsedInjuryRow] = []
-
-    def flush() -> None:
-        nonlocal current
-        if current is not None and _accept(current):
-            rows.append(current)
-        current = None
-
-    for tokens in lines:
-        folded = _clean(" ".join(text for _x, text in tokens)).casefold()
-        if folded.startswith("injury report") or _PAGE.fullmatch(folded):
-            continue
-        found = _header_anchors(tokens)
-        if found is not None:
-            flush()
-            anchors = found
-            saw_header = True
-            continue
-        if anchors is None:
-            continue
-        cells = _cells(tokens, anchors)
-        if _DATE.fullmatch(cells["game_date"]):
-            flush()
-            current = _new_row(cells)
-        elif current is not None:
-            current = _extend(current, cells)
-    flush()
+    for page in _pages(pdf):
+        opens: list[_OpenRow] = []
+        fragments: list[tuple[float, str]] = []
+        for line in page:
+            folded = _clean(" ".join(text for _x, text in line.tokens)).casefold()
+            if folded.startswith("injury report") or _PAGE.fullmatch(folded):
+                continue
+            found = _header_anchors(line.tokens)
+            if found is not None:
+                anchors = found
+                saw_header = True
+                continue
+            if anchors is None:
+                continue
+            cells = _cells(line.tokens, anchors)
+            if _placeholder(cells):
+                _remember(carry, cells)
+                continue
+            if _continuation(cells):
+                fragments.append((line.y, cells["reason"]))
+                continue
+            _remember(carry, cells)
+            if not _clean(cells["player_name"]):
+                continue
+            merged = _filled(carry, cells)
+            reason = merged["reason"]
+            opens.append(
+                _OpenRow(
+                    y=line.y,
+                    row=_new_row(merged),
+                    baseline_reason=reason,
+                    pieces=[(line.y, reason)] if _clean(reason) else [],
+                )
+            )
+        for y, reason in fragments:
+            target = _nearest(y, opens)
+            if target is not None:
+                target.pieces.append((y, reason))
+        for open_row in opens:
+            finished = _finish(open_row)
+            if _accept(finished):
+                rows.append(finished)
     if not saw_header:
         raise InjuryParseError("injury report PDF has no table header")
     return tuple(rows)
