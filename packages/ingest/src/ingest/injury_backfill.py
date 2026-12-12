@@ -786,23 +786,25 @@ def _resolve_target(
     The walk is newest slot first, which is the order ``candidate_slots``
     already returns. A URL in ``archived`` is a PDF this run already parsed.
     It is returned immediately, and ``fetch_injury_report`` is not called.
-    A URL in ``missing_urls`` was a 403 or 404 and is not requested again.
     A URL already stored ready, with ``published_at_et`` at or before
-    ``target``, is loaded into ``archived`` and reused the same way. The
-    bool is true when this call wrote to the database. A failed URL is
-    left out of both caches so a later snapshot can retry it.
+    ``target``, is loaded into ``archived`` and reused the same way. That
+    lookup happens before ``missing_urls``: a 404 at an earlier snapshot
+    must not hide a row whose publication time is still at or before a
+    later snapshot. A URL in ``missing_urls`` was a 403 or 404 and is not
+    requested again. The bool is true when this call wrote to the database.
+    A failed URL is left out of both caches so a later snapshot can retry it.
     """
     for slot in candidate_slots(target):
         url = injury_report_url(slot)
         cached = archived.get(url)
         if cached is not None:
             return cached, False
-        if url in missing_urls:
-            continue
         stored = _stored_attempt(conn, url, target)
         if stored is not None:
             archived[url] = stored
             return stored, False
+        if url in missing_urls:
+            continue
         attempt = _fetch_one_url(
             conn,
             slot,

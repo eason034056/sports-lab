@@ -301,3 +301,54 @@ def test_resume_keeps_fallback_published_at(conn: object, tmp_path: Path) -> Non
     assert shared in early.url
     assert early.published_at.astimezone(UTC) == FALLBACK_EARLY
     assert _counts(conn)[0] == 1
+
+
+def test_later_fallback_reuses_row_after_earlier_404(conn: object, tmp_path: Path) -> None:
+    """A 404 at 05:40 UTC does not hide the 06:30 UTC row from 06:40 UTC."""
+    _seed_roster(conn)
+    _insert_game(conn, 1, "2021-22", TARGET_EARLY + timedelta(hours=1))
+    _insert_game(conn, 2, "2021-22", TARGET_LATE + timedelta(hours=1))
+    shared = injury_report_url(FALLBACK_LATE)
+    assert injury_report_url(FALLBACK_EARLY) == shared
+    inserted = conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO injury_reports (url, published_at_et, sha256, s3_key, parse_status)
+        VALUES (%s, %s, %s, %s, 'ok')
+        RETURNING report_id
+        """,
+        (shared, FALLBACK_LATE, "stored-sha", "nba/injury-reports/stored.pdf"),
+    ).fetchone()
+    report_id = int(inserted["report_id"])
+    report_path, checkpoint_path = _paths(tmp_path)
+    clock = _Clock()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    _run(
+        conn,
+        clock,
+        handler,
+        report_path,
+        checkpoint_path,
+        seasons=["2021-22"],
+    )
+    assert clock.urls.count(shared) == 1
+    payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    by_point = {(item["game_id"], item["snapshot_point"]): item for item in payload["completed"]}
+    assert by_point[(1, "1h")]["outcome"] == "missing"
+    reused = by_point[(2, "1h")]
+    assert reused["outcome"] == "fetched"
+    assert reused["url"] == shared
+    assert reused["report_id"] == report_id
+    stored = conn.execute(  # type: ignore[attr-defined]
+        "SELECT report_id, published_at_et FROM injury_reports"
+    ).fetchone()
+    assert stored["report_id"] == report_id
+    assert stored["published_at_et"].astimezone(UTC) == FALLBACK_LATE
+    assert select_injury_report_as_of(conn, TARGET_EARLY) is None
+    late = select_injury_report_as_of(conn, TARGET_LATE)
+    assert late is not None
+    assert late.report_id == report_id
+    assert late.url == shared
+    assert late.published_at.astimezone(UTC) == FALLBACK_LATE
