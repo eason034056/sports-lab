@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
-from conftest import tip_of
 from db.constants import SNAPSHOT_POINTS as SCHEMA_POINTS
 from dispatcher.plan import plan_due
 from dispatcher.points import SNAPSHOT_POINTS, point_is_due
 from dispatcher.schedule_doc import parse_schedule
+from schedule_fixture import schedule_document, tip_of
 
 POINTS = (
     ("12h", 12),
@@ -38,8 +38,6 @@ def test_point_is_due_on_the_window_boundaries(point: str, hours: int) -> None:
 
 def test_fixture_schedule_parses_game_id_and_tip() -> None:
     """The published schedule document yields the two synthetic games."""
-    from conftest import schedule_document
-
     games = parse_schedule(schedule_document())
     assert [(game.game_id, game.tip_utc) for game in games] == [
         (7001, tip_of(7001)),
@@ -78,15 +76,9 @@ def test_nothing_is_due_at_or_after_tip() -> None:
         assert plan.missed == ()
 
 
-def _document_with_tip(tip: object) -> dict[str, object]:
+def _document_with_tip(tip: datetime) -> dict[str, object]:
     """Fixture schedule limited to game 7001, with the tip under test."""
-    from datetime import datetime
-
-    from conftest import schedule_document
-
     document = schedule_document()
     game = dict(document["games"][0])
-    if not isinstance(tip, datetime):
-        raise AssertionError("tip must be a datetime")
     game["tip_utc"] = tip.isoformat()
     return {"generated_at": document["generated_at"], "games": [game]}

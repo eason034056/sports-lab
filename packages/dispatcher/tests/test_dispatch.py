@@ -6,9 +6,9 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
-from conftest import FakeEcs, FakeS3, dispatch_kwargs, schedule_document, tip_of
 from dispatcher.claims import claim_key
 from dispatcher.dispatch import dispatch
+from schedule_fixture import FakeEcs, FakeS3, dispatch_kwargs, schedule_document, tip_of
 
 
 def test_two_due_games_share_one_run_task() -> None:

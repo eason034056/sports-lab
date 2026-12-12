@@ -16,9 +16,12 @@ instance itself stays Single-AZ (MultiAZ false).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from aws_cdk import (
     Acknowledgment,
     App,
+    ArnFormat,
     Aws,
     CfnOutput,
     Duration,
@@ -34,7 +37,11 @@ from aws_cdk import aws_cloudfront as cloudfront
 from aws_cdk import aws_cloudfront_origins as origins
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_ecr as ecr
+from aws_cdk import aws_ecs as ecs
+from aws_cdk import aws_events as events
+from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_rds as rds
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_secretsmanager as secretsmanager
@@ -129,6 +136,7 @@ class SportsLabStack(Stack):
         buckets = self._buckets()
         distribution = self._distribution(buckets["site"], buckets["public-data"])
         repository = self._repository()
+        self._snapshot_dispatcher(vpc, fargate_sg, buckets, repository, database)
         self._secrets_and_parameters(buckets, repository, distribution, email)
         deploy_role = self._github_deploy_role(buckets, repository, distribution)
         self._budget(email)
@@ -518,6 +526,199 @@ class SportsLabStack(Stack):
         )
         for name, value in outputs:
             CfnOutput(self, name, value=value, export_name=f"SportsLabProd-{name}")
+
+    def _snapshot_dispatcher(
+        self,
+        vpc: ec2.Vpc,
+        fargate_sg: ec2.SecurityGroup,
+        buckets: dict[str, s3.Bucket],
+        repository: ecr.Repository,
+        database: rds.DatabaseInstance,
+    ) -> None:
+        """Schedule a VPC-free Lambda every 5 minutes and give it one Fargate task to start.
+
+        The function has no VPC, so it does not need a NAT gateway to read S3
+        or call RunTask. The task itself uses the public subnets and the
+        existing Fargate security group, which is what can reach Postgres.
+        """
+        raw = buckets["raw"]
+        cluster = ecs.Cluster(
+            self,
+            "SnapshotCluster",
+            vpc=vpc,
+            cluster_name="sports-lab",
+            container_insights_v2=ecs.ContainerInsights.DISABLED,
+            enable_fargate_capacity_providers=False,
+        )
+        execution_role = iam.Role(
+            self,
+            "SnapshotExecutionRole",
+            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+            description="Pull the snapshot image for a Fargate task.",
+        )
+        execution_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrAuthToken",
+                actions=["ecr:GetAuthorizationToken"],
+                resources=["*"],
+            )
+        )
+        execution_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrPull",
+                actions=[
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                ],
+                resources=[repository.repository_arn],
+            )
+        )
+        task_role = iam.Role(
+            self,
+            "SnapshotTaskRole",
+            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+            description="Read the schedule, update claim objects, and read the database secret.",
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadScheduleAndClaims",
+                actions=["s3:GetObject"],
+                resources=[
+                    raw.arn_for_objects("schedule.json"),
+                    raw.arn_for_objects("claims/*"),
+                ],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="UpdateClaims",
+                actions=["s3:PutObject"],
+                resources=[raw.arn_for_objects("claims/*")],
+            )
+        )
+        # database.secret is the attachment. The secret resource is the child
+        # that holds sports-lab/rds/credentials.
+        database_secret = database.node.find_child("Secret")
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadDatabaseSecret",
+                actions=["secretsmanager:GetSecretValue"],
+                resources=[database_secret.secret_arn],
+            )
+        )
+        task_definition = ecs.FargateTaskDefinition(
+            self,
+            "SnapshotTaskDefinition",
+            family="sports-lab-snapshot",
+            cpu=256,
+            memory_limit_mib=512,
+            execution_role=execution_role,
+            task_role=task_role,
+            runtime_platform=ecs.RuntimePlatform(
+                cpu_architecture=ecs.CpuArchitecture.ARM64,
+                operating_system_family=ecs.OperatingSystemFamily.LINUX,
+            ),
+        )
+        task_definition.add_container(
+            "snapshot",
+            container_name="snapshot",
+            image=ecs.ContainerImage.from_ecr_repository(repository, "latest"),
+        )
+        dispatcher_role = iam.Role(
+            self,
+            "SnapshotDispatcherRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            description="Read schedule.json, claim snapshot points, and start one Fargate task.",
+        )
+        log_group_arn = self.format_arn(
+            service="logs",
+            resource="log-group",
+            resource_name="/aws/lambda/sports-lab-snapshot-dispatcher",
+            arn_format=ArnFormat.COLON_RESOURCE_NAME,
+        )
+        log_stream_arn = self.format_arn(
+            service="logs",
+            resource="log-group",
+            resource_name="/aws/lambda/sports-lab-snapshot-dispatcher:*",
+            arn_format=ArnFormat.COLON_RESOURCE_NAME,
+        )
+        dispatcher_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadSchedule",
+                actions=["s3:GetObject"],
+                resources=[raw.arn_for_objects("schedule.json")],
+            )
+        )
+        dispatcher_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ClaimSnapshots",
+                actions=["s3:GetObject", "s3:PutObject"],
+                resources=[raw.arn_for_objects("claims/*")],
+            )
+        )
+        dispatcher_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="WriteDispatcherLogs",
+                actions=["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+                resources=[log_group_arn, log_stream_arn],
+            )
+        )
+        dispatcher_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="RunSnapshotTask",
+                actions=["ecs:RunTask"],
+                resources=[task_definition.task_definition_arn, cluster.cluster_arn],
+            )
+        )
+        dispatcher_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="PassSnapshotTaskRoles",
+                actions=["iam:PassRole"],
+                resources=[execution_role.role_arn, task_role.role_arn],
+                conditions={"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}},
+            )
+        )
+        asset = Path(__file__).resolve().parents[3] / "packages" / "dispatcher" / "src"
+        function = lambda_.Function(
+            self,
+            "SnapshotDispatcher",
+            function_name="sports-lab-snapshot-dispatcher",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="dispatcher.handler.handler",
+            code=lambda_.Code.from_asset(
+                str(asset),
+                exclude=["**/rds_sync.py", "**/__pycache__/**", "**/*.pyc"],
+            ),
+            role=dispatcher_role,
+            timeout=Duration.seconds(60),
+            memory_size=256,
+            description="Claim due snapshot points and start one Fargate task. No VPC.",
+            environment={
+                "SCHEDULE_BUCKET": raw.bucket_name,
+                "SCHEDULE_KEY": "schedule.json",
+                "ECS_CLUSTER": cluster.cluster_name,
+                "ECS_TASK_DEFINITION": task_definition.task_definition_arn,
+                "ECS_CONTAINER_NAME": "snapshot",
+                "ECS_SUBNETS": Fn.join(",", [subnet.subnet_id for subnet in vpc.public_subnets]),
+                "ECS_SECURITY_GROUPS": fargate_sg.security_group_id,
+                "ECS_ASSIGN_PUBLIC_IP": "ENABLED",
+            },
+        )
+        rule = events.Rule(
+            self,
+            "SnapshotDispatchSchedule",
+            schedule=events.Schedule.rate(Duration.minutes(5)),
+            description="Dispatch due snapshot points every 5 minutes.",
+        )
+        rule.add_target(targets.LambdaFunction(function))
+        CfnOutput(
+            self,
+            "SnapshotDispatcherFunctionName",
+            value=function.function_name,
+            export_name="SportsLabProd-SnapshotDispatcherFunctionName",
+        )
 
 
 def create_app(context: dict[str, str] | None = None) -> App:

@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from conftest import FakeEcs, FakeS3, dispatch_kwargs, schedule_document, tip_of
 from dispatcher.claims import claim_is_reclaimable, claim_key
 from dispatcher.dispatch import dispatch
+from schedule_fixture import FakeEcs, FakeS3, dispatch_kwargs, schedule_document, tip_of
 
 
 def test_claim_key_uses_game_tip_and_point() -> None:

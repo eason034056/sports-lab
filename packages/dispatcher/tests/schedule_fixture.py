@@ -1,4 +1,9 @@
-"""Shared schedule fixture and in-memory AWS stand-ins for dispatcher tests."""
+"""Shared schedule fixture and in-memory AWS stand-ins for dispatcher tests.
+
+The module is not named conftest. Pytest loads every tests/conftest.py as
+the same module name, so a helper imported from conftest can resolve to
+another package once the full suite is collected.
+"""
 
 from __future__ import annotations
 
