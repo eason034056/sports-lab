@@ -649,7 +649,8 @@ def injury_unmatched_metrics(conn: Any, *, report_id: int | None = None) -> Unma
     """Count stored rows with a null ``player_id``.
 
     Pass ``report_id`` to limit the rate to one report. Names stay in
-    ``injury_report_rows``; this reads them back.
+    ``injury_report_rows``. ``COLLATE "C"`` keeps name order on code points,
+    so ``en_US.utf8`` and ``C`` databases return the same sequence.
     """
     counts = conn.execute(
         """
@@ -666,7 +667,7 @@ def injury_unmatched_metrics(conn: Any, *, report_id: int | None = None) -> Unma
         FROM injury_report_rows
         WHERE player_id IS NULL
           AND (%(report_id)s IS NULL OR report_id = %(report_id)s)
-        ORDER BY report_id, team_id, player_raw
+        ORDER BY report_id, team_id, player_raw COLLATE "C"
         """,
         {"report_id": report_id},
     ).fetchall()

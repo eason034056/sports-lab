@@ -104,15 +104,21 @@ def _seed_player(
 
 
 def _stored_rows(conn: object, report_id: int) -> list[dict[str, object]]:
-    return conn.execute(  # type: ignore[attr-defined]
+    """Return one report's rows in code-point order.
+
+    Postgres ``en_US.utf8`` ignores punctuation, so ``Pat Unknown`` sorts
+    before ``P.J. Washington``. ``C`` does the opposite. Sorting here keeps
+    the comparison the same on both.
+    """
+    rows = conn.execute(  # type: ignore[attr-defined]
         """
         SELECT team_id, player_raw, player_id, status, reason, match_method
         FROM injury_report_rows
         WHERE report_id = %(report_id)s
-        ORDER BY player_raw, team_id
         """,
         {"report_id": report_id},
     ).fetchall()
+    return sorted(rows, key=lambda row: (str(row["player_raw"]), int(row["team_id"])))
 
 
 def _roster() -> list[PlayerRecord]:
