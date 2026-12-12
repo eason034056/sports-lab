@@ -126,6 +126,7 @@ export function EventBoard({
               ) : null}
               {tab === "log" ? (
                 <EventGameLog
+                  key={selected.player}
                   roster={gamelogs.find((log) => log.team === selected.team)?.players ?? []}
                   player={selected.player}
                   market={selected.market}
