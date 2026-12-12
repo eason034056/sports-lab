@@ -1,0 +1,123 @@
+"""The snapshot dispatcher Lambda stays outside the VPC and runs every 5 minutes."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from aws_cdk import assertions
+
+GITHUB_HOST = "token.actions.githubusercontent.com"
+
+
+def _template() -> assertions.Template:
+    from infra.stack import create_app
+
+    app = create_app()
+    stack = app.node.find_child("SportsLabProd")
+    return assertions.Template.from_stack(stack)
+
+
+def _resources(template: assertions.Template) -> dict[str, Any]:
+    return template.to_json()["Resources"]
+
+
+def _of_type(res: dict[str, Any], type_name: str) -> dict[str, Any]:
+    return {key: value for key, value in res.items() if value["Type"] == type_name}
+
+
+def _ref_id(value: Any) -> str | None:
+    if isinstance(value, dict) and isinstance(value.get("Ref"), str):
+        return value["Ref"]
+    if isinstance(value, dict) and isinstance(value.get("Fn::GetAtt"), list):
+        target = value["Fn::GetAtt"]
+        if target and isinstance(target[0], str):
+            return target[0]
+    return None
+
+
+def test_dispatcher_lambda_has_no_vpc_and_runs_every_five_minutes() -> None:
+    """One Python 3.12 function, no VpcConfig, on a 5 minute schedule."""
+    template = _template()
+    res = _resources(template)
+    functions = _of_type(res, "AWS::Lambda::Function")
+    assert len(functions) == 1
+    props = next(iter(functions.values()))["Properties"]
+    assert "VpcConfig" not in props
+    assert props["Runtime"] == "python3.12"
+    assert props["Handler"] == "dispatcher.handler.handler"
+    assert props["Timeout"] == 60
+    assert props["MemorySize"] == 256
+    assert props["Architectures"] == ["arm64"]
+    env = props["Environment"]["Variables"]
+    assert env["SCHEDULE_KEY"] == "schedule.json"
+    assert env["ECS_CONTAINER_NAME"] == "snapshot"
+    assert env["ECS_ASSIGN_PUBLIC_IP"] == "ENABLED"
+    rules = _of_type(res, "AWS::Events::Rule")
+    assert len(rules) == 1
+    rule = next(iter(rules.values()))["Properties"]
+    assert rule["ScheduleExpression"] == "rate(5 minutes)"
+    assert rule.get("State", "ENABLED") == "ENABLED"
+    template.resource_count_is("AWS::EC2::NatGateway", 0)
+    template.resource_count_is("AWS::EC2::VPCEndpoint", 0)
+    template.resource_count_is("AWS::Logs::LogGroup", 0)
+    template.resource_count_is("AWS::S3::Bucket", 4)
+
+
+def test_dispatcher_roles_are_service_roles_and_one_fargate_task() -> None:
+    """Lambda and Fargate roles do not trust GitHub. One Fargate task definition exists."""
+    res = _resources(_template())
+    function = next(iter(_of_type(res, "AWS::Lambda::Function").values()))
+    role = res[_ref_id(function["Properties"]["Role"])]
+    trust = json.dumps(role["Properties"]["AssumeRolePolicyDocument"])
+    assert "lambda.amazonaws.com" in trust
+    assert GITHUB_HOST not in trust
+    tasks = _of_type(res, "AWS::ECS::TaskDefinition")
+    assert len(tasks) == 1
+    task = next(iter(tasks.values()))["Properties"]
+    assert task["RequiresCompatibilities"] == ["FARGATE"]
+    assert task["NetworkMode"] == "awsvpc"
+    assert task["Cpu"] == "256"
+    assert task["Memory"] == "512"
+    assert task["RuntimePlatform"]["CpuArchitecture"] == "ARM64"
+    names = [item["Name"] for item in task["ContainerDefinitions"]]
+    assert names == ["snapshot"]
+    execution = res[_ref_id(task["ExecutionRoleArn"])]
+    worker = res[_ref_id(task["TaskRoleArn"])]
+    for service_role in (execution, worker):
+        document = json.dumps(service_role["Properties"]["AssumeRolePolicyDocument"])
+        assert "ecs-tasks.amazonaws.com" in document
+        assert GITHUB_HOST not in document
+    assert len(_of_type(res, "AWS::ECS::Cluster")) == 1
+
+
+def test_run_task_resource_is_the_task_definition_and_cluster_is_a_condition() -> None:
+    """ecs:RunTask names the task definition. The cluster is an ecs:cluster condition."""
+    res = _resources(_template())
+    cluster_id = next(iter(_of_type(res, "AWS::ECS::Cluster")))
+    task_id = next(iter(_of_type(res, "AWS::ECS::TaskDefinition")))
+    statements: list[dict[str, Any]] = []
+    for policy in _of_type(res, "AWS::IAM::Policy").values():
+        statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
+    for role in _of_type(res, "AWS::IAM::Role").values():
+        for inline in role["Properties"].get("Policies") or []:
+            statements.extend(inline["PolicyDocument"]["Statement"])
+    run_task = [
+        statement for statement in statements if "ecs:RunTask" in _as_list(statement.get("Action"))
+    ]
+    assert len(run_task) == 1
+    statement = run_task[0]
+    resources = _as_list(statement["Resource"])
+    assert len(resources) == 1
+    assert _ref_id(resources[0]) == task_id
+    assert cluster_id not in json.dumps(resources)
+    condition = statement["Condition"]["ArnEquals"]["ecs:cluster"]
+    assert _ref_id(condition) == cluster_id
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]

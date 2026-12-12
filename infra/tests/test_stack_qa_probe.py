@@ -428,9 +428,15 @@ def test_deploy_role_star_is_only_the_ecr_auth_token(template: assertions.Templa
     for resource in of_type(res, "AWS::IAM::Policy").values():
         statements.extend(statement_list(resource["Properties"]["PolicyDocument"]["Statement"]))
     for resource in of_type(res, "AWS::IAM::Role").values():
-        trust = json.dumps(resource["Properties"].get("AssumeRolePolicyDocument", {}))
-        assert GITHUB_SUB in trust
+        trust_doc = resource["Properties"].get("AssumeRolePolicyDocument", {})
+        trust = json.dumps(trust_doc)
         assert '"Action": "*"' not in trust
+        if "token.actions.githubusercontent.com" in trust:
+            assert GITHUB_SUB in trust
+        else:
+            assert GITHUB_SUB not in trust
+            statement = trust_doc["Statement"][0]
+            assert "Service" in statement["Principal"]
         for policy in resource["Properties"].get("Policies", []) or []:
             statements.extend(statement_list(policy["PolicyDocument"]["Statement"]))
     assert statements

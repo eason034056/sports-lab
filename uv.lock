@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 members = [
     "core",
     "db",
+    "dispatcher",
     "infra",
     "ingest",
     "odds-history",
@@ -193,6 +194,21 @@ dependencies = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.14.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
+]
+
+[[package]]
+name = "dispatcher"
+version = "0.1.0"
+source = { editable = "packages/dispatcher" }
+dependencies = [
+    { name = "boto3" },
+    { name = "db" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "boto3", specifier = ">=1.35" },
+    { name = "db", virtual = "packages/db" },
 ]
 
 [[package]]
@@ -621,6 +637,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "db" },
+    { name = "dispatcher" },
     { name = "infra" },
     { name = "ingest" },
 ]
@@ -635,6 +652,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "db", virtual = "packages/db" },
+    { name = "dispatcher", editable = "packages/dispatcher" },
     { name = "infra", editable = "infra" },
     { name = "ingest", editable = "packages/ingest" },
 ]
