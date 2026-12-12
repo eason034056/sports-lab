@@ -1,0 +1,123 @@
+"""Names and row shape for point-in-time features.
+
+``features`` on a row is the model input. The line, the book count, and the
+odds timestamp sit beside that map so a caller can score a prop without
+folding the price into the model.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from types import MappingProxyType
+
+from db.constants import MARKETS
+
+# A combo market is the sum of these box-score columns. One null column makes
+# the whole combo null for that game.
+MARKET_COMPONENTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "pts": ("pts",),
+        "reb": ("reb",),
+        "ast": ("ast",),
+        "fg3m": ("fg3m",),
+        "stl": ("stl",),
+        "blk": ("blk",),
+        "pr": ("pts", "reb"),
+        "pa": ("pts", "ast"),
+        "ra": ("reb", "ast"),
+        "pra": ("pts", "reb", "ast"),
+    }
+)
+
+FEATURE_NAMES: tuple[str, ...] = (
+    "player_target_mean_5",
+    "player_target_mean_10",
+    "player_target_mean_season",
+    "player_target_ewma_5",
+    "player_target_ewma_10",
+    "player_target_std_10",
+    "player_min_mean_5",
+    "player_min_mean_10",
+    "player_min_ewma_5",
+    "player_pts_mean_5",
+    "player_reb_mean_5",
+    "player_ast_mean_5",
+    "player_fg3m_mean_5",
+    "player_stl_mean_5",
+    "player_blk_mean_5",
+    "player_games_played",
+    "player_starter_rate_5",
+    "player_starter_rate_10",
+    "is_home",
+    "rest_days",
+    "is_b2b",
+    "team_pts_mean_5",
+    "team_pts_ewma_5",
+    "team_target_stat_mean_5",
+    "team_games_played",
+    "opp_pts_allowed_mean_5",
+    "opp_pts_allowed_ewma_5",
+    "opp_target_stat_allowed_mean_5",
+    "opp_games_played",
+    "injury_report_available",
+    "player_injury_out",
+    "player_injury_doubtful",
+    "player_injury_questionable",
+    "player_injury_probable",
+    "team_teammates_out",
+    "team_teammates_doubtful",
+    "team_teammates_questionable",
+    "team_missing_min_out",
+    "opp_players_out",
+)
+
+_BANNED_TOKENS = ("line", "odds", "price", "vig", "book", "vendor", "edge", "implied")
+
+if set(MARKET_COMPONENTS) != set(MARKETS):
+    raise RuntimeError("MARKET_COMPONENTS must cover db.constants.MARKETS")
+
+
+def assert_line_free(feature_names: Iterable[str]) -> None:
+    """Raise when a feature name carries a price, a line, or a book.
+
+    The check is a case-insensitive substring match on ``line``, ``odds``,
+    ``price``, ``vig``, ``book``, ``vendor``, ``edge``, and ``implied``.
+    """
+    bad = [
+        name for name in feature_names if any(token in name.casefold() for token in _BANNED_TOKENS)
+    ]
+    if bad:
+        raise ValueError("feature names carry line or price information: " + ", ".join(bad))
+
+
+assert_line_free(FEATURE_NAMES)
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureRow:
+    """One player, market, and snapshot that can be scored at ``as_of``.
+
+    ``line`` and ``book_count`` describe the selected ``odds_median`` row.
+    ``features`` does not include them. ``tip_utc`` is the game's tip, which
+    is the cutoff for prior games. ``as_of`` is that cutoff's UTC instant.
+    """
+
+    game_id: int
+    player_id: int
+    team_id: int | None
+    opponent_team_id: int | None
+    market: str
+    snapshot_point: str
+    tip_utc: datetime
+    as_of: datetime
+    line: Decimal
+    book_count: int
+    odds_available_at: datetime
+    features: Mapping[str, float]
+
+    def __post_init__(self) -> None:
+        if tuple(self.features) != FEATURE_NAMES:
+            raise ValueError("features must contain FEATURE_NAMES in order")

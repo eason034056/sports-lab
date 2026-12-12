@@ -11,6 +11,7 @@ members = [
     "core",
     "db",
     "dispatcher",
+    "features",
     "infra",
     "ingest",
     "odds-history",
@@ -478,6 +479,21 @@ requires-dist = [
     { name = "db", editable = "packages/db" },
     { name = "ingest", editable = "packages/ingest" },
     { name = "odds-history", editable = "packages/odds_history" },
+]
+
+[[package]]
+name = "features"
+version = "0.1.0"
+source = { editable = "packages/features" }
+dependencies = [
+    { name = "db" },
+    { name = "ingest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "db", editable = "packages/db" },
+    { name = "ingest", editable = "packages/ingest" },
 ]
 
 [[package]]
@@ -1011,6 +1027,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "db" },
     { name = "dispatcher" },
+    { name = "features" },
     { name = "infra" },
     { name = "ingest" },
 ]
@@ -1027,6 +1044,7 @@ dev = [
 requires-dist = [
     { name = "db", editable = "packages/db" },
     { name = "dispatcher", editable = "packages/dispatcher" },
+    { name = "features", editable = "packages/features" },
     { name = "infra", editable = "infra" },
     { name = "ingest", editable = "packages/ingest" },
 ]

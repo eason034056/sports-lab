@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "db",
     "dispatcher",
+    "features",
     "infra",
     "ingest",
 ]
@@ -15,6 +16,7 @@ members = ["packages/*", "infra"]
 [tool.uv.sources]
 db = { workspace = true }
 dispatcher = { workspace = true }
+features = { workspace = true }
 infra = { workspace = true }
 ingest = { workspace = true }
 odds-history = { workspace = true }
@@ -53,6 +55,7 @@ pythonpath = [
     "packages/db/tests",
     "packages/ingest/src",
     "packages/ingest/tests/support",
+    "packages/features/src",
     "packages/dispatcher/src",
     "packages/dispatcher/tests",
 ]
