@@ -115,6 +115,34 @@ def test_run_task_resource_is_the_task_definition_and_cluster_is_a_condition() -
     assert _ref_id(condition) == cluster_id
 
 
+def test_snapshot_task_runs_the_line_recorder_and_can_read_the_bdl_secret() -> None:
+    """The Fargate command is the recorder. RunTask still only injects the batch."""
+    res = _resources(_template())
+    task = next(iter(_of_type(res, "AWS::ECS::TaskDefinition").values()))["Properties"]
+    container = task["ContainerDefinitions"][0]
+    assert container["Command"] == ["python", "-m", "dispatcher.snapshot_task"]
+    env = {item["Name"]: item["Value"] for item in container["Environment"]}
+    assert env["BDL_API_KEY_SECRET"] == "sports-lab/bdl-api-key"
+    assert env["RDS_SECRET_ID"] == "sports-lab/rds/credentials"
+    assert "SCHEDULE_BUCKET" in env
+    bdl_id = next(
+        key
+        for key, value in res.items()
+        if value["Type"] == "AWS::SecretsManager::Secret"
+        and value["Properties"].get("Name") == "sports-lab/bdl-api-key"
+    )
+    statements: list[dict[str, Any]] = []
+    for policy in _of_type(res, "AWS::IAM::Policy").values():
+        statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
+    readable = [
+        statement
+        for statement in statements
+        if "secretsmanager:GetSecretValue" in _as_list(statement.get("Action"))
+        and any(_ref_id(item) == bdl_id for item in _as_list(statement.get("Resource")))
+    ]
+    assert len(readable) == 1
+
+
 def _as_list(value: Any) -> list[Any]:
     if value is None:
         return []

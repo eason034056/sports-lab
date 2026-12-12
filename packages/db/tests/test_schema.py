@@ -161,6 +161,21 @@ EXPECTED_COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
         "metrics": ("jsonb", "NO"),
         "created_at": ("timestamp with time zone", "NO"),
     },
+    "prop_line_observations": {
+        "game_id": ("bigint", "NO"),
+        "player_id": ("bigint", "NO"),
+        "market": ("text", "NO"),
+        "vendor": ("text", "NO"),
+        "line": ("numeric", "NO"),
+        "tip_utc": ("timestamp with time zone", "NO"),
+        "snapshot_point": ("text", "NO"),
+        "observed_at": ("timestamp with time zone", "NO"),
+        "over_odds": ("integer", "YES"),
+        "under_odds": ("integer", "YES"),
+        "bdl_updated_at": ("timestamp with time zone", "YES"),
+        "market_type": ("text", "NO"),
+        "available_at": ("timestamp with time zone", "NO"),
+    },
 }
 
 PRIMARY_KEYS = {
@@ -178,6 +193,15 @@ PRIMARY_KEYS = {
     "prediction_snapshots": ["game_id", "player_id", "market", "snapshot_point", "tip_utc"],
     "market_gate": ["market", "snapshot_point", "decided_at"],
     "experiment_ledger": ["run_id"],
+    "prop_line_observations": [
+        "game_id",
+        "player_id",
+        "market",
+        "vendor",
+        "line",
+        "tip_utc",
+        "snapshot_point",
+    ],
 }
 
 ET_CASES = [
