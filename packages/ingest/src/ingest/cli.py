@@ -1,10 +1,11 @@
-"""Command line: ``python -m ingest schedule|box-scores|check|daily``."""
+"""Command line: ``python -m ingest schedule|box-scores|check|daily|injury-report``."""
 
 from __future__ import annotations
 
 import argparse
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,11 @@ from urllib.parse import quote_plus
 from ingest.bdl_client import BdlClient, MissingApiKey, resolve_api_key
 from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
+from ingest.injury_reports import (
+    InjuryReportClient,
+    InjuryReportError,
+    fetch_injury_report,
+)
 from ingest.pipeline import run_daily, run_schedule
 from ingest.schedule import (
     CompositePublisher,
@@ -36,6 +42,14 @@ def build_parser() -> argparse.ArgumentParser:
     daily = sub.add_parser("daily", help="schedule, box scores, checks, and publish")
     daily.add_argument("--lookback-days", type=int, default=3)
     _add_publish_args(daily)
+    injury = sub.add_parser("injury-report", help="fetch the NBA injury report for one timestamp")
+    injury.add_argument("--at", required=True, help="timezone-aware ISO-8601 timestamp")
+    injury.add_argument("--s3-bucket", required=True, help="raw bucket that stores the PDF")
+    injury.add_argument(
+        "--out",
+        type=Path,
+        help="also write the PDF here; the directory must be outside the git checkout",
+    )
     return parser
 
 
@@ -49,6 +63,9 @@ def main(
     now: datetime | None = None,
     s3_client: Any | None = None,
     commit: bool = True,
+    transport: Any | None = None,
+    sleep: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
 ) -> int:
     """Run one subcommand. Injected clients keep tests off the network."""
     env = os.environ if env is None else env
@@ -56,8 +73,9 @@ def main(
         args = build_parser().parse_args(list(argv) if argv is not None else None)
     except SystemExit as exc:
         return int(exc.code or 0)
-    owns_client = client is None and args.command != "check"
-    if client is None and args.command != "check":
+    needs_bdl = args.command not in {"check", "injury-report"}
+    owns_client = client is None and needs_bdl
+    if client is None and needs_bdl:
         try:
             client = BdlClient(resolve_api_key(env))
         except MissingApiKey as exc:
@@ -73,6 +91,16 @@ def main(
         print("database connection is not configured", file=sys.stderr)
         return 2
     try:
+        if args.command == "injury-report":
+            return _run_injury_report(
+                args,
+                conn,
+                s3_client=s3_client,
+                transport=transport,
+                sleep=sleep,
+                monotonic=monotonic,
+                commit=commit,
+            )
         if args.command == "check":
             payload = {"generated_at": clock.astimezone(UTC).isoformat(), "games": []}
             report = run_checks(conn, payload)
@@ -122,6 +150,65 @@ def main(
             conn.close()
         if owns_client and client is not None:
             client.close()
+
+
+def _parse_timestamp(text: str) -> datetime:
+    """Parse an ISO-8601 timestamp. ``Z`` is accepted. A naive value is rejected."""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("timestamp must be timezone-aware") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must be timezone-aware")
+    return parsed
+
+
+def _run_injury_report(
+    args: argparse.Namespace,
+    conn: Any,
+    *,
+    s3_client: Any | None,
+    transport: Any | None,
+    sleep: Callable[[float], None] | None,
+    monotonic: Callable[[], float] | None,
+    commit: bool,
+) -> int:
+    """Fetch one injury PDF. Return 0 when it is archived, 1 when it is missing, 2 on a bad path."""
+    try:
+        target = _parse_timestamp(args.at)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    http = InjuryReportClient(
+        transport=transport,
+        sleep=time.sleep if sleep is None else sleep,
+        clock=time.monotonic if monotonic is None else monotonic,
+    )
+    try:
+        try:
+            result = fetch_injury_report(
+                target,
+                client=http,
+                s3_client=s3_client if s3_client is not None else _s3_client(),
+                bucket=args.s3_bucket,
+                conn=conn,
+                local_dir=getattr(args, "out", None),
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        except InjuryReportError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    finally:
+        http.close()
+    if result.status == "missing":
+        print("missing", file=sys.stderr)
+        return 1
+    if commit:
+        conn.commit()
+    print(result.s3_key)
+    return 0
 
 
 def connect_from_env(env: Mapping[str, str]) -> Any:
