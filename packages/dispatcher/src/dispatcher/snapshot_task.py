@@ -32,6 +32,10 @@ class _MissedDuringWrite(Exception):
     """The claim became missed while the database transaction was open."""
 
 
+class _CompletedDuringWrite(Exception):
+    """Another writer finished this claim, so this task must not replace its rows."""
+
+
 class _UnverifiedClaim(Exception):
     """The claim status could not be read, so the database transaction must roll back."""
 
@@ -104,8 +108,8 @@ def run_claimed_snapshots(
     ``client`` must provide ``player_props(game_id)``. Each claim moves from
     ``claimed`` to ``running`` before the fetch. The status learned from that
     read is kept: a claim already ``missed`` or ``completed`` is not fetched
-    and writes nothing. A ``missed`` claim discovered during the database
-    write rolls that transaction back. A ``BdlError`` or a write error on one
+    and writes nothing. A ``missed`` or ``completed`` claim discovered during
+    the database write rolls that transaction back. A ``BdlError`` or a write error on one
     game does not stop the next game. Any other fetch error marks the claim
     ``failed`` and is raised again.
     """
@@ -146,6 +150,9 @@ def run_claimed_snapshots(
                 _settle_before_commit(s3, bucket, job, now)
         except _MissedDuringWrite:
             outcomes.append(_missed(job))
+            continue
+        except _CompletedDuringWrite:
+            outcomes.append(_already_completed(job))
             continue
         except _UnverifiedClaim as exc:
             outcomes.append(_unverified(job, str(exc)))
@@ -321,10 +328,10 @@ def _status_after_fetch(s3: Any, bucket: str, job: SnapshotJob) -> str | None:
 def _settle_before_commit(s3: Any, bucket: str, job: SnapshotJob, now: datetime) -> None:
     """Finish the S3 claim before the database transaction commits.
 
-    A landed ``completed`` write, or an object that is already ``completed``,
-    lets the transaction commit. A write that does not land is read again.
-    ``missed`` rolls the transaction back. Any other status, or a failed
-    re-read, rolls it back as unverified so Postgres is not left ``completed``.
+    Only a landed ``completed`` write commits. A claim already observed as
+    ``missed`` or ``completed`` rolls back without another read. A write that
+    does not land is read again: ``missed`` and ``completed`` roll back, and
+    any other status or a failed re-read rolls back as unverified.
     """
     if s3 is None or not bucket:
         return
@@ -332,13 +339,17 @@ def _settle_before_commit(s3: Any, bucket: str, job: SnapshotJob, now: datetime)
         settled = transition_claim(s3, bucket, _due_point(job), "completed", now)
     except Exception as exc:
         raise _UnverifiedClaim(str(exc)) from exc
-    if settled.wrote or settled.status == "completed":
+    if settled.wrote:
         return
+    if settled.status == "missed":
+        raise _MissedDuringWrite()
+    if settled.status == "completed":
+        raise _CompletedDuringWrite()
     live = _live_claim_status(s3, bucket, job)
     if live == "missed":
         raise _MissedDuringWrite()
     if live == "completed":
-        return
+        raise _CompletedDuringWrite()
     raise _UnverifiedClaim(live or "claim status unread")
 
 
