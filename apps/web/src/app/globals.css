@@ -189,25 +189,26 @@ button, input { font-family: inherit; }
   display: flex; flex-direction: column; gap: 16px;
 }
 .game-card:hover { border-color: var(--soft); color: var(--text); }
-.matchup { display: flex; align-items: center; gap: 8px; }
-.team { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 0; }
-.team-end { flex-direction: row-reverse; text-align: right; }
+.matchup { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.team, .team-end {
+  display: flex; flex-direction: row; align-items: center; gap: 10px;
+  min-width: 0; text-align: left;
+}
 .team-badge {
   width: 42px; height: 42px; border-radius: 50%; border: 1px solid var(--line);
   display: flex; align-items: center; justify-content: center;
   font: 700 12px var(--font-mono); color: var(--brand); flex: none;
 }
 .team-copy { min-width: 0; flex: 1 1 auto; }
-.team-end .team-copy { display: flex; flex-direction: column; align-items: stretch; text-align: right; }
 .team-name, .read-line { display: block; font-weight: 700; }
 .team-name {
-  min-width: 0; max-width: 100%; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; font-size: 15px;
+  font-size: 15px; line-height: 1.25;
+  white-space: normal; overflow: visible;
 }
 .team-role, .eyebrow { display: block; color: var(--muted); font-size: 12px; }
 .eyebrow { letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; font-size: 11px; }
 .tip {
-  flex: none; white-space: nowrap;
+  align-self: center; white-space: nowrap;
   font: 600 12px var(--font-mono); color: var(--muted);
   background: #F3F1F6; border-radius: 999px; padding: 6px 10px;
 }
@@ -272,19 +273,23 @@ button, input { font-family: inherit; }
   .tab-link .slip-badge { position: absolute; top: 6px; right: 12px; }
   .page { padding: 16px 16px 88px; }
   .site-footer { padding: 0 16px 88px; }
+  .page, .stack, .hero { min-width: 0; }
   .hero { border-radius: 0; margin: 0 -16px; padding: 8px 0 0; background: transparent; color: var(--text); gap: 14px; }
   .hero h1 { font-size: 30px; }
   .hero-note, .as-of, .fine-on-brand, .muted-on-brand { color: var(--muted); }
   .kicker { color: var(--soft); }
+  .hero .switcher button {
+    background: var(--surface); color: var(--text); border-color: #D3CCDF;
+  }
+  .hero .switcher button[aria-pressed="true"] {
+    background: var(--brand); color: var(--surface); border-color: var(--brand);
+  }
   .top-grid {
     display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory;
-    margin: 0 -16px; padding: 0 16px 4px;
+    width: 100%; max-width: 100%; min-width: 0; margin: 0; padding: 0 16px 4px;
   }
   .top-read { flex: 0 0 82%; scroll-snap-align: start; background: var(--brand); color: var(--surface); }
   .top-read h2 { color: var(--surface); }
   .game-grid { display: flex; flex-direction: column; gap: 1px; background: #E6E2EC; border: 1px solid var(--line); border-radius: 20px; overflow: hidden; }
   .game-card { border: none; border-radius: 0; }
-  .team-end { flex-direction: row; text-align: left; }
-  .team-end .team-copy { align-items: flex-start; }
-  .matchup { flex-direction: column; align-items: stretch; }
 }
