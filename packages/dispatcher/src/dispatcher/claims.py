@@ -125,6 +125,44 @@ def record_missed(s3: Any, bucket: str, point: DuePoint, now: datetime) -> bool:
     return True
 
 
+def record_claim_status(
+    s3: Any,
+    bucket: str,
+    point: DuePoint,
+    status: str,
+    now: datetime,
+) -> bool:
+    """Write ``running``, ``completed``, or ``failed`` onto the claim for this point.
+
+    The snapshot task calls this after it records lines. A missing object is
+    created. An existing object is replaced only when the etag just read still
+    matches. A lost conditional write returns False and does not raise.
+    """
+    if status not in {"running", "completed", "failed"}:
+        raise ValueError(f"unsupported claim status {status}")
+    key = claim_key(point.game_id, point.tip_utc, point.point)
+    document = _document(status, now, point)
+    try:
+        existing = _read(s3, bucket, key)
+    except Exception as exc:
+        if not _is_missing(exc):
+            raise
+        try:
+            _put(s3, bucket, key, document, etag=None)
+        except Exception as create_error:
+            if not _is_precondition_failed(create_error):
+                raise
+            return False
+        return True
+    try:
+        _put(s3, bucket, key, document, etag=existing.etag)
+    except Exception as exc:
+        if not _is_precondition_failed(exc):
+            raise
+        return False
+    return True
+
+
 def mark_failed(s3: Any, bucket: str, acquired: AcquiredClaim, now: datetime) -> None:
     """Set a claim this tick won to ``failed`` so a later tick can reclaim it."""
     document = _document("failed", now, acquired.point)
@@ -191,6 +229,20 @@ def _read(s3: Any, bucket: str, key: str) -> StoredClaim:
     if not isinstance(status, str) or not isinstance(etag, str):
         raise RuntimeError(f"claim {key} is missing status or etag")
     return StoredClaim(status=status, claimed_at=claimed_at, etag=etag)
+
+
+def _is_missing(exc: BaseException) -> bool:
+    """True when the claim object is not in the bucket."""
+    if isinstance(exc, KeyError):
+        return True
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    error = response.get("Error") or {}
+    code = str(error.get("Code", "")) if isinstance(error, dict) else ""
+    metadata = response.get("ResponseMetadata") or {}
+    status = metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+    return code in {"NoSuchKey", "NotFound", "404"} or status == 404
 
 
 def _is_precondition_failed(exc: BaseException) -> bool:

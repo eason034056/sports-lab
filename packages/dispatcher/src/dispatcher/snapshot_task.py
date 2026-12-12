@@ -1,0 +1,313 @@
+"""Fargate entrypoint for one claimed snapshot batch.
+
+The dispatcher starts this command with ``SNAPSHOT_BATCH`` set and does not
+replace the command. Each item is one ``(game_id, tip_utc, point)`` that
+the dispatcher already claimed. An empty or unpublished prop board is a
+completed point. One game's fetch or write error is recorded as ``failed``
+and the rest of the batch still runs.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import quote_plus
+
+from ingest.bdl_client import BdlClient, BdlError, resolve_api_key
+
+from dispatcher.claims import record_claim_status
+from dispatcher.live_lines import SnapshotJob, record_snapshot
+from dispatcher.plan import DuePoint
+from dispatcher.points import SNAPSHOT_POINTS, parse_utc
+from dispatcher.rds_sync import ClaimSync, sync_claims
+
+RDS_SECRET_ID = "sports-lab/rds/credentials"
+
+
+@dataclass(frozen=True)
+class SnapshotOutcome:
+    """What one claimed point did. ``status`` is ``completed`` or ``failed``."""
+
+    game_id: int
+    point: str
+    status: str
+    observations: int
+    medians: int
+    error: str = ""
+
+
+def parse_snapshot_batch(payload: object) -> tuple[SnapshotJob, ...]:
+    """Read the ``SNAPSHOT_BATCH`` object the dispatcher puts on the container."""
+    if not isinstance(payload, Mapping):
+        raise ValueError("SNAPSHOT_BATCH must be an object")
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise ValueError("SNAPSHOT_BATCH items must be a list")
+    jobs: list[SnapshotJob] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            raise ValueError("SNAPSHOT_BATCH item must be an object")
+        point = item.get("point")
+        if point not in SNAPSHOT_POINTS:
+            raise ValueError(f"unknown snapshot point {point}")
+        game_id = item.get("game_id")
+        if type(game_id) is not int:
+            raise ValueError("game_id must be an integer")
+        tip_utc = parse_utc(item.get("tip_utc")) if isinstance(item.get("tip_utc"), str) else None
+        target_at = (
+            parse_utc(item.get("target_at")) if isinstance(item.get("target_at"), str) else None
+        )
+        if tip_utc is None or target_at is None:
+            raise ValueError("tip_utc and target_at are required")
+        claim_key = item.get("claim_key")
+        if not isinstance(claim_key, str) or not claim_key.strip():
+            raise ValueError("claim_key is required")
+        jobs.append(
+            SnapshotJob(
+                game_id=game_id,
+                tip_utc=tip_utc,
+                point=str(point),
+                claim_key=claim_key,
+                target_at=target_at,
+            )
+        )
+    return tuple(jobs)
+
+
+def run_claimed_snapshots(
+    conn: Any,
+    client: Any,
+    jobs: Sequence[SnapshotJob],
+    *,
+    now: datetime,
+    s3: Any = None,
+    bucket: str = "",
+) -> tuple[SnapshotOutcome, ...]:
+    """Fetch props for each claimed point and store the ladder and the median.
+
+    ``client`` must provide ``player_props(game_id)``. A ``BdlError``, an empty
+    market, or a write error on one game does not stop the next game.
+    """
+    outcomes: list[SnapshotOutcome] = []
+    for job in jobs:
+        try:
+            payload = client.player_props(job.game_id)
+        except BdlError as exc:
+            outcomes.append(_fail(conn, job, now, s3, bucket, str(exc)))
+            continue
+        try:
+            with conn.transaction():
+                result = record_snapshot(conn, job, payload, now=now)
+                _sync(conn, job, "completed", now)
+        except Exception as exc:
+            outcomes.append(_fail(conn, job, now, s3, bucket, str(exc)))
+            continue
+        _mark_claim(s3, bucket, job, "completed", now)
+        outcomes.append(
+            SnapshotOutcome(
+                game_id=job.game_id,
+                point=job.point,
+                status="completed",
+                observations=result.observations,
+                medians=result.medians,
+            )
+        )
+    return tuple(outcomes)
+
+
+def run_from_environment(
+    env: Mapping[str, str],
+    *,
+    client: Any = None,
+    conn: Any = None,
+    s3: Any = None,
+    secrets_client: Any = None,
+    now: datetime | None = None,
+) -> int:
+    """Run the batch in ``SNAPSHOT_BATCH``. Return 2 when the batch is unusable.
+
+    Return 1 when any point failed and 0 when every point completed. Database
+    and API clients are opened only after the batch parses.
+    """
+    raw = env.get("SNAPSHOT_BATCH", "").strip()
+    if not raw:
+        print("SNAPSHOT_BATCH is required", file=sys.stderr)
+        return 2
+    try:
+        jobs = parse_snapshot_batch(json.loads(raw))
+    except (json.JSONDecodeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    opened_conn = None
+    opened_client = None
+    try:
+        if conn is None:
+            opened_conn = connect(env, secrets_client=secrets_client)
+            conn = opened_conn
+        if client is None:
+            opened_client = BdlClient(resolve_api_key(env, secrets_client=secrets_client))
+            client = opened_client
+        bucket = env.get("SCHEDULE_BUCKET", "").strip()
+        if s3 is None and bucket:
+            s3 = _s3_client()
+        outcomes = run_claimed_snapshots(
+            conn,
+            client,
+            jobs,
+            now=now or datetime.now(UTC),
+            s3=s3,
+            bucket=bucket,
+        )
+    finally:
+        if opened_client is not None:
+            opened_client.close()
+        if opened_conn is not None:
+            opened_conn.close()
+    for item in outcomes:
+        print(f"{item.game_id} {item.point} {item.status} observations={item.observations}")
+        if item.error:
+            print(item.error, file=sys.stderr)
+    if any(item.status != "completed" for item in outcomes):
+        return 1
+    return 0
+
+
+def main() -> int:
+    """Process entry. The task definition command is ``python -m dispatcher.snapshot_task``."""
+    import os
+
+    return run_from_environment(os.environ)
+
+
+def connect(env: Mapping[str, str], *, secrets_client: Any = None) -> Any:
+    """Open Postgres from ``DATABASE_URL`` / ``PG*``, or from the RDS secret."""
+    if env.get("DATABASE_URL", "").strip() or env.get("PGUSER", "").strip():
+        from ingest.cli import connect_from_env
+
+        return connect_from_env(env)
+    secret_id = env.get("RDS_SECRET_ID", "").strip() or RDS_SECRET_ID
+    return _connect_secret(secret_id, secrets_client=secrets_client)
+
+
+def _connect_secret(secret_id: str, *, secrets_client: Any) -> Any:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    client = secrets_client if secrets_client is not None else _secrets_client()
+    try:
+        response = client.get_secret_value(SecretId=secret_id)
+    except Exception:
+        raise RuntimeError("could not read the database secret") from None
+    raw = response.get("SecretString") if isinstance(response, dict) else None
+    if not isinstance(raw, str):
+        raise RuntimeError("database secret is empty")
+    url = _database_url(raw)
+    return psycopg.connect(url, row_factory=dict_row)
+
+
+def _database_url(raw: str) -> str:
+    """Build a libpq URL from the RDS secret JSON. The URL is not logged."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        raise RuntimeError("database secret was not JSON") from None
+    if not isinstance(data, dict):
+        raise RuntimeError("database secret was not an object")
+    user = data.get("username")
+    password = data.get("password")
+    host = data.get("host")
+    name = data.get("dbname") or data.get("database")
+    port = data.get("port", 5432)
+    if not all(isinstance(item, str) and item.strip() for item in (user, password, host, name)):
+        raise RuntimeError("database secret is missing connection fields")
+    if isinstance(port, str) and port.isdigit():
+        port = int(port)
+    if type(port) is not int:
+        raise RuntimeError("database secret port is invalid")
+    return (
+        "postgresql://"
+        + quote_plus(user)
+        + ":"
+        + quote_plus(password)
+        + "@"
+        + host
+        + ":"
+        + str(port)
+        + "/"
+        + quote_plus(name)
+    )
+
+
+def _fail(
+    conn: Any,
+    job: SnapshotJob,
+    now: datetime,
+    s3: Any,
+    bucket: str,
+    message: str,
+) -> SnapshotOutcome:
+    try:
+        with conn.transaction():
+            _sync(conn, job, "failed", now)
+    except Exception as exc:
+        message = f"{message}; snapshot_runs update failed: {exc}"
+    _mark_claim(s3, bucket, job, "failed", now)
+    return SnapshotOutcome(
+        game_id=job.game_id,
+        point=job.point,
+        status="failed",
+        observations=0,
+        medians=0,
+        error=message,
+    )
+
+
+def _sync(conn: Any, job: SnapshotJob, status: str, now: datetime) -> None:
+    sync_claims(
+        conn,
+        [
+            ClaimSync(
+                game_id=job.game_id,
+                snapshot_point=job.point,
+                tip_utc=job.tip_utc,
+                status=status,
+                claimed_at=now,
+                claim_key=job.claim_key,
+            )
+        ],
+    )
+
+
+def _mark_claim(s3: Any, bucket: str, job: SnapshotJob, status: str, now: datetime) -> None:
+    if s3 is None or not bucket:
+        return
+    point = DuePoint(
+        game_id=job.game_id,
+        tip_utc=job.tip_utc,
+        point=job.point,
+        target_at=job.target_at,
+    )
+    try:
+        record_claim_status(s3, bucket, point, status, now)
+    except Exception as exc:
+        print(f"claim update failed for {job.claim_key}: {exc}", file=sys.stderr)
+
+
+def _s3_client() -> Any:
+    import boto3
+
+    return boto3.client("s3")
+
+
+def _secrets_client() -> Any:
+    import boto3
+
+    return boto3.client("secretsmanager")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

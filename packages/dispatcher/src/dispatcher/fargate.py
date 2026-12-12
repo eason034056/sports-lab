@@ -1,8 +1,9 @@
 """Start one Fargate task for every point a dispatcher tick just claimed.
 
 The batch is the ``SNAPSHOT_BATCH`` environment variable on the ``snapshot``
-container. The image command is left alone so the pipeline entrypoint still
-runs. The value is a JSON object::
+container. RunTask does not replace the container command. That command is
+``python -m dispatcher.snapshot_task``, which reads this variable. The value
+is a JSON object::
 
     {"items": [{"game_id", "tip_utc", "point", "claim_key", "target_at"}, ...]}
 """

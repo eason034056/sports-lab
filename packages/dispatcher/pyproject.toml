@@ -6,6 +6,8 @@ requires-python = ">=3.12"
 dependencies = [
     "boto3>=1.35",
     "db",
+    "ingest",
+    "odds-history",
 ]
 
 [build-system]

@@ -60,7 +60,7 @@ def test_downgrade_maps_claim_statuses_before_restoring_the_check(empty_database
     with psycopg.connect(empty_database) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
         assert version is not None
-        assert version[0] == "0002_snapshot_run_status"
+        assert version[0] == "0003_prop_line_observations"
         conn.execute(
             """
             INSERT INTO snapshot_runs (

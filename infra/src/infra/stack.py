@@ -136,8 +136,9 @@ class SportsLabStack(Stack):
         buckets = self._buckets()
         distribution = self._distribution(buckets["site"], buckets["public-data"])
         repository = self._repository()
-        self._snapshot_dispatcher(vpc, fargate_sg, buckets, repository, database)
-        self._secrets_and_parameters(buckets, repository, distribution, email)
+        bdl_secret = self._bdl_secret()
+        self._snapshot_dispatcher(vpc, fargate_sg, buckets, repository, database, bdl_secret)
+        self._secrets_and_parameters(buckets, repository, distribution, email, bdl_secret)
         deploy_role = self._github_deploy_role(buckets, repository, distribution)
         self._budget(email)
         self._outputs(deploy_role, database, distribution, fargate_sg, vpc)
@@ -316,14 +317,8 @@ class SportsLabStack(Stack):
         Tags.of(repository).add("platform", "linux/arm64")
         return repository
 
-    def _secrets_and_parameters(
-        self,
-        buckets: dict[str, s3.Bucket],
-        repository: ecr.Repository,
-        distribution: cloudfront.Distribution,
-        email: str,
-    ) -> None:
-        """Publish runtime config to SSM and create an empty BallDontLie secret."""
+    def _bdl_secret(self) -> secretsmanager.CfnSecret:
+        """Create the empty BallDontLie secret. The value is set out of band."""
         bdl_secret = secretsmanager.CfnSecret(
             self,
             "BdlApiKey",
@@ -334,6 +329,17 @@ class SportsLabStack(Stack):
             ),
         )
         bdl_secret.apply_removal_policy(RemovalPolicy.RETAIN)
+        return bdl_secret
+
+    def _secrets_and_parameters(
+        self,
+        buckets: dict[str, s3.Bucket],
+        repository: ecr.Repository,
+        distribution: cloudfront.Distribution,
+        email: str,
+        bdl_secret: secretsmanager.CfnSecret,
+    ) -> None:
+        """Publish runtime config to SSM, including the BallDontLie secret ARN."""
         parameter_values: list[tuple[str, str, str]] = [
             ("RawBucketName", "/sports-lab/buckets/raw", buckets["raw"].bucket_name),
             ("ModelsBucketName", "/sports-lab/buckets/models", buckets["models"].bucket_name),
@@ -534,6 +540,7 @@ class SportsLabStack(Stack):
         buckets: dict[str, s3.Bucket],
         repository: ecr.Repository,
         database: rds.DatabaseInstance,
+        bdl_secret: secretsmanager.CfnSecret,
     ) -> None:
         """Schedule a VPC-free Lambda every 5 minutes and give it one Fargate task to start.
 
@@ -607,6 +614,13 @@ class SportsLabStack(Stack):
                 resources=[database_secret.secret_arn],
             )
         )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadBdlApiKey",
+                actions=["secretsmanager:GetSecretValue"],
+                resources=[bdl_secret.ref],
+            )
+        )
         task_definition = ecs.FargateTaskDefinition(
             self,
             "SnapshotTaskDefinition",
@@ -624,6 +638,12 @@ class SportsLabStack(Stack):
             "snapshot",
             container_name="snapshot",
             image=ecs.ContainerImage.from_ecr_repository(repository, "latest"),
+            command=["python", "-m", "dispatcher.snapshot_task"],
+            environment={
+                "BDL_API_KEY_SECRET": "sports-lab/bdl-api-key",
+                "RDS_SECRET_ID": "sports-lab/rds/credentials",
+                "SCHEDULE_BUCKET": raw.bucket_name,
+            },
         )
         dispatcher_role = iam.Role(
             self,
@@ -690,7 +710,13 @@ class SportsLabStack(Stack):
             handler="dispatcher.handler.handler",
             code=lambda_.Code.from_asset(
                 str(asset),
-                exclude=["**/rds_sync.py", "**/__pycache__/**", "**/*.pyc"],
+                exclude=[
+                    "**/rds_sync.py",
+                    "**/live_lines.py",
+                    "**/snapshot_task.py",
+                    "**/__pycache__/**",
+                    "**/*.pyc",
+                ],
             ),
             role=dispatcher_role,
             timeout=Duration.seconds(60),

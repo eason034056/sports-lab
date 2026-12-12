@@ -17,7 +17,13 @@ LAMBDA_MODULES = (
     "points.py",
     "schedule_doc.py",
 )
-FORBIDDEN = ("psycopg", "db", "dispatcher.rds_sync")
+FORBIDDEN = (
+    "psycopg",
+    "db",
+    "dispatcher.rds_sync",
+    "dispatcher.live_lines",
+    "dispatcher.snapshot_task",
+)
 
 
 def test_lambda_modules_do_not_import_postgres() -> None:
@@ -52,6 +58,10 @@ bad = [
     or name == "db"
     or name.startswith("db.")
     or name == "dispatcher.rds_sync"
+    or name == "dispatcher.live_lines"
+    or name.startswith("dispatcher.live_lines.")
+    or name == "dispatcher.snapshot_task"
+    or name.startswith("dispatcher.snapshot_task.")
 ]
 print("\\n".join(bad))
 """
