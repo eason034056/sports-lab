@@ -1,9 +1,10 @@
 [project]
 name = "odds-history"
 version = "0.1.0"
-description = "Download historical NBA player props from The Odds API"
+description = "Download and import historical NBA player props from The Odds API"
 requires-python = ">=3.12"
 dependencies = [
+    "db",
     "httpx>=0.27",
 ]
 

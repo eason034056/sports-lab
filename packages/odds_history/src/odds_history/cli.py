@@ -23,9 +23,11 @@ from .config import (
     call_cost,
     season_window,
 )
+from .coverage import RepoPathError, build_coverage, find_repo_root, write_coverage
 from .credits import CreditGuard, CreditGuardStop
 from .downloader import SeasonStats, download_events, pending_snapshots
 from .events import MAX_STEP_DAYS, discover_events, load_cached_events
+from .importer import SourceNotFoundError, import_snapshots, run_import
 
 DEFAULT_OUT = "/workspace/odds-history-raw"
 EXIT_OK, EXIT_PARTIAL, EXIT_USAGE, EXIT_GUARD, EXIT_API = 0, 1, 2, 3, 4
@@ -67,6 +69,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dl.add_argument("--rate-per-sec", type=float, default=1.0)
     dl.add_argument("--max-retries", type=int, default=4)
+
+    imp = sub.add_parser("import", help="load raw snapshots into odds_raw")
+    imp.add_argument("--source", default=DEFAULT_OUT, help="local directory or s3://bucket/prefix")
+    imp.add_argument("--database-url", default=None, help="Postgres URL; defaults to DATABASE_URL")
+    imp.add_argument("--dry-run", action="store_true", help="parse snapshots and print counts only")
+
+    cov = sub.add_parser("coverage", help="write a season x market x snapshot coverage report")
+    cov.add_argument("--source", default=DEFAULT_OUT, help="local directory or s3://bucket/prefix")
+    cov.add_argument("--output", required=True, help="report path outside the git work tree")
+    cov.add_argument("--format", choices=("json", "markdown", "both"), default="both")
+    cov.add_argument(
+        "--database-url",
+        default=None,
+        help="resolve games and players; omit to skip resolution",
+    )
     return parser
 
 
@@ -87,6 +104,10 @@ def main(
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
+    if args.command == "import":
+        return _cmd_import(args, env)
+    if args.command == "coverage":
+        return _cmd_coverage(args)
     clock = (lambda: now) if now else (lambda: datetime.now(UTC))
     out = Path(args.out)
     key = env.get("ODDS_API_KEY", "")
@@ -272,4 +293,70 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
         f"total estimated credits: {_fmt(total)} "
         "(upper bound: 10 credits for every requested market and region)"
     )
+    return EXIT_OK
+
+
+def _cmd_import(args, env: Mapping[str, str]) -> int:
+    """Parse a raw tree. A real run appends to odds_raw and refreshes medians."""
+    try:
+        if args.dry_run:
+            batch = import_snapshots(args.source)
+            print(f"snapshots: {len(batch.snapshots)}")
+            print(f"observations: {len(batch.observations)}")
+            print(f"unmapped events: {len(batch.unmapped_events)}")
+            print(f"unmapped players: {len(batch.unmapped_players)}")
+            return EXIT_OK
+        url = args.database_url or env.get("DATABASE_URL")
+        if not url:
+            print("ERROR: --database-url or DATABASE_URL is required", file=sys.stderr)
+            return EXIT_USAGE
+        import psycopg
+
+        with psycopg.connect(url) as conn:
+            result = run_import(args.source, conn)
+    except SourceNotFoundError as exc:
+        print(f"ERROR: source not found: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"snapshots: {len(result.batch.snapshots)}")
+    print(f"observations: {len(result.batch.observations)}")
+    print(f"inserted: {result.insert.inserted}")
+    print(f"already stored: {result.insert.already_stored}")
+    print(f"unmapped events: {len(result.batch.unmapped_events)}")
+    print(f"unmapped players: {len(result.batch.unmapped_players)}")
+    print(f"medians stored: {result.medians_stored}")
+    return EXIT_OK
+
+
+def _cmd_coverage(args) -> int:
+    """Write the coverage report. Resolution runs only when --database-url is set."""
+    conn = None
+    try:
+        resolver = None
+        if args.database_url:
+            import psycopg
+
+            from .importer import PostgresResolver
+
+            conn = psycopg.connect(args.database_url)
+            resolver = PostgresResolver(conn)
+        batch = import_snapshots(args.source, resolver)
+    except SourceNotFoundError as exc:
+        print(f"ERROR: source not found: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    finally:
+        if conn is not None:
+            conn.close()
+    report = build_coverage(batch)
+    try:
+        written = write_coverage(
+            report,
+            Path(args.output),
+            fmt=args.format,
+            repo_root=find_repo_root(),
+        )
+    except RepoPathError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    for path in written:
+        print(path)
     return EXIT_OK
