@@ -1,0 +1,32 @@
+[
+  {
+    "id": 1,
+    "game_id": 81001,
+    "player_id": 91001,
+    "vendor": "draftkings",
+    "prop_type": "points",
+    "line_value": "22.5",
+    "market": {"type": "over_under", "over_odds": -110, "under_odds": -110},
+    "opened_at": "2021-01-15T20:00:00Z"
+  },
+  {
+    "id": 2,
+    "game_id": 81001,
+    "player_id": 91001,
+    "vendor": "draftkings",
+    "prop_type": "points",
+    "line_value": "21.5",
+    "market": {"type": "over_under", "over_odds": -115, "under_odds": -105},
+    "opened_at": "2021-01-15T18:00:00Z"
+  },
+  {
+    "id": 3,
+    "game_id": 81001,
+    "player_id": 91001,
+    "vendor": "draftkings",
+    "prop_type": "points",
+    "line_value": "20",
+    "market": {"type": "milestone", "odds": -200},
+    "opened_at": "2021-01-15T12:00:00Z"
+  }
+]

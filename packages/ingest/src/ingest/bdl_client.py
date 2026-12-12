@@ -284,6 +284,59 @@ class BdlClient:
             raise BdlApiError(0, "response data was not a list")
         return [item for item in data if isinstance(item, dict)]
 
+    def season_games(self, season: int, season_type: str) -> list[dict[str, Any]]:
+        """Return one season and season type from ``/v1/games``.
+
+        ``season`` is the start year, so 2020 is the 2020-21 season. Pages
+        follow ``meta.next_cursor``.
+        """
+        return self.paginate(
+            "/v1/games",
+            {
+                "seasons[]": [str(season)],
+                "season_type": season_type,
+                "per_page": "100",
+            },
+        )
+
+    def season_stats(self, season: int, season_type: str) -> list[dict[str, Any]]:
+        """Return full-game player stats for one season from ``/v1/stats``.
+
+        ``period=0`` keeps the full game. Pages follow ``meta.next_cursor``.
+        """
+        return self.paginate(
+            "/v1/stats",
+            {
+                "seasons[]": [str(season)],
+                "season_type": season_type,
+                "per_page": "100",
+                "period": "0",
+            },
+        )
+
+    def opening_player_props(self, game_id: int) -> tuple[list[dict[str, Any]], bool]:
+        """Return ``(rows, unavailable)`` from ``/nba/v2/odds/player_props/opening``.
+
+        The documented response is one page. ``meta.next_cursor`` is not
+        followed. HTTP 404, HTTP 422, and ``data: null`` mean this game has
+        no stored opening history. An empty list with ``unavailable`` false
+        means the request succeeded and posted no lines.
+        """
+        try:
+            body = self.get("/nba/v2/odds/player_props/opening", {"game_id": game_id}).json
+        except BdlApiError as exc:
+            if exc.status in (404, 422):
+                return [], True
+            raise
+        if not isinstance(body, dict):
+            raise BdlApiError(0, "response was not a JSON object")
+        data = body.get("data", [])
+        if data is None:
+            return [], True
+        if not isinstance(data, list):
+            raise BdlApiError(0, "response data was not a list")
+        return [item for item in data if isinstance(item, dict)], False
+
     def _message(self, resp: httpx.Response) -> str:
         try:
             data = resp.json()
