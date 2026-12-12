@@ -72,6 +72,16 @@ def _snapshot_payload(timestamp: str, commence: str) -> dict:
     }
 
 
+def _dotdot_into_repo(name: str) -> Path:
+    """A ``/tmp/..`` path that still resolves inside this checkout.
+
+    The prefix is the checkout root, so the same ``..`` case lands in the work
+    tree on a developer machine and on a CI runner.
+    """
+    relative = (REPO / "docs" / name).relative_to("/")
+    return Path("/tmp") / ".." / relative
+
+
 def _write_snapshot(root: Path) -> None:
     payload = _snapshot_payload("2024-11-12T11:57:20Z", "2024-11-13T00:00:00Z")
     path = root / "basketball_nba" / "2024-25" / "evt1" / "T-12h.json"
@@ -187,7 +197,7 @@ def test_coverage_from_outside_the_work_tree_refuses_in_repo_paths(
     nested_root = REPO / "qa-pr6-missing"
     targets = [
         REPO / "docs" / "qa-pr6-abs.json",
-        Path("/tmp/../agent/repos/sports-lab/docs/qa-pr6-rel.json"),
+        _dotdot_into_repo("qa-pr6-rel.json"),
         nested_root / "nested" / "report.json",
         link / "qa-pr6-symlink.json",
     ]

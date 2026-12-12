@@ -67,7 +67,7 @@ The first review found six bugs. Each one now has a passing regression in `packa
 - `build_historical_medians` sets `available_at` to the latest quote in the group. A median built from an 11:00 line and a 12:00 line is stamped 12:00.
 - `parse_snapshot` raises `SnapshotParseError` when the snapshot clock is after `commence_time`. The batch records that as a `ParseIssue` and does not insert the rows.
 - `_iter_s3` catches `OSError` from `get_object` and from the body read, records a `ParseIssue`, and keeps the other keys.
-- `write_coverage` resolves the output path and walks parents for `.git`. A run started in `/tmp` still refuses an absolute path, a `..` path, a missing nested directory, and a symlink into the work tree, and it does not create those paths. The exit code is 2.
+- `write_coverage` resolves the output path and walks parents for `.git`. A run started in `/tmp` still refuses an absolute path, a `..` path, a missing nested directory, and a symlink into the work tree, and it does not create those paths. The exit code is 2. The `..` path is built from the checkout root, so it resolves inside the work tree on a CI runner as well as on a local machine.
 - `tests/builders.py` loads `event.json`, `bookmaker.json`, `outcome.json`, `odds_shape.json`, and `quota_headers.json`, then overrides the fields a test needs.
 
 ## Blast radius
