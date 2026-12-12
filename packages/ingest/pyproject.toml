@@ -1,7 +1,7 @@
 [project]
 name = "ingest"
 version = "0.1.0"
-description = "Daily NBA schedule, box score, and lineup ingest"
+description = "Daily NBA schedule, box score, lineup, and injury report ingest"
 requires-python = ">=3.12"
 dependencies = [
     "boto3>=1.35",
