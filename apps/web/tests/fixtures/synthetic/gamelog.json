@@ -1,0 +1,31 @@
+{
+  "sample": true,
+  "through": "2026-11-09",
+  "team": "NYK",
+  "players": [
+    {
+      "player": "Casey North",
+      "position": "G",
+      "games": [
+        {
+          "date_et": "2026-11-08",
+          "opponent": "BOS",
+          "home": true,
+          "minutes": 34,
+          "stats": {
+            "pts": 30,
+            "reb": 4,
+            "ast": 8,
+            "fg3m": 3,
+            "stl": 1,
+            "blk": 0,
+            "pr": 34,
+            "pa": 38,
+            "ra": 12,
+            "pra": 42
+          }
+        }
+      ]
+    }
+  ]
+}

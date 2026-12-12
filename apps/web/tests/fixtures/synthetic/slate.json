@@ -1,0 +1,46 @@
+{
+  "sample": true,
+  "date_et": "2026-11-10",
+  "as_of": "2026-11-10T14:42:00.000Z",
+  "freshness": { "kind": "fresh" },
+  "games": [
+    {
+      "game_id": "syn-bos-nyk",
+      "away_abbr": "BOS",
+      "home_abbr": "NYK",
+      "away_name": "Celtics",
+      "home_name": "Knicks",
+      "tip_et": "7:30 PM"
+    }
+  ],
+  "props": [
+    {
+      "prop_id": "casey-north-pts-6h",
+      "game_id": "syn-bos-nyk",
+      "snapshot_point": "6h",
+      "player": "Casey North",
+      "team": "NYK",
+      "position": "G",
+      "market": "pts",
+      "prediction": 28.5,
+      "line": 25.5,
+      "l10_hits": 7,
+      "l10_n": 10,
+      "as_of": "2026-11-10T14:42:00.000Z"
+    },
+    {
+      "prop_id": "casey-north-fg3m-6h",
+      "game_id": "syn-bos-nyk",
+      "snapshot_point": "6h",
+      "player": "Casey North",
+      "team": "NYK",
+      "position": "G",
+      "market": "fg3m",
+      "prediction": 3.5,
+      "line": null,
+      "l10_hits": 4,
+      "l10_n": 10,
+      "as_of": "2026-11-10T14:42:00.000Z"
+    }
+  ]
+}
