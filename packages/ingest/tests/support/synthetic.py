@@ -1,24 +1,31 @@
-"""Synthetic builders. Names and ids are fictional."""
+"""Synthetic builders. Names and ids are fictional.
+
+Base BallDontLie response shapes live in ``tests/fixtures/synthetic``.
+"""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 NOW = datetime(2026, 1, 15, 17, 0, tzinfo=UTC)
 TIP = "2026-01-15T17:00:00Z"
 GAME_DATE = date(2026, 1, 15)
+_FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "synthetic"
+_SIDES = tuple(json.loads((_FIXTURES / "shape.json").read_text(encoding="utf-8"))["sides"])
+
+
+def _load(name: str) -> dict:
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
 
 
 def team(team_id: int = 501, abbr: str = "NSQ", name: str = "North Squad") -> dict:
-    return {
-        "id": team_id,
-        "abbreviation": abbr,
-        "full_name": name,
-        "conference": "East",
-        "division": "Atlantic",
-        "city": "North",
-        "name": "Squad",
-    }
+    payload = _load("team.json")
+    payload["id"] = team_id
+    payload["abbreviation"] = abbr
+    payload["full_name"] = name
+    return payload
 
 
 def game(
@@ -33,17 +40,20 @@ def game(
     away: dict | None = None,
     api_date: str = "1999-01-01",
 ) -> dict:
-    return {
-        "id": game_id,
-        "date": api_date,
-        "season": season,
-        "status": status,
-        "postseason": postseason,
-        "datetime": tip,
-        "ist_stage": ist_stage,
-        "home_team": home or team(),
-        "visitor_team": away or team(502, "SSQ", "South Squad"),
-    }
+    payload = _load("game.json")
+    home_key, away_key = _SIDES
+    payload["id"] = game_id
+    payload["date"] = api_date
+    payload["season"] = season
+    payload["status"] = status
+    payload["postseason"] = postseason
+    payload["datetime"] = tip
+    payload["ist_stage"] = ist_stage
+    if home is not None:
+        payload[home_key] = home
+    if away is not None:
+        payload[away_key] = away
+    return payload
 
 
 def player(
@@ -53,13 +63,13 @@ def player(
     team_id: int = 501,
     position: str = "F",
 ) -> dict:
-    return {
-        "id": player_id,
-        "first_name": first,
-        "last_name": last,
-        "position": position,
-        "team_id": team_id,
-    }
+    payload = _load("player.json")
+    payload["id"] = player_id
+    payload["first_name"] = first
+    payload["last_name"] = last
+    payload["position"] = position
+    payload["team_id"] = team_id
+    return payload
 
 
 def stat_line(
@@ -75,16 +85,16 @@ def stat_line(
     last: str = "Zero",
     team_id: int = 501,
 ) -> dict:
-    return {
-        "min": minutes,
-        "pts": pts,
-        "reb": reb,
-        "ast": ast,
-        "fg3m": fg3m,
-        "stl": stl,
-        "blk": blk,
-        "player": player(player_id, first, last, team_id),
-    }
+    payload = _load("stat_line.json")
+    payload["min"] = minutes
+    payload["pts"] = pts
+    payload["reb"] = reb
+    payload["ast"] = ast
+    payload["fg3m"] = fg3m
+    payload["stl"] = stl
+    payload["blk"] = blk
+    payload["player"] = player(player_id, first, last, team_id)
+    return payload
 
 
 def box(
@@ -99,21 +109,23 @@ def box(
     away: dict | None = None,
     postseason: bool = False,
 ) -> dict:
+    payload = _load("box.json")
+    home_key, away_key = _SIDES
     home_side = dict(home or team())
     away_side = dict(away or team(502, "SSQ", "South Squad"))
     home_side["players"] = [stat_line()] if players_home is None else players_home
     away_side["players"] = [] if players_away is None else players_away
-    payload = {
-        "date": on,
-        "season": season,
-        "status": "Final",
-        "postseason": postseason,
-        "ist_stage": ist_stage,
-        "home_team": home_side,
-        "visitor_team": away_side,
-    }
+    payload["date"] = on
+    payload["season"] = season
+    payload["status"] = "Final"
+    payload["postseason"] = postseason
+    payload["ist_stage"] = ist_stage
+    payload[home_key] = home_side
+    payload[away_key] = away_side
     if game_id is not None:
         payload["id"] = game_id
+    else:
+        payload.pop("id", None)
     return payload
 
 

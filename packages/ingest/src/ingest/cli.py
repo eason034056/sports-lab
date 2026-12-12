@@ -13,7 +13,7 @@ from urllib.parse import quote_plus
 
 from ingest.bdl_client import BdlClient, MissingApiKey, resolve_api_key
 from ingest.box_scores import ingest_box_scores
-from ingest.checks import DataQualityError, run_checks
+from ingest.checks import publish_schedule, run_checks
 from ingest.pipeline import run_daily, run_schedule
 from ingest.schedule import (
     CompositePublisher,
@@ -98,24 +98,24 @@ def main(
         if destination is None:
             print("schedule publish destination is not configured", file=sys.stderr)
             return 2
-        try:
-            if args.command == "schedule":
-                run_schedule(conn, client, now=clock, publisher=destination)
-            else:
-                run_daily(
-                    conn,
-                    client,
-                    destination,
-                    now=clock,
-                    lookback_days=args.lookback_days,
-                )
-        except DataQualityError as exc:
+        if args.command == "schedule":
+            payload, report = run_schedule(conn, client, now=clock)
+        else:
+            result = run_daily(
+                conn,
+                client,
+                now=clock,
+                lookback_days=args.lookback_days,
+            )
+            payload, report = result.payload, result.report
+        if not report.ok:
             if commit:
                 conn.rollback()
-            print(str(exc), file=sys.stderr)
+            print(report.summary(), file=sys.stderr)
             return 1
         if commit:
             conn.commit()
+        publish_schedule(destination, payload, report)
         return 0
     finally:
         if owns_connection:

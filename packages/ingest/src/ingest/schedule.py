@@ -14,6 +14,8 @@ column and the ``player_game_stats`` foreign key cascade the new date.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -356,15 +358,50 @@ def dump_schedule(payload: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
+def _path_views(path: Path) -> tuple[Path, Path]:
+    """Return the absolute path and the symlink-resolved path."""
+    expanded = Path(os.path.expanduser(path))
+    return Path(os.path.abspath(expanded)), expanded.resolve(strict=False)
+
+
+def _under_git_root(path: Path) -> bool:
+    """True when ``path`` sits inside a directory that contains ``.git``."""
+    for parent in path.parents:
+        if (parent / ".git").exists():
+            return True
+    return False
+
+
+def path_inside_repository(path: Path) -> bool:
+    """True when ``path``, a ``..`` form of it, or its symlink target is in a git work tree."""
+    return any(_under_git_root(view) for view in _path_views(path))
+
+
 class LocalSchedulePublisher:
-    """Write ``schedule.json`` to a path outside the repository."""
+    """Write ``schedule.json`` to a path outside the repository.
+
+    The file is written to a temporary sibling and installed with ``os.replace``.
+    A path inside the git work tree, including one reached through ``..`` or a
+    symlink, raises ``ValueError`` and creates no file.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
     def publish(self, payload: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(dump_schedule(payload), encoding="utf-8")
+        if path_inside_repository(self.path):
+            raise ValueError("schedule path is inside the git repository")
+        destination = Path(os.path.abspath(Path(os.path.expanduser(self.path))))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".schedule-", suffix=".tmp", dir=destination.parent)
+        temp_path = Path(temporary)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(dump_schedule(payload))
+            os.replace(temp_path, destination)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
 
 
 class S3SchedulePublisher:

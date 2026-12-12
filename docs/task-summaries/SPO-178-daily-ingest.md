@@ -110,3 +110,31 @@ uv run python scripts/check_no_data.py .
 ```
 
 `uv run python -m ingest daily --out /tmp/schedule.json` needs `BDL_API_KEY` or `BALLDONTLIE_API_KEY` and a database URL. Tests inject the client and the publisher and do not call the network.
+
+## QA round 1
+
+Review probes now live in `packages/ingest/tests/test_qa_probe_pr7.py` and pass without an expected-failure mark.
+
+- BallDontLie response shapes are JSON files under `packages/ingest/tests/fixtures/synthetic`. `synthetic.py` loads them.
+- A box score that does not match a row in `games` is skipped. An NBA Cup championship box with no stage, and a lookback box for a game that was never stored, leave `rejected` at 0 and still publish today's counting games.
+- A lineup 404 or 422 keeps a non-null `starter` already stored.
+- `Retry-After` of `-1`, `NaN`, or `Inf` falls back to exponential backoff and ends as `BdlRetryExhausted`.
+- `LocalSchedulePublisher` writes a temp file in the destination directory and installs it with `os.replace`. A failed install deletes the temp file and leaves the previous schedule bytes. A path inside the git work tree, including `..` and a symlink, raises `ValueError` and creates no file.
+- `schedule` and `daily` commit the database transaction before replacing the schedule file.
+- A matching stat hash still upserts `players` (`first_name`, `last_name`, `full_name`, `position`, `team_id`).
+
+```
+uv run pytest
+# 509 passed, 1 xfailed in 10.17s
+
+uv run ruff check .
+# All checks passed!
+
+uv run ruff format --check .
+# 74 files already formatted
+
+uv run python scripts/check_no_data.py .
+# Data guard check passed
+```
+
+The only xfail is still `packages/db/tests/test_qa_probe_pr5.py::test_core_tables_carry_a_league_key`. Ingest tests: 77 passed, including 13 review probes.

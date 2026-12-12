@@ -10,6 +10,7 @@ strings and error text.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -155,11 +156,14 @@ class BdlClient:
         return mask_secrets(text, self._key)
 
     def _backoff(self, attempt: int, retry_after: str | None) -> float:
+        """Honor a finite, non-negative Retry-After. Otherwise use exponential backoff."""
         if retry_after:
             try:
-                return min(float(retry_after), self._backoff_cap)
+                parsed = float(retry_after)
             except ValueError:
-                pass
+                parsed = None
+            if parsed is not None and math.isfinite(parsed) and parsed >= 0:
+                return min(parsed, self._backoff_cap)
         return min(self._backoff_base * 2**attempt, self._backoff_cap)
 
     def get(self, path: str, params: Mapping[str, Any]) -> Response:

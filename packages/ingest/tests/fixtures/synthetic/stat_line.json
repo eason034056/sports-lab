@@ -1,0 +1,16 @@
+{
+  "min": "0",
+  "pts": 0,
+  "reb": 0,
+  "ast": 0,
+  "fg3m": 0,
+  "stl": 0,
+  "blk": 0,
+  "player": {
+    "id": 9001,
+    "first_name": "Alex",
+    "last_name": "Zero",
+    "position": "F",
+    "team_id": 501
+  }
+}

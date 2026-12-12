@@ -1,10 +1,13 @@
 """Upsert box scores and rewrite a row only when its content hash changes.
 
 Zero-minute rows are stored. Non-finite and negative minutes are counted as
-rejected and are not written. A second game for the same player and Eastern
-date is quarantined through ``db.ingest``. The hash covers the stored stat
-fields and ignores ``available_at``, so a repeat fetch does not touch an
-unchanged row.
+rejected and are not written. A box that does not match a stored game is
+skipped: an excluded Cup championship, or a lookback date whose game was
+never scheduled, is not a rejected row. A second game for the same player
+and Eastern date is quarantined through ``db.ingest``. The hash covers the
+stored stat fields and ignores ``available_at``. A matching hash still
+refreshes the player row. A lineup that is not posted keeps a starter that
+is already stored.
 """
 
 from __future__ import annotations
@@ -106,7 +109,7 @@ def ingest_box_scores(
     """Fetch box scores for ``dates`` and upsert changed rows.
 
     ``starter`` comes from lineups when the game's season is 2025-26 or
-    later. A lineup that is not posted leaves ``starter`` null.
+    later. A 404 or 422 keeps a non-null ``starter`` already in the table.
     """
     stored = _load_games(conn, dates)
     by_id = {game.game_id: game for game in stored}
@@ -124,20 +127,27 @@ def ingest_box_scores(
                     continue
                 game = _resolve(box, day, by_id, by_match)
                 if game is None:
-                    rejected += _reject_count(box)
                     continue
                 rows, bad = _players(box, game)
                 rejected += bad
                 parsed.extend(rows)
     seasons = {row.game_id: by_id[row.game_id].season for row in parsed if row.game_id in by_id}
-    starters = fetch_starters(client, seasons)
+    fetched = fetch_starters(client, seasons)
+    preserve_starter = fetched is None
+    starters = {} if fetched is None else fetched
     applied = [
         replace(row, starter=starters[(row.game_id, row.player_id)])
         if (row.game_id, row.player_id) in starters
         else row
         for row in parsed
     ]
-    return _write(conn, applied, available_at=available_at, rejected=rejected)
+    return _write(
+        conn,
+        applied,
+        available_at=available_at,
+        rejected=rejected,
+        preserve_starter=preserve_starter,
+    )
 
 
 def _counts(box: Mapping[str, Any], season_type: str) -> bool:
@@ -170,15 +180,6 @@ def _resolve(
     if len(matches) == 1:
         return by_id[matches[0]]
     return None
-
-
-def _reject_count(box: Mapping[str, Any]) -> int:
-    players = 0
-    for side_name in ("home_team", "visitor_team"):
-        side = box.get(side_name) if isinstance(box.get(side_name), dict) else {}
-        rows = side.get("players") if isinstance(side.get("players"), list) else []
-        players += len(rows)
-    return players or 1
 
 
 def _players(box: Mapping[str, Any], game: StoredGame) -> tuple[list[ParsedStat], int]:
@@ -232,6 +233,7 @@ def _write(
     *,
     available_at: datetime,
     rejected: int,
+    preserve_starter: bool = False,
 ) -> BoxScoreDiff:
     inserted = updated = unchanged = quarantined = 0
     game_ids = sorted({row.game_id for row in rows})
@@ -245,8 +247,16 @@ def _write(
             continue
         owner = owners.get((row.player_id, row.game_date_et))
         current = existing.get((row.game_id, row.player_id))
+        if (
+            preserve_starter
+            and current is not None
+            and row.starter is None
+            and current["starter"] is not None
+        ):
+            row = replace(row, starter=bool(current["starter"]))
         if owner is None or owner == row.game_id:
             if current is not None and _hash_db(current) == content_hash(row):
+                _upsert_player(conn, row)
                 unchanged += 1
                 continue
         _upsert_player(conn, row)

@@ -25,14 +25,25 @@ class DailyResult:
     report: CheckReport
 
 
-def run_schedule(conn: Any, client: Any, *, now: datetime, publisher: Any) -> dict[str, Any]:
-    """Ingest today and tomorrow, check, then publish."""
+def run_schedule(
+    conn: Any,
+    client: Any,
+    *,
+    now: datetime,
+    publisher: Any | None = None,
+) -> tuple[dict[str, Any], CheckReport]:
+    """Ingest today and tomorrow, then check.
+
+    ``publisher`` receives the payload only when checks pass. Pass ``None``
+    when the caller must commit before the file is replaced.
+    """
     today, tomorrow = schedule_window(now)
     games, problems = ingest_schedule(conn, client, [today, tomorrow], available_at=now)
     payload = schedule_payload(games, now)
     report = run_checks(conn, payload, problems)
-    publish_schedule(publisher, payload, report)
-    return payload
+    if publisher is not None:
+        publish_schedule(publisher, payload, report)
+    return payload, report
 
 
 def run_box_scores(
@@ -55,15 +66,19 @@ def run_box_scores(
 def run_daily(
     conn: Any,
     client: Any,
-    publisher: Any,
+    publisher: Any | None = None,
     *,
     now: datetime,
     lookback_days: int = 3,
 ) -> DailyResult:
-    """Ingest the schedule and recent box scores, then publish when checks pass.
+    """Ingest today and tomorrow, then box scores for the lookback window.
 
-    Rejected stat rows and schedule problems fail the check. ``publisher``
-    is not called in that case.
+    The schedule window stays ``[today, tomorrow]``. Box scores cover the
+    last ``lookback_days`` Eastern dates. A box for a game that is not in
+    ``games`` is skipped inside the box-score ingest, so it does not fail
+    this check. Rejected stat rows and schedule problems fail the check.
+    ``publisher`` is called only when the check passes. Pass ``None`` when
+    the caller must commit before the file is replaced.
     """
     today, tomorrow = schedule_window(now)
     games, problems = ingest_schedule(conn, client, [today, tomorrow], available_at=now)
@@ -77,5 +92,6 @@ def run_daily(
         problems = [*problems, f"{diff.rejected} box score rows were rejected"]
     payload = schedule_payload(games, now)
     report = run_checks(conn, payload, problems)
-    publish_schedule(publisher, payload, report)
+    if publisher is not None:
+        publish_schedule(publisher, payload, report)
     return DailyResult(payload=payload, diff=diff, report=report)
