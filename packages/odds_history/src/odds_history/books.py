@@ -8,6 +8,7 @@ later read back when a median is rebuilt from the table.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 ODDS_API_MARKETS: dict[str, str] = {
     "player_points": "pts",
@@ -46,13 +47,17 @@ _OVERLAP: dict[str, str] = {
 
 
 def normalize_name(value: str) -> str:
-    """Lowercase a label and collapse it to letters, digits, and single spaces.
+    """Fold accents, then lowercase and collapse to letters, digits, and spaces.
 
-    Periods and apostrophes are removed so ``P.J. Washington`` and
-    ``PJ Washington`` both become ``pj washington``. Other punctuation becomes
-    a space, so ``williamhill_us`` becomes ``williamhill us``.
+    ``NFKD`` splits ``Dončić`` into a base letter plus a combining mark. Marks
+    in category ``Mn`` are dropped, so ``Luka Dončić`` and ``Luka Doncic`` are
+    the same token. Periods and apostrophes are removed so ``P.J. Washington``
+    and ``PJ Washington`` both become ``pj washington``. Other punctuation
+    becomes a space, so ``williamhill_us`` becomes ``williamhill us``.
     """
-    text = value.casefold().replace(".", "").replace("'", "").replace("’", "")
+    decomposed = unicodedata.normalize("NFKD", value)
+    without_marks = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    text = without_marks.casefold().replace(".", "").replace("'", "").replace("’", "")
     text = re.sub(r"[^a-z0-9]+", " ", text)
     return " ".join(text.split())
 

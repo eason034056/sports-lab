@@ -1,7 +1,9 @@
 """Coverage of imported snapshots by season, market, and snapshot point.
 
-Reports are written outside the git work tree. A path inside the repository
-raises ``RepoPathError`` and is not created.
+Reports are written outside the git work tree. A path inside a repository
+raises ``RepoPathError`` and is not created. The check walks up from the
+resolved output path, so a process started outside the checkout still refuses
+a target that lands in a work tree.
 """
 
 from __future__ import annotations
@@ -207,7 +209,18 @@ def _blank(value: float | int | None) -> str:
 def find_repo_root(start: Path | None = None) -> Path | None:
     """Walk parents for a ``.git`` directory. None when this tree is not a checkout."""
     here = (start or Path.cwd()).resolve()
-    for candidate in (here, *here.parents):
+    return _git_checkout_containing(here)
+
+
+def _git_checkout_containing(path: Path) -> Path | None:
+    """Return the checkout that contains ``path``.
+
+    ``path`` is resolved first, so symlinks and ``..`` are followed and a
+    missing nested directory still walks through its real parents. None when
+    no ancestor has a ``.git`` entry.
+    """
+    resolved = path.resolve()
+    for candidate in (resolved, *resolved.parents):
         if (candidate / ".git").exists():
             return candidate
     return None
@@ -240,18 +253,21 @@ def write_coverage(
     fmt: str = "both",
     repo_root: Path | None = None,
 ) -> list[Path]:
-    """Write JSON, Markdown, or both. Refuse every path that sits inside ``repo_root``.
+    """Write JSON, Markdown, or both. Refuse every path that sits inside a git checkout.
 
-    Nothing is written when any target is inside the repository. ``fmt`` is
-    ``json``, ``markdown``, or ``both``.
+    The output path is resolved before the walk, so the current working
+    directory does not decide. Nothing is written when any target is inside a
+    repository. ``fmt`` is ``json``, ``markdown``, or ``both``.
     """
     targets = _targets(Path(output), fmt)
-    if repo_root is not None:
-        for path, _kind in targets:
-            if _inside_repo(path, repo_root):
-                raise RepoPathError(
-                    f"refusing to write a coverage report inside the repository: {path}"
-                )
+    for path, _kind in targets:
+        inside = _git_checkout_containing(path) is not None
+        if not inside and repo_root is not None and _inside_repo(path, repo_root):
+            inside = True
+        if inside:
+            raise RepoPathError(
+                f"refusing to write a coverage report inside the repository: {path}"
+            )
     written: list[Path] = []
     for path, kind in targets:
         path.parent.mkdir(parents=True, exist_ok=True)

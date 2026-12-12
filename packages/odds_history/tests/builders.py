@@ -1,4 +1,8 @@
-"""Synthetic historical snapshots. Built in tests and written under tmp, never committed."""
+"""Synthetic historical snapshots. Built in tests and written under tmp, never committed.
+
+Odds API objects start as the JSON files in ``fixtures/synthetic``. Tests then
+override ids, names, prices, and clocks. The dicts are not typed by hand.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,12 @@ from pathlib import Path
 TIMESTAMP = "2024-11-12T11:57:20Z"
 REQUESTED_AT = "2024-11-12T12:05:00Z"
 COMMENCE = "2024-11-13T00:00:00Z"
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "synthetic"
+
+
+def _fixture(name: str) -> dict:
+    """Load one synthetic Odds API shape. Each call returns a new dict."""
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
 
 
 class MapResolver:
@@ -38,23 +48,33 @@ def ou(player: str, line: float, over: int | None, under: int | None) -> list[di
     """One ladder rung as Over and Under outcomes. A missing price omits that side."""
     rows = []
     if over is not None:
-        rows.append({"name": "Over", "description": player, "price": over, "point": line})
+        row = _fixture("outcome.json")
+        row["name"] = "Over"
+        row["description"] = player
+        row["price"] = over
+        row["point"] = line
+        rows.append(row)
     if under is not None:
-        rows.append({"name": "Under", "description": player, "price": under, "point": line})
+        row = _fixture("outcome.json")
+        row["name"] = "Under"
+        row["description"] = player
+        row["price"] = under
+        row["point"] = line
+        rows.append(row)
     return rows
 
 
 def market(key: str, outcomes: list[dict]) -> dict:
-    return {"key": key, "last_update": "2024-11-12T11:50:00Z", "outcomes": outcomes}
+    book = _fixture("bookmaker.json")
+    return {"key": key, "last_update": book["last_update"], "outcomes": outcomes}
 
 
 def bookmaker(key: str, title: str, markets: list[dict]) -> dict:
-    return {
-        "key": key,
-        "title": title,
-        "last_update": "2024-11-12T11:50:00Z",
-        "markets": markets,
-    }
+    book = _fixture("bookmaker.json")
+    book["key"] = key
+    book["title"] = title
+    book["markets"] = markets
+    return book
 
 
 def envelope(
@@ -75,16 +95,15 @@ def envelope(
     wrap: bool = True,
 ) -> dict:
     """Phase A envelope. ``wrap=False`` is a raw Odds API body. ``data=None`` is an empty pull."""
+    shape = _fixture("odds_shape.json")
     if data == "auto":
-        body_data: dict | None = {
-            "id": event_id,
-            "sport_key": "basketball_nba",
-            "sport_title": "NBA",
-            "commence_time": commence_time,
-            "home_team": home,
-            "away_team": away,
-            "bookmakers": bookmakers,
-        }
+        event = _fixture("event.json")
+        event["id"] = event_id
+        event["commence_time"] = commence_time
+        event["home_team"] = home
+        event["away_team"] = away
+        event[shape["vendors"]] = bookmakers
+        body_data: dict | None = event
     else:
         body_data = data  # type: ignore[assignment]
     body = {
@@ -107,7 +126,7 @@ def envelope(
         "visible_time": timestamp if visible_time is None else visible_time,
         "previous_timestamp": body["previous_timestamp"],
         "next_timestamp": body["next_timestamp"],
-        "headers": {},
+        "headers": _fixture("quota_headers.json"),
         "regions": ["us"],
         "markets_requested": markets_requested
         if markets_requested is not None

@@ -6,7 +6,9 @@ or delete a row. Updates and deletes are what the append-only triggers reject.
 
 ``available_at`` and ``observed_at`` are the snapshot clock: ``body.timestamp``,
 or ``visible_time`` when the body has no timestamp. ``requested_at`` is when
-the downloader asked, and it is never stored as the observation time.
+the downloader asked, and it is never stored as the observation time. A clock
+after ``commence_time`` is not a pre-game row. One unreadable S3 object is a
+``ParseIssue`` and the rest of the batch continues.
 """
 
 from __future__ import annotations
@@ -442,7 +444,9 @@ def parse_snapshot(payload: Mapping[str, Any], *, source: str = "") -> ParsedSna
     """Parse one envelope or one raw Odds API body.
 
     ``data: null`` and an empty bookmaker list are an empty snapshot. A missing
-    snapshot clock, event id, or point raises ``SnapshotParseError``.
+    snapshot clock, event id, or point raises ``SnapshotParseError``. A clock
+    later than ``commence_time`` raises the same error so post-tip odds stay
+    out of ``odds_raw``.
     """
     if "schema_version" in payload and payload.get("schema_version") != 1:
         found = payload.get("schema_version")
@@ -487,6 +491,9 @@ def parse_snapshot(payload: Mapping[str, Any], *, source: str = "") -> ParsedSna
         data_tip = parse_utc(data.get("commence_time"))
         if data_tip is not None:
             commence = data_tip
+
+    if commence is not None and available > commence:
+        raise SnapshotParseError("snapshot timestamp is after commence_time")
 
     books = data.get("bookmakers") if isinstance(data, dict) else None
     observations: list[PropLineObservation] = []
@@ -595,7 +602,11 @@ def _iter_s3(uri: str, client: Any) -> Iterator[tuple[str, dict[str, Any] | Pars
             if isinstance(key, str) and key.endswith(".json") and not _is_events_cache(key):
                 keys.append(key)
     for key in sorted(keys):
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+        try:
+            body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+        except OSError as exc:
+            yield key, ParseIssue(key, str(exc))
+            continue
         try:
             payload = json.loads(body)
         except (UnicodeError, json.JSONDecodeError) as exc:

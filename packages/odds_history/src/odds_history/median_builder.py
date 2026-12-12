@@ -65,8 +65,9 @@ def build_historical_medians(
     """Group resolved rows by game, player, market, and snapshot point.
 
     Rows without a game id, a player id, or a tip are skipped. A group with no
-    overlap book is skipped. ``available_at`` is the earliest snapshot clock in
-    the group, which is still the API timestamp.
+    overlap book is skipped. ``available_at`` is the latest snapshot clock among
+    the quotes in the group. A line that uses an 11:00 quote and a 12:00 quote
+    is knowable at 12:00.
     """
     grouped: dict[tuple[int, int, str, str], list[PropLineObservation]] = {}
     for row in observations:
@@ -91,7 +92,7 @@ def build_historical_medians(
                 book_count=result.book_count,
                 bdl_overlap_book_count=result.bdl_overlap_book_count,
                 vendors=result.vendors,
-                available_at=min(row.available_at for row in rows),
+                available_at=max(row.available_at for row in rows),
             )
         )
     return medians
