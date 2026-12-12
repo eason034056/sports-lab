@@ -12,6 +12,7 @@ import {
   rankByAbsoluteEdge,
   resolveSnapshot,
 } from "../lib/derive";
+import { eventHref } from "../lib/paths";
 import type { GateReport, MarketId, Position, Prop, Slate, SnapshotPoint } from "../lib/schema";
 import { useSlip } from "../lib/slip";
 import { SnapshotSwitcher } from "./snapshot-switcher";
@@ -109,7 +110,11 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }):
           ))}
         </div>
       </div>
-      {rows.length === 0 ? <p className="empty">No picks match these filters.</p> : null}
+      {resolved.props.length === 0 ? (
+        <p className="empty">No picks posted for this snapshot yet.</p>
+      ) : rows.length === 0 ? (
+        <p className="empty">No picks match these filters.</p>
+      ) : null}
       <div className="pick-list">
         {rows.map((prop, index) => {
           const state = lineState(prop);
@@ -123,7 +128,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }):
                 <span className="rank-quiet">{String(index + 1).padStart(2, "0")}</span>
                 <span className="team-badge">{prop.team}</span>
                 <span>
-                  <a href={`/event/?gameId=${prop.game_id}`}>{prop.player}</a>
+                  <a href={eventHref(prop.game_id)}>{prop.player}</a>
                   <span className="pick-meta">
                     {prop.position}
                     {game ? ` · ${game.away_abbr} @ ${game.home_abbr} · ${game.tip_et}` : ""}

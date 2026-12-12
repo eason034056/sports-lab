@@ -25,7 +25,19 @@ export type Position = z.infer<typeof positionSchema>;
 
 const isoTime = z.string().datetime({ offset: true });
 
-const dateEt = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export function isCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
+}
+
+const dateEt = z.string().refine(isCalendarDate, { message: "invalid calendar date" });
 
 export const freshnessSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("fresh") }).strict(),
@@ -46,8 +58,8 @@ export const bookQuoteSchema = z
   .object({
     bookmaker: z.string().min(1),
     line: z.number().finite().nullable(),
-    over_odds: z.number().int().nullable(),
-    under_odds: z.number().int().nullable(),
+    over_odds: z.number().finite().int().nullable(),
+    under_odds: z.number().finite().int().nullable(),
   })
   .strict();
 
@@ -63,8 +75,8 @@ const propFields = {
   market: marketSchema,
   prediction: z.number().finite(),
   line: z.number().finite().nullable(),
-  l10_hits: z.number().int().nonnegative(),
-  l10_n: z.number().int().positive(),
+  l10_hits: z.number().finite().int().nonnegative(),
+  l10_n: z.number().finite().int().positive(),
   as_of: isoTime,
 };
 
@@ -154,7 +166,7 @@ export const gateCellSchema = z
     market: marketSchema,
     snapshot_point: snapshotPointSchema,
     passed: z.boolean(),
-    n: z.number().int().nonnegative(),
+    n: z.number().finite().int().nonnegative(),
     hit_rate: z.number().finite().nullable(),
   })
   .strict();
@@ -238,7 +250,7 @@ export const gamelogSchema = z
                 date_et: dateEt,
                 opponent: z.string().min(1),
                 home: z.boolean(),
-                minutes: z.number().nonnegative(),
+                minutes: z.number().finite().nonnegative(),
                 stats: statSchema,
               })
               .strict(),

@@ -1,4 +1,4 @@
-import type { SnapshotPoint } from "./schema";
+import { isCalendarDate, type SnapshotPoint } from "./schema";
 
 export type LineFacts = { prediction: number; line: number | null };
 
@@ -14,7 +14,8 @@ export type PointResolution<T> =
 const FALLBACK_ORDER = ["1h", "3h", "6h", "12h"] as const satisfies readonly SnapshotPoint[];
 
 export function roundTenth(value: number): number {
-  return Math.round((value + Number.EPSILON) * 10) / 10;
+  const rounded = (Math.sign(value) * Math.floor(Math.abs(value) * 10 + 0.5 + 1e-12)) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 
 export function lineState(input: LineFacts): LineState {
@@ -116,6 +117,10 @@ export function formatAsOf(iso: string): string {
 }
 
 export function formatSlateKicker(dateEt: string, gameCount: number): string {
+  const games = gameCount === 1 ? "1 GAME" : `${gameCount} GAMES`;
+  if (!isCalendarDate(dateEt)) {
+    return `DATE · ${dateEt} · ${games}`;
+  }
   const date = new Date(`${dateEt}T12:00:00-05:00`);
   const weekday = new Intl.DateTimeFormat("en-US", {
     weekday: "short",
@@ -133,6 +138,5 @@ export function formatSlateKicker(dateEt: string, gameCount: number): string {
     day: "numeric",
     timeZone: "America/New_York",
   }).format(date);
-  const games = gameCount === 1 ? "1 GAME" : `${gameCount} GAMES`;
   return `${weekday} · ${month} ${day} · ${games}`;
 }

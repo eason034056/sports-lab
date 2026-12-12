@@ -44,7 +44,8 @@ describe("Today board", () => {
     expect(topNames()[0]).toContain("Drew Lane");
   });
 
-  it("shows a stale-fallback banner from the slate freshness", () => {
+  it("shows a stale-fallback banner from the slate freshness", async () => {
+    const user = userEvent.setup();
     const slate = syntheticSlate();
     render(
       <TodayBoard
@@ -61,9 +62,15 @@ describe("Today board", () => {
       />,
     );
     const banner = screen.getByRole("status");
+    expect(screen.getByRole("button", { name: "6h", pressed: true })).toBeTruthy();
     expect(banner.textContent).toMatch(/Stale fallback/);
     expect(banner.textContent).toMatch(/2026-11-09/);
-    expect(banner.textContent).toMatch(/6h/);
+    expect(banner.textContent).toMatch(/Showing 6h/);
+    expect(topNames()[0]).toContain("Avery Stone");
+
+    await user.click(screen.getByRole("button", { name: "3h" }));
+    expect(topNames()[0]).toContain("Drew Lane");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("shows not yet posted when a game has no line", () => {

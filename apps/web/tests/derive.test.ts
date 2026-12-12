@@ -9,6 +9,7 @@ import {
   lineState,
   rankByAbsoluteEdge,
   resolveSnapshot,
+  roundTenth,
 } from "../src/lib/derive";
 import { syntheticGate } from "../src/lib/synthetic-fixtures";
 
@@ -50,6 +51,22 @@ describe("line and edge", () => {
     expect(formatEdge(-5.5)).toBe("-5.5");
     expect(formatEdge(4.5)).toBe("+4.5");
     expect(formatEdge(0)).toBe("0.0");
+    expect(formatEdge(-0)).toBe("0.0");
+  });
+
+  it("rounds half tenths away from zero for both signs", () => {
+    expect(roundTenth(0.05)).toBe(0.1);
+    expect(roundTenth(-0.05)).toBe(-0.1);
+    expect(roundTenth(0.15)).toBe(0.2);
+    expect(roundTenth(-0.15)).toBe(-0.2);
+    expect(roundTenth(0.25)).toBe(0.3);
+    expect(roundTenth(-0.25)).toBe(-0.3);
+    expect(roundTenth(0)).toBe(0);
+    expect(Object.is(roundTenth(-0), -0)).toBe(false);
+    expect(lineState({ prediction: 1.45, line: 1.5 })).toMatchObject({ edge: -0.1, lean: "under" });
+    expect(lineState({ prediction: 1.5, line: 1.45 })).toMatchObject({ edge: 0.1, lean: "over" });
+    expect(formatEdge(-0.25)).toBe("-0.3");
+    expect(formatEdge(0.25)).toBe("+0.3");
   });
 });
 
@@ -91,6 +108,8 @@ describe("copy helpers", () => {
 
   it("formats the slate kicker", () => {
     expect(formatSlateKicker("2026-11-10", 6)).toBe("TUE · NOV 10 · 6 GAMES");
+    expect(formatSlateKicker("2026-11-31", 6)).toBe("DATE · 2026-11-31 · 6 GAMES");
+    expect(formatSlateKicker("2026-13-01", 1)).toBe("DATE · 2026-13-01 · 1 GAME");
   });
 });
 

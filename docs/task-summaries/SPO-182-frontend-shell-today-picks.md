@@ -52,3 +52,13 @@ Screenshots:
 - TypeScript: `strict` is on. Zod is the runtime boundary. Line, snapshot, and freshness states are unions. Exported helpers have return types.
 - Blast radius: the Node install, lint, test, and static export passed. The Python tree was not edited. `uv` was not on the machine, so the Python test runner was not executed here.
 - Browser proof: both pages, both viewports, the switcher, the filters, and the badge were exercised. Screenshots are listed above.
+
+## Review fixes
+
+Five follow-up fixes landed on the same branch:
+
+- Tenths round half away from zero, so `+0.05` and `-0.05` both move to a tenth and `-0` becomes `0`.
+- A stale slate opens on `served_point`. The banner names that point only while those cards are on screen. Switching to a posted point drops the mismatched "Showing …" line.
+- Picks says "No picks posted for this snapshot yet." when the selected snapshot has no props. "No picks match these filters." stays for a real filter miss.
+- `date_et`, `served_date_et`, gamelog `through`, and game dates must be real calendar days, including leap day `2024-02-29`. `formatSlateKicker` prints an invalid date as text and does not roll it into the next month. Numeric fields reject `Infinity`.
+- Event links encode `gameId`, so an id that contains `&` survives `URLSearchParams`.

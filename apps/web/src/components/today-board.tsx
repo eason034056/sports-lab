@@ -12,16 +12,28 @@ import {
   rankByAbsoluteEdge,
   resolveSnapshot,
 } from "../lib/derive";
+import { eventHref } from "../lib/paths";
 import type { Game, Slate, SnapshotPoint } from "../lib/schema";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
-function fallbackCopy(slate: Slate, requested: SnapshotPoint): string | null {
+function openingPoint(slate: Slate): SnapshotPoint {
   if (slate.freshness.kind === "stale") {
-    return `Stale fallback. ${slate.freshness.reason} Showing ${slate.freshness.served_point} from ${slate.freshness.served_date_et}.`;
+    return slate.freshness.served_point;
   }
+  return "3h";
+}
+
+function fallbackCopy(slate: Slate, requested: SnapshotPoint): string | null {
   const resolved = resolveSnapshot(slate.props, requested);
   if (resolved.kind === "fallback") {
     return `The ${resolved.requested} run missed. Showing the ${resolved.served} snapshot instead.`;
+  }
+  if (
+    slate.freshness.kind === "stale" &&
+    resolved.kind === "exact" &&
+    resolved.point === slate.freshness.served_point
+  ) {
+    return `Stale fallback. ${slate.freshness.reason} Showing ${slate.freshness.served_point} from ${slate.freshness.served_date_et}.`;
   }
   return null;
 }
@@ -35,7 +47,7 @@ function gameMatchup(games: readonly Game[], gameId: string): string {
 }
 
 export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
-  const [point, setPoint] = useState<SnapshotPoint>("3h");
+  const [point, setPoint] = useState<SnapshotPoint>(openingPoint(slate));
   const resolved = resolveSnapshot(slate.props, point);
   const ranked = rankByAbsoluteEdge(resolved.props);
   const top = ranked.slice(0, 3);
@@ -72,7 +84,7 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
             const state = lineState(prop);
             const label = MARKET_LABELS[prop.market];
             return (
-              <a key={prop.prop_id} className="top-read" href={`/event/?gameId=${prop.game_id}`}>
+              <a key={prop.prop_id} className="top-read" href={eventHref(prop.game_id)}>
                 <article data-testid="top-read">
                   <div className="top-read-head">
                     <span className="rank">#{index + 1}</span>
@@ -117,7 +129,7 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
               <a
                 key={game.game_id}
                 className="game-card"
-                href={`/event/?gameId=${game.game_id}`}
+                href={eventHref(game.game_id)}
                 aria-label={`${game.away_name} at ${game.home_name}`}
               >
                 <div className="matchup">
