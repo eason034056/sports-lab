@@ -424,7 +424,7 @@ def test_opening_props_client_treats_404_and_null_as_unavailable():
 
 def test_opening_props_auth_error_is_not_treated_as_missing_history():
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"message": "nope"})
+        return httpx.Response(401, json=_fixture("bdl_auth_error.json"))
 
     client = BdlClient("test-key", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
     with pytest.raises(BdlAuthError):

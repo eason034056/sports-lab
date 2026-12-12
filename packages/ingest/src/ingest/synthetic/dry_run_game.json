@@ -1,0 +1,28 @@
+{
+  "id": 81001,
+  "date": "2021-01-16",
+  "season": 2020,
+  "status": "Final",
+  "postseason": false,
+  "datetime": "2021-01-16T03:30:00Z",
+  "season_type": "regular",
+  "ist_stage": null,
+  "home_team": {
+    "id": 501,
+    "abbreviation": "NSQ",
+    "full_name": "North Squad",
+    "conference": "East",
+    "division": "Atlantic",
+    "city": "North",
+    "name": "Squad"
+  },
+  "visitor_team": {
+    "id": 502,
+    "abbreviation": "SSQ",
+    "full_name": "South Squad",
+    "conference": "East",
+    "division": "Atlantic",
+    "city": "South",
+    "name": "Squad"
+  }
+}

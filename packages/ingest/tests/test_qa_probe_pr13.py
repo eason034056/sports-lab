@@ -353,3 +353,144 @@ def test_fixtures_symlink_retry_bounds_and_client_errors(tmp_path):
         BdlHistoricalSource(client).opening_player_props(85001)
     assert raised.value.status == 400
     client.close()
+
+
+class _TwoOntoEmpty:
+    """Two stored games that later share one Eastern date which starts empty."""
+
+    def __init__(self) -> None:
+        self.moved = False
+
+    def _tips(self) -> list[tuple[int, str, str]]:
+        if self.moved:
+            return [
+                (87101, "2021-02-05T00:30:00Z", "2021-02-01"),
+                (87102, "2021-02-05T02:00:00Z", "2021-02-02"),
+            ]
+        return [
+            (87101, "2021-02-02T03:30:00Z", "2021-02-01"),
+            (87102, "2021-02-03T03:30:00Z", "2021-02-02"),
+        ]
+
+    def season_games(self, season: int, season_type: str) -> list:
+        if season != 2021 or season_type != "regular":
+            return []
+        return [_api_game(game_id, tip, api_date) for game_id, tip, api_date in self._tips()]
+
+    def season_stats(self, season: int, season_type: str) -> list:
+        if season != 2021 or season_type != "regular":
+            return []
+        return [_api_stat(game_id, 97101, tip, api_date) for game_id, tip, api_date in self._tips()]
+
+    def opening_player_props(self, game_id: int) -> OpeningPropsResult:
+        return OpeningPropsResult((), True)
+
+
+def test_two_games_can_move_onto_one_empty_et_date(conn, tmp_path):
+    """A shared new date stays one row when both tips move in the same unit."""
+    source = _TwoOntoEmpty()
+    first = _run(conn, source, tmp_path)
+    assert first["errors"] == []
+    dates = {
+        row["game_id"]: row["game_date_et"]
+        for row in conn.execute(
+            "SELECT game_id, game_date_et FROM games WHERE game_id IN (87101, 87102)"
+        ).fetchall()
+    }
+    assert dates == {87101: datetime(2021, 2, 1).date(), 87102: datetime(2021, 2, 2).date()}
+    source.moved = True
+    second = _run(conn, source, tmp_path, refresh=True)
+    assert second["errors"] == []
+    assert second["duplicate_player_game_dates"] == 0
+    assert all("duplicate key" not in item["error"] for item in second["errors"])
+    landed = {
+        row["game_id"]: row["game_date_et"]
+        for row in conn.execute(
+            "SELECT game_id, game_date_et FROM games WHERE game_id IN (87101, 87102)"
+        ).fetchall()
+    }
+    assert landed == {87101: datetime(2021, 2, 4).date(), 87102: datetime(2021, 2, 4).date()}
+    owner = conn.execute(
+        "SELECT game_id, game_date_et FROM player_game_stats WHERE player_id = 97101"
+    ).fetchone()
+    assert owner == {"game_id": 87101, "game_date_et": datetime(2021, 2, 4).date()}
+    quarantined = conn.execute(
+        "SELECT game_id, source FROM stats_quarantine WHERE player_id = 97101"
+    ).fetchone()
+    assert quarantined == {"game_id": 87102, "source": "bdl_historical"}
+    third = _run(conn, source, tmp_path, refresh=True)
+    assert third["errors"] == []
+    assert third["duplicate_player_game_dates"] == 0
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) AS n FROM player_game_stats WHERE player_id = 97101"
+        ).fetchone()["n"]
+        == 1
+    )
+
+
+def test_dry_run_refuses_a_database_checkpoint(conn, tmp_path):
+    """A dry run must not mark a database checkpoint finished or rewrite it."""
+    checkpoint = tmp_path / "checkpoint.json"
+
+    class Stored:
+        def season_games(self, season: int, season_type: str) -> list:
+            if season == 2021 and season_type == "regular":
+                return [_api_game(87201, "2021-02-02T03:30:00Z", "2021-02-01")]
+            return []
+
+        def season_stats(self, season: int, season_type: str) -> list:
+            return []
+
+        def opening_player_props(self, game_id: int) -> OpeningPropsResult:
+            return OpeningPropsResult((), True)
+
+    source = Stored()
+    written = _run(conn, source, tmp_path, checkpoint_path=checkpoint)
+    assert written["errors"] == []
+    before = checkpoint.read_bytes()
+    assert json.loads(before)["dry_run"] is False
+    with pytest.raises(BackfillPathError, match="database run"):
+        _run(None, source, tmp_path, checkpoint_path=checkpoint)
+    assert checkpoint.read_bytes() == before
+    with pytest.raises(BackfillPathError, match="database run"):
+        _run(None, source, tmp_path, checkpoint_path=checkpoint, refresh=True)
+    assert checkpoint.read_bytes() == before
+
+
+def test_auth_and_dry_run_payloads_come_from_fixture_files():
+    """The 401 body and the dry-run game and stat shapes are fixture files."""
+    auth_test = Path(__file__).resolve().parent / "test_historical_backfill.py"
+    auth_text = auth_test.read_text(encoding="utf-8")
+    assert '{"message": "nope"}' not in auth_text
+    assert "bdl_auth_error.json" in auth_text
+    body = _fixture("bdl_auth_error.json")
+    assert body == {"message": "nope"}
+    module = (
+        Path(__file__).resolve().parents[1] / "src" / "ingest" / "historical_backfill.py"
+    ).read_text(encoding="utf-8")
+    assert "dry_run_game.json" in module
+    assert "dry_run_stat.json" in module
+    assert "North Squad" not in module
+    game_payload = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "ingest"
+            / "synthetic"
+            / "dry_run_game.json"
+        ).read_text(encoding="utf-8")
+    )
+    stat_payload = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "ingest"
+            / "synthetic"
+            / "dry_run_stat.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert game_payload["home_team"]["full_name"] == "North Squad"
+    assert game_payload["visitor_team"]["city"] == "South"
+    assert stat_payload["min"] == "30"
+    assert stat_payload["player"]["team_id"] == 501

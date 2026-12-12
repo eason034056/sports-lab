@@ -23,10 +23,12 @@ schedule published before tip stays visible. Opening props use ``opened_at``.
 
 A second run with the same checkpoint skips finished units. A dry-run file
 sets ``dry_run`` true. A database run refuses that file unless ``--refresh``
-replaces it. Writes are upserts, so a repeated unit lands on the same rows.
-``(player_id, game_date_et)`` is folded to one row before the write. Before
-a tip change moves ``game_date_et`` onto a date a player already has, the
-higher ``game_id`` row is quarantined and deleted so the cascade can land.
+replaces it. A dry run refuses a file whose ``dry_run`` flag is false, and
+does not rewrite it. Writes are upserts, so a repeated unit lands on the
+same rows. ``(player_id, game_date_et)`` is folded to one row before the
+write. Immediately before each tip change, the higher ``game_id`` stat is
+quarantined and deleted when that player already has a row on the new
+Eastern date, including a row moved earlier in the same batch.
 
 Opening props come from ``/nba/v2/odds/player_props/opening``. BDL only
 keeps that history for recent seasons. HTTP 404, HTTP 422, and ``data:
@@ -90,24 +92,6 @@ _PROP_TYPES = {
     "points_assists": "pa",
     "rebounds_assists": "ra",
     "points_rebounds_assists": "pra",
-}
-_HOME = {
-    "id": 501,
-    "abbreviation": "NSQ",
-    "full_name": "North Squad",
-    "conference": "East",
-    "division": "Atlantic",
-    "city": "North",
-    "name": "Squad",
-}
-_AWAY = {
-    "id": 502,
-    "abbreviation": "SSQ",
-    "full_name": "South Squad",
-    "conference": "East",
-    "division": "Atlantic",
-    "city": "South",
-    "name": "Squad",
 }
 
 
@@ -529,26 +513,16 @@ def run_backfill(
     ``conn`` None is a dry run: nothing is written to Postgres. Finished
     units in the checkpoint are skipped unless ``refresh`` is set. A
     database run refuses a checkpoint whose ``dry_run`` flag is true unless
-    ``refresh`` replaces that file. Each database unit commits when
-    ``commit`` is true, and otherwise runs inside a savepoint so a failed
-    unit does not abort earlier units.
+    ``refresh`` replaces that file. A dry run refuses a checkpoint whose
+    ``dry_run`` flag is false and leaves that file unchanged. Each database
+    unit commits when ``commit`` is true, and otherwise runs inside a
+    savepoint so a failed unit does not abort earlier units.
     """
     _refuse_inside_repo(report_path)
     _refuse_inside_repo(checkpoint_path)
     if buffer <= timedelta(0):
         raise ValueError("game duration buffer must be positive")
-    existed = checkpoint_path.exists()
-    if refresh:
-        store = Checkpoint(checkpoint_path, {}, dry_run=conn is None)
-    else:
-        store = Checkpoint.load(checkpoint_path)
-        if conn is not None and store.dry_run:
-            raise BackfillPathError(
-                "checkpoint was written by a dry run; use a separate checkpoint path "
-                f"or --refresh: {checkpoint_path}"
-            )
-        if not existed:
-            store.dry_run = conn is None
+    store = _open_checkpoint(checkpoint_path, dry_run=conn is None, refresh=refresh)
     paced = source if isinstance(source, PacedSource) else PacedSource(source, pace or Pace())
     errors: list[dict[str, str]] = []
     try:
@@ -706,39 +680,29 @@ def _sample_game(
     api_date: str,
     season_type: str,
 ) -> dict[str, Any]:
-    return {
-        "id": game_id,
-        "date": api_date,
-        "season": 2020,
-        "status": "Final",
-        "postseason": season_type == "playoffs",
-        "datetime": tip,
-        "season_type": season_type,
-        "ist_stage": None,
-        "home_team": dict(_HOME),
-        "visitor_team": dict(_AWAY),
-    }
+    """Fill the packaged game shape with one sample tip and season type."""
+    payload = _load_synthetic("dry_run_game.json")
+    payload["id"] = game_id
+    payload["date"] = api_date
+    payload["season"] = 2020
+    payload["status"] = "Final"
+    payload["postseason"] = season_type == "playoffs"
+    payload["datetime"] = tip
+    payload["season_type"] = season_type
+    payload["ist_stage"] = None
+    return payload
 
 
 def _sample_stat(game: Mapping[str, Any], player_id: int, first: str, last: str) -> dict[str, Any]:
-    return {
-        "min": "30",
-        "pts": 10,
-        "reb": 4,
-        "ast": 3,
-        "fg3m": 1,
-        "stl": 1,
-        "blk": 1,
-        "player": {
-            "id": player_id,
-            "first_name": first,
-            "last_name": last,
-            "position": "F",
-            "team_id": 501,
-        },
-        "team": {"id": 501},
-        "game": dict(game),
-    }
+    """Fill the packaged stat shape for one player on one sample game."""
+    payload = _load_synthetic("dry_run_stat.json")
+    player = dict(payload["player"])
+    player["id"] = player_id
+    player["first_name"] = first
+    player["last_name"] = last
+    payload["player"] = player
+    payload["game"] = dict(game)
+    return payload
 
 
 def _labeled_type(raw: Mapping[str, Any], requested: str) -> str:
@@ -1099,9 +1063,36 @@ def _run_unit(conn: Any, commit: bool, write: Callable[[], int]) -> int:
     return count
 
 
+def _open_checkpoint(path: Path, *, dry_run: bool, refresh: bool) -> Checkpoint:
+    """Load or start a checkpoint. A dry run never rewrites a database file."""
+    existed = path.exists()
+    if existed and dry_run:
+        loaded = Checkpoint.load(path)
+        if not loaded.dry_run:
+            raise BackfillPathError(
+                f"checkpoint was written by a database run; use a separate checkpoint path: {path}"
+            )
+        if refresh:
+            return Checkpoint(path, {}, dry_run=True)
+        return loaded
+    if refresh:
+        return Checkpoint(path, {}, dry_run=dry_run)
+    store = Checkpoint.load(path)
+    if not dry_run and store.dry_run:
+        raise BackfillPathError(
+            "checkpoint was written by a dry run; use a separate checkpoint path "
+            f"or --refresh: {path}"
+        )
+    if not existed:
+        store.dry_run = dry_run
+    return store
+
+
 def _release_player_date_conflicts(conn: Any, game: ScheduleGame) -> None:
     """Quarantine the higher game when a new tip lands on an occupied ET date.
 
+    Call this immediately before that game's ``tip_utc`` update. Another game
+    earlier in the same batch may already have moved onto the target date.
     ``games.game_date_et`` is generated from ``tip_utc`` and cascades onto
     ``player_game_stats``. The unique player/date key would abort that update
     when the player already has another game on the target date. The higher
@@ -1209,8 +1200,7 @@ def _write_games(conn: Any, games: Sequence[ScheduleGame]) -> int:
     upsert_teams(conn, list(teams.values()))
     for game in games:
         _release_player_date_conflicts(conn, game)
-    with conn.cursor() as cur:
-        for game in games:
+        with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO games (
