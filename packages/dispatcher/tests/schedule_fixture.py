@@ -40,33 +40,60 @@ class PreconditionFailed(Exception):
         }
 
 
+class ConditionalRequestConflict(Exception):
+    """S3 conditional write lost a race. Matches the 409 shape real PutObject returns."""
+
+    def __init__(self) -> None:
+        super().__init__("ConditionalRequestConflict")
+        self.response = {
+            "Error": {"Code": "ConditionalRequestConflict"},
+            "ResponseMetadata": {"HTTPStatusCode": 409},
+        }
+
+
 class FakeS3:
     """In-memory S3 that enforces If-None-Match and If-Match."""
 
-    def __init__(self, *, reject_if_match: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        reject_if_match: bool = False,
+        conflict_code: str = "PreconditionFailed",
+        fail_failed_keys: frozenset[str] = frozenset(),
+    ) -> None:
         self.objects: dict[str, tuple[bytes, str]] = {}
         self.puts: list[dict[str, Any]] = []
         self.reject_if_match = reject_if_match
+        self.conflict_code = conflict_code
+        self.fail_failed_keys = fail_failed_keys
         self._serial = 0
 
     def put_object(self, **kwargs: Any) -> dict[str, str]:
         """Store an object when the conditional headers match the current etag."""
         key = kwargs["Key"]
         self.puts.append(kwargs)
-        existing = self.objects.get(key)
-        if kwargs.get("IfNoneMatch") == "*" and existing is not None:
-            raise PreconditionFailed()
-        if "IfMatch" in kwargs and (
-            self.reject_if_match or existing is None or existing[1] != kwargs["IfMatch"]
-        ):
-            raise PreconditionFailed()
-        self._serial += 1
-        etag = f'"{self._serial}"'
         body = kwargs["Body"]
         if isinstance(body, str):
             body = body.encode("utf-8")
+        document = json.loads(body)
+        if key in self.fail_failed_keys and document.get("status") == "failed":
+            raise RuntimeError("mark_failed failed")
+        existing = self.objects.get(key)
+        if kwargs.get("IfNoneMatch") == "*" and existing is not None:
+            raise self._conflict()
+        if "IfMatch" in kwargs and (
+            self.reject_if_match or existing is None or existing[1] != kwargs["IfMatch"]
+        ):
+            raise self._conflict()
+        self._serial += 1
+        etag = f'"{self._serial}"'
         self.objects[key] = (body, etag)
         return {"ETag": etag}
+
+    def _conflict(self) -> Exception:
+        if self.conflict_code == "ConditionalRequestConflict":
+            return ConditionalRequestConflict()
+        return PreconditionFailed()
 
     def get_object(self, **kwargs: Any) -> dict[str, Any]:
         """Return the stored body and etag."""
@@ -80,18 +107,28 @@ class FakeS3:
 
 
 class FakeEcs:
-    """Records RunTask calls, or raises the injected error."""
+    """Records RunTask calls, raises, or returns a placement result."""
 
-    def __init__(self, error: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        error: BaseException | None = None,
+        response: dict[str, Any] | None = None,
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.error = error
+        self.response = response
 
     def run_task(self, **kwargs: Any) -> dict[str, Any]:
         """Append the call unless this double was built to fail."""
         if self.error is not None:
             raise self.error
         self.calls.append(kwargs)
-        return {"tasks": [{"taskArn": "arn:aws:ecs:us-east-1:000000000000:task/synthetic"}]}
+        if self.response is not None:
+            return self.response
+        return {
+            "tasks": [{"taskArn": "arn:aws:ecs:us-east-1:000000000000:task/synthetic"}],
+            "failures": [],
+        }
 
 
 def dispatch_kwargs(now: datetime, s3: FakeS3, ecs: FakeEcs, **overrides: Any) -> dict[str, Any]:

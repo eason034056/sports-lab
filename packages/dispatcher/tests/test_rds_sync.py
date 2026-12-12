@@ -168,6 +168,86 @@ def test_tip_change_supersedes_old_runs_and_predictions(conn: object) -> None:
     assert other["status"] == "done"
 
 
+def test_unsorted_batch_keeps_the_tip_with_the_latest_claimed_at(conn: object) -> None:
+    """A newer tip listed before an older tip still wins, and the older tip is superseded."""
+    _insert_game(conn, 7001, POSTPONED)
+    _insert_player(conn)
+    _insert_model(conn)
+    older_at = TIP - timedelta(hours=12)
+    newer_at = POSTPONED - timedelta(hours=1)
+    for tip, status in ((TIP, "done"), (POSTPONED, "done")):
+        conn.execute(  # type: ignore[attr-defined]
+            """
+            INSERT INTO snapshot_runs (
+                game_id, snapshot_point, tip_utc, target_at, status
+            ) VALUES (7001, '12h', %s, %s, %s)
+            """,
+            (tip, tip, status),
+        )
+    _insert_prediction(conn, 7001, TIP, "active")
+    _insert_prediction(conn, 7001, POSTPONED, "active")
+    sync_claims(
+        conn,
+        [
+            _claim(POSTPONED, newer_at),
+            _claim(TIP, older_at),
+        ],
+    )
+    rows = conn.execute(  # type: ignore[attr-defined]
+        """
+        SELECT tip_utc, status FROM snapshot_runs
+        WHERE game_id = 7001
+        ORDER BY tip_utc
+        """
+    ).fetchall()
+    by_tip = {row["tip_utc"]: row["status"] for row in rows}
+    assert by_tip[TIP] == "superseded"
+    assert by_tip[POSTPONED] == "claimed"
+    predictions = conn.execute(  # type: ignore[attr-defined]
+        """
+        SELECT tip_utc, status FROM prediction_snapshots
+        WHERE game_id = 7001
+        ORDER BY tip_utc
+        """
+    ).fetchall()
+    by_prediction = {row["tip_utc"]: row["status"] for row in predictions}
+    assert by_prediction[TIP] == "superseded"
+    assert by_prediction[POSTPONED] == "active"
+
+
+def test_equal_claimed_at_keeps_the_later_tip(conn: object) -> None:
+    """When claimed_at matches, the later tip_utc wins even if it is listed first."""
+    _insert_game(conn, 7001, POSTPONED)
+    same_at = TIP - timedelta(hours=1)
+    for tip in (TIP, POSTPONED):
+        conn.execute(  # type: ignore[attr-defined]
+            """
+            INSERT INTO snapshot_runs (
+                game_id, snapshot_point, tip_utc, target_at, status
+            ) VALUES (7001, '12h', %s, %s, 'done')
+            """,
+            (tip, tip),
+        )
+    sync_claims(conn, [_claim(POSTPONED, same_at), _claim(TIP, same_at)])
+    rows = conn.execute(  # type: ignore[attr-defined]
+        "SELECT tip_utc, status FROM snapshot_runs WHERE game_id = 7001 ORDER BY tip_utc"
+    ).fetchall()
+    by_tip = {row["tip_utc"]: row["status"] for row in rows}
+    assert by_tip[TIP] == "superseded"
+    assert by_tip[POSTPONED] == "claimed"
+
+
+def _claim(tip: datetime, claimed_at: datetime) -> ClaimSync:
+    return ClaimSync(
+        game_id=7001,
+        snapshot_point="12h",
+        tip_utc=tip,
+        status="claimed",
+        claimed_at=claimed_at,
+        claim_key=f"claims/7001/{tip.isoformat()}/12h",
+    )
+
+
 def _insert_game(conn: object, game_id: int, tip: datetime) -> None:
     conn.execute(  # type: ignore[attr-defined]
         """

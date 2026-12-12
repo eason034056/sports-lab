@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 import pytest
 from dispatcher.claims import claim_key
 from dispatcher.dispatch import dispatch
+from dispatcher.fargate import run_snapshot_batch
+from dispatcher.plan import DuePoint
 from schedule_fixture import FakeEcs, FakeS3, dispatch_kwargs, schedule_document, tip_of
 
 
@@ -90,6 +92,64 @@ def test_run_task_failure_marks_the_new_claims_failed() -> None:
     )
     assert [item.point for item in result.claimed] == ["12h"]
     assert len(retry.calls) == 1
+
+
+def test_run_task_capacity_failure_is_not_success() -> None:
+    """An HTTP 200 with failures and no tasks is a failed placement."""
+    item = DuePoint(
+        game_id=7001,
+        tip_utc=tip_of(7001),
+        point="1h",
+        target_at=tip_of(7001) - timedelta(hours=1),
+    )
+    ecs = FakeEcs(response={"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}]})
+    with pytest.raises(RuntimeError, match="RESOURCE:CPU"):
+        run_snapshot_batch(
+            ecs,
+            cluster="sports-lab",
+            task_definition="snapshot",
+            container_name="snapshot",
+            subnets=("subnet-a",),
+            security_groups=("sg-a",),
+            assign_public_ip="ENABLED",
+            items=(item,),
+        )
+    empty = FakeEcs(response={"tasks": [], "failures": []})
+    with pytest.raises(RuntimeError, match="no task"):
+        run_snapshot_batch(
+            empty,
+            cluster="sports-lab",
+            task_definition="snapshot",
+            container_name="snapshot",
+            subnets=("subnet-a",),
+            security_groups=("sg-a",),
+            assign_public_ip="ENABLED",
+            items=(item,),
+        )
+
+
+def test_run_task_capacity_failure_marks_the_new_claims_failed() -> None:
+    """A placement failure releases the claims so the next tick can reclaim them."""
+    tip = tip_of(7001)
+    now = tip - timedelta(hours=12)
+    s3 = FakeS3()
+    ecs = FakeEcs(response={"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}]})
+    with pytest.raises(RuntimeError, match="RESOURCE:CPU"):
+        dispatch(**dispatch_kwargs(now, s3, ecs, schedule=_only(7001)))
+    assert s3.stored(claim_key(7001, tip, "12h"))["status"] == "failed"
+
+
+def test_mark_failed_continues_after_one_claim_and_keeps_the_run_task_error() -> None:
+    """One rollback error does not skip the remaining claims or hide RunTask's error."""
+    now = tip_of(7001) - timedelta(hours=1)
+    first = claim_key(7001, tip_of(7001), "1h")
+    second = claim_key(7002, tip_of(7002), "12h")
+    s3 = FakeS3(fail_failed_keys=frozenset({first}))
+    ecs = FakeEcs(error=RuntimeError("RunTask failed"))
+    with pytest.raises(RuntimeError, match="RunTask failed"):
+        dispatch(**dispatch_kwargs(now, s3, ecs))
+    assert s3.stored(first)["status"] == "claimed"
+    assert s3.stored(second)["status"] == "failed"
 
 
 def _only(game_id: int) -> dict[str, object]:

@@ -89,3 +89,35 @@ def test_dispatcher_roles_are_service_roles_and_one_fargate_task() -> None:
         assert "ecs-tasks.amazonaws.com" in document
         assert GITHUB_HOST not in document
     assert len(_of_type(res, "AWS::ECS::Cluster")) == 1
+
+
+def test_run_task_resource_is_the_task_definition_and_cluster_is_a_condition() -> None:
+    """ecs:RunTask names the task definition. The cluster is an ecs:cluster condition."""
+    res = _resources(_template())
+    cluster_id = next(iter(_of_type(res, "AWS::ECS::Cluster")))
+    task_id = next(iter(_of_type(res, "AWS::ECS::TaskDefinition")))
+    statements: list[dict[str, Any]] = []
+    for policy in _of_type(res, "AWS::IAM::Policy").values():
+        statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
+    for role in _of_type(res, "AWS::IAM::Role").values():
+        for inline in role["Properties"].get("Policies") or []:
+            statements.extend(inline["PolicyDocument"]["Statement"])
+    run_task = [
+        statement for statement in statements if "ecs:RunTask" in _as_list(statement.get("Action"))
+    ]
+    assert len(run_task) == 1
+    statement = run_task[0]
+    resources = _as_list(statement["Resource"])
+    assert len(resources) == 1
+    assert _ref_id(resources[0]) == task_id
+    assert cluster_id not in json.dumps(resources)
+    condition = statement["Condition"]["ArnEquals"]["ecs:cluster"]
+    assert _ref_id(condition) == cluster_id
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]

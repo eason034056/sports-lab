@@ -5,8 +5,16 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from dispatcher.claims import claim_is_reclaimable, claim_key
+from dispatcher.claims import (
+    AcquiredClaim,
+    claim_for_run,
+    claim_is_reclaimable,
+    claim_key,
+    mark_failed,
+    record_missed,
+)
 from dispatcher.dispatch import dispatch
+from dispatcher.plan import DuePoint
 from schedule_fixture import FakeEcs, FakeS3, dispatch_kwargs, schedule_document, tip_of
 
 
@@ -127,6 +135,55 @@ def test_terminal_and_running_claims_are_not_reclaimed() -> None:
         result = dispatch(**dispatch_kwargs(now, s3, FakeEcs(), schedule=_only(7001)))
         assert result.ran_task is False
         assert s3.stored(key)["status"] == status
+
+
+def test_create_treats_409_conditional_request_conflict_as_a_lost_race() -> None:
+    """HTTP 409 on If-None-Match leaves a fresh claim in place and still runs the rest."""
+    now = tip_of(7001) - timedelta(hours=1)
+    held = claim_key(7002, tip_of(7002), "12h")
+    s3 = FakeS3(conflict_code="ConditionalRequestConflict")
+    _seed(s3, held, "claimed", now - timedelta(minutes=1), 7002, tip_of(7002), "12h")
+    ecs = FakeEcs()
+    result = dispatch(**dispatch_kwargs(now, s3, ecs))
+    assert [(item.game_id, item.point) for item in result.claimed] == [(7001, "1h")]
+    assert len(ecs.calls) == 1
+    assert s3.stored(held)["status"] == "claimed"
+    assert s3.stored(claim_key(7001, tip_of(7001), "1h"))["status"] == "claimed"
+
+
+def test_reclaim_treats_409_conditional_request_conflict_as_a_lost_race() -> None:
+    """HTTP 409 on If-Match means another writer won. This tick does not run."""
+    tip = tip_of(7001)
+    now = tip - timedelta(hours=1)
+    key = claim_key(7001, tip, "1h")
+    s3 = FakeS3(conflict_code="ConditionalRequestConflict", reject_if_match=True)
+    _seed(s3, key, "failed", now - timedelta(minutes=30), 7001, tip, "1h")
+    point = DuePoint(game_id=7001, tip_utc=tip, point="1h", target_at=now)
+    assert claim_for_run(s3, "synthetic-raw", point, now) is None
+    assert s3.stored(key)["status"] == "failed"
+
+
+def test_record_missed_and_mark_failed_treat_409_as_a_lost_race() -> None:
+    """A 409 while recording missed or releasing a claim does not raise."""
+    tip = tip_of(7001)
+    now = tip - timedelta(hours=2)
+    missed_key = claim_key(7001, tip, "12h")
+    s3 = FakeS3(conflict_code="ConditionalRequestConflict")
+    _seed(s3, missed_key, "completed", now - timedelta(hours=1), 7001, tip, "12h")
+    point = DuePoint(game_id=7001, tip_utc=tip, point="12h", target_at=tip - timedelta(hours=12))
+    assert record_missed(s3, "synthetic-raw", point, now) is False
+    assert s3.stored(missed_key)["status"] == "completed"
+
+    release = FakeS3(conflict_code="ConditionalRequestConflict", reject_if_match=True)
+    run_key = claim_key(7001, tip, "3h")
+    _seed(release, run_key, "claimed", now, 7001, tip, "3h")
+    acquired = AcquiredClaim(
+        point=DuePoint(game_id=7001, tip_utc=tip, point="3h", target_at=now),
+        key=run_key,
+        etag='"seed"',
+    )
+    mark_failed(release, "synthetic-raw", acquired, now)
+    assert release.stored(run_key)["status"] == "claimed"
 
 
 def test_nothing_is_claimed_at_or_after_tip() -> None:
