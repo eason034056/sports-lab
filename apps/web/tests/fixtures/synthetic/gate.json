@@ -1,0 +1,286 @@
+{
+  "sample": true,
+  "as_of": "2026-11-10T14:42:00.000Z",
+  "cells": [
+    {
+      "market": "pts",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pts",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pts",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pts",
+      "snapshot_point": "1h",
+      "passed": false,
+      "n": 0,
+      "hit_rate": null
+    },
+    {
+      "market": "reb",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "reb",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "reb",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "reb",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ast",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ast",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ast",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ast",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "fg3m",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "fg3m",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "fg3m",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "fg3m",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "stl",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "stl",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "stl",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "stl",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "blk",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "blk",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "blk",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "blk",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pr",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pr",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pr",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pr",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pa",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pa",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pa",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pa",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ra",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ra",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ra",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "ra",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pra",
+      "snapshot_point": "12h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pra",
+      "snapshot_point": "6h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pra",
+      "snapshot_point": "3h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    },
+    {
+      "market": "pra",
+      "snapshot_point": "1h",
+      "passed": true,
+      "n": 40,
+      "hit_rate": 0.55
+    }
+  ]
+}

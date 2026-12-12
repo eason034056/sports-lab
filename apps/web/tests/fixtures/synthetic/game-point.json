@@ -1,0 +1,50 @@
+{
+  "sample": true,
+  "game_id": "syn-bos-nyk",
+  "date_et": "2026-11-10",
+  "snapshot_point": "6h",
+  "as_of": "2026-11-10T14:42:00.000Z",
+  "freshness": { "kind": "fresh" },
+  "away_abbr": "BOS",
+  "home_abbr": "NYK",
+  "away_name": "Celtics",
+  "home_name": "Knicks",
+  "tip_et": "7:30 PM",
+  "props": [
+    {
+      "prop_id": "casey-north-pts-6h",
+      "game_id": "syn-bos-nyk",
+      "snapshot_point": "6h",
+      "player": "Casey North",
+      "team": "NYK",
+      "position": "G",
+      "market": "pts",
+      "prediction": 28.5,
+      "line": 25.5,
+      "l10_hits": 7,
+      "l10_n": 10,
+      "as_of": "2026-11-10T14:42:00.000Z",
+      "books": [
+        { "bookmaker": "DraftKings", "line": 25.5, "over_odds": -110, "under_odds": -110 },
+        { "bookmaker": "FanDuel", "line": 25.5, "over_odds": -105, "under_odds": -115 }
+      ]
+    },
+    {
+      "prop_id": "casey-north-fg3m-6h",
+      "game_id": "syn-bos-nyk",
+      "snapshot_point": "6h",
+      "player": "Casey North",
+      "team": "NYK",
+      "position": "G",
+      "market": "fg3m",
+      "prediction": 3.5,
+      "line": null,
+      "l10_hits": 4,
+      "l10_n": 10,
+      "as_of": "2026-11-10T14:42:00.000Z",
+      "books": [
+        { "bookmaker": "DraftKings", "line": null, "over_odds": null, "under_odds": null }
+      ]
+    }
+  ]
+}

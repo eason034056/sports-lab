@@ -11,6 +11,9 @@ downloads/
 eggs/
 .eggs/
 lib/
+# The web app keeps source under src/lib. That folder is not a Python build directory.
+!apps/web/src/lib/
+!apps/web/src/lib/**
 lib64/
 parts/
 sdist/
