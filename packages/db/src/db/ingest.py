@@ -143,6 +143,11 @@ def _insert(cur: psycopg.Cursor[Any], stat: PlayerGameStat) -> None:
 
 
 def _update(cur: psycopg.Cursor[Any], stat: PlayerGameStat) -> None:
+    """Update one stored row. ``available_at`` only moves later.
+
+    ``GREATEST`` keeps a live next-morning stamp when a historical estimate
+    at ``tip_utc`` plus the game-duration buffer is written again.
+    """
     cur.execute(
         """
         UPDATE player_game_stats
@@ -155,7 +160,7 @@ def _update(cur: psycopg.Cursor[Any], stat: PlayerGameStat) -> None:
             fg3m = %(fg3m)s,
             stl = %(stl)s,
             blk = %(blk)s,
-            available_at = %(available_at)s
+            available_at = GREATEST(player_game_stats.available_at, %(available_at)s)
         WHERE game_id = %(game_id)s AND player_id = %(player_id)s
         """,
         _bind(stat),

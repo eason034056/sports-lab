@@ -7,15 +7,26 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
-from ingest.bdl_client import BdlClient, MissingApiKey, resolve_api_key
+from ingest.bdl_client import BdlAuthError, BdlClient, MissingApiKey, resolve_api_key
 from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
+from ingest.historical_backfill import (
+    DEFAULT_CHECKPOINT_PATH,
+    DEFAULT_REPORT_PATH,
+    GAME_DURATION_BUFFER,
+    BackfillPathError,
+    BdlHistoricalSource,
+    DryRunSource,
+    Pace,
+    run_backfill,
+    season_starts,
+)
 from ingest.injury_parse import (
     InjuryParseError,
     parse_archived_injury_report,
@@ -66,6 +77,43 @@ def build_parser() -> argparse.ArgumentParser:
     )
     as_of = sub.add_parser("injury-as-of", help="select the injury report in effect at a timestamp")
     as_of.add_argument("--at", required=True, help="timezone-aware ISO-8601 timestamp")
+    backfill = sub.add_parser(
+        "backfill",
+        help="backfill 2020-21 through the current season from BallDontLie",
+    )
+    backfill.add_argument(
+        "--report",
+        type=Path,
+        default=DEFAULT_REPORT_PATH,
+        help="JSON coverage report written outside the git checkout",
+    )
+    backfill.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=DEFAULT_CHECKPOINT_PATH,
+        help="resume file written outside the git checkout",
+    )
+    backfill.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="use the built-in sample and skip the network and the database",
+    )
+    backfill.add_argument(
+        "--refresh",
+        action="store_true",
+        help="ignore the checkpoint and upsert every unit again",
+    )
+    backfill.add_argument("--now", help="timezone-aware ISO-8601 clock for the current season")
+    backfill.add_argument("--min-interval", type=float, default=0.25)
+    backfill.add_argument("--max-retries", type=int, default=4)
+    backfill.add_argument("--backoff-base", type=float, default=2.0)
+    backfill.add_argument("--backoff-cap", type=float, default=60.0)
+    backfill.add_argument(
+        "--buffer-hours",
+        type=float,
+        default=GAME_DURATION_BUFFER.total_seconds() / 3600,
+        help="hours added to tip_utc for historical box-score available_at",
+    )
     return parser
 
 
@@ -89,7 +137,11 @@ def main(
         args = build_parser().parse_args(list(argv) if argv is not None else None)
     except SystemExit as exc:
         return int(exc.code or 0)
-    needs_bdl = args.command not in {"check", "injury-report", "injury-parse", "injury-as-of"}
+    dry_backfill = args.command == "backfill" and args.dry_run
+    needs_bdl = (
+        args.command not in {"check", "injury-report", "injury-parse", "injury-as-of"}
+        and not dry_backfill
+    )
     owns_client = client is None and needs_bdl
     if client is None and needs_bdl:
         try:
@@ -98,15 +150,27 @@ def main(
             print(str(exc), file=sys.stderr)
             return 2
     clock = now if now is not None else datetime.now(UTC)
-    owns_connection = connect is None
+    if dry_backfill:
+        conn = None
+        owns_connection = False
+    else:
+        owns_connection = connect is None
+        try:
+            conn = connect_from_env(env) if connect is None else connect()
+        except Exception:
+            if owns_client and client is not None:
+                client.close()
+            print("database connection is not configured", file=sys.stderr)
+            return 2
     try:
-        conn = connect_from_env(env) if connect is None else connect()
-    except Exception:
-        if owns_client and client is not None:
-            client.close()
-        print("database connection is not configured", file=sys.stderr)
-        return 2
-    try:
+        if args.command == "backfill":
+            return _run_backfill(
+                args,
+                client=client,
+                conn=conn,
+                now=clock,
+                commit=commit,
+            )
         if args.command == "injury-parse":
             return _run_injury_parse(
                 args,
@@ -171,10 +235,83 @@ def main(
         publish_schedule(destination, payload, report)
         return 0
     finally:
-        if owns_connection:
+        if owns_connection and conn is not None:
             conn.close()
         if owns_client and client is not None:
             client.close()
+
+
+def _run_backfill(
+    args: argparse.Namespace,
+    *,
+    client: Any | None,
+    conn: Any | None,
+    now: datetime,
+    commit: bool,
+) -> int:
+    """Run the historical backfill. Return 0 when the report is clean."""
+    if args.now:
+        try:
+            now = _parse_timestamp(args.now)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    if (
+        args.min_interval < 0
+        or args.max_retries < 0
+        or args.backoff_base < 0
+        or args.backoff_cap < 0
+    ):
+        print("pacing values must be zero or greater", file=sys.stderr)
+        return 2
+    try:
+        buffer = timedelta(hours=args.buffer_hours)
+    except OverflowError:
+        print("buffer hours are out of range", file=sys.stderr)
+        return 2
+    source: Any
+    if args.dry_run:
+        source = DryRunSource()
+    else:
+        source = BdlHistoricalSource(client)
+    pace = Pace(
+        min_interval=args.min_interval,
+        max_retries=args.max_retries,
+        backoff_base=args.backoff_base,
+        backoff_cap=args.backoff_cap,
+        sleep=time.sleep,
+        clock=time.monotonic,
+    )
+    try:
+        report = run_backfill(
+            conn,
+            source,
+            seasons=season_starts(now),
+            report_path=args.report,
+            checkpoint_path=args.checkpoint,
+            now=now,
+            pace=pace,
+            buffer=buffer,
+            refresh=args.refresh,
+            commit=commit,
+        )
+    except BackfillPathError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except BdlAuthError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(args.report)
+    if (
+        report["errors"]
+        or report["duplicate_player_game_dates"]
+        or not report["available_at"]["ok"]
+    ):
+        return 1
+    return 0
 
 
 def _parse_timestamp(text: str) -> datetime:
