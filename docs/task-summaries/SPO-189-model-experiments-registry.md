@@ -72,7 +72,7 @@ Each fold is written with `split='walk_forward_val'` and run id `{experiment_id}
 
 `score_predictions` computes `mae`, `rmse`, and `naive_mae` on every row. `naive_mae` uses `player_target_mean_10`. A push (`actual == line` or `prediction == line`) is left out of `hit_rate` only. `ci_low` resamples `game_date_et` clusters 400 times with NumPy's Generator and takes the nearest-rank 5th percentile. If decided rows are under 8, or fewer than two dates exist, `ci_low` is `0.0`. `beat_naive_mae` is `mae < naive_mae`. `beat_breakeven` is `hit_rate > 0.524`. Neither flag chooses `H*`.
 
-`run_holdout_evaluation` raises `HoldoutAlreadyEvaluatedError` before fitting when a `holdout_test` row already exists for that experiment and market. Otherwise it trains `H*` on seasons at or before the validation end (weights, if any, use the holdout season as the reference), scores the holdout season once, saves the bundle, and inside one transaction rechecks the count, writes `split='holdout_test'` (`run_id` `holdout:{experiment_id}:{market}`), and registers `status='candidate'`. Walk-forward fits are not registered.
+`run_holdout_evaluation` raises `HoldoutAlreadyEvaluatedError` before fitting when a `holdout_test` row already exists for that experiment and market. Otherwise it trains `H*` on seasons at or before the validation end (weights, if any, use the holdout season as the reference), scores the holdout season once, and saves the bundle. The write transaction takes `pg_advisory_xact_lock(hashtextextended('experiment_ledger:holdout:' || experiment_id || ':' || market, 0))`, checks the count again, writes `split='holdout_test'` (`run_id` `holdout:{experiment_id}:{market}`), and registers `status='candidate'`. A concurrent second caller waits on that lock and then raises `HoldoutAlreadyEvaluatedError` instead of a primary-key error. Walk-forward fits are not registered.
 
 ## Checks
 
@@ -97,14 +97,14 @@ uv run pytest
 python3 scripts/check_no_data.py .
 ```
 
-`uv run pytest` collected 778 items: 777 passed, 1 xfailed, in 25.15s. The models tests are 33 of those passes. The data guard exited 0. Model files in tests are written under `tmp_path`.
+`uv run pytest` collected 781 items: 780 passed, 1 xfailed. The models tests are 36 of those passes, including two connections racing `promote_model_version` and two connections racing the holdout write. The data guard exited 0. Model files in tests are written under `tmp_path`.
 
 The leakage tests mutate `2025-26` and then `2024-25` and require the earlier fold predictions and metrics to match byte for byte. The overfit test requires the candidate with the lower training error to lose when its validation `mae` is worse and `ci_low` and `hit_rate` tie. A second holdout call raises before another registration.
 
 ## Caveats
 
-* One `live` row per market is enforced by the promote transaction. The migration has no partial unique index.
-* Holdout identity is the JSON pair `(experiment_id, market)`, not its own column.
+* One `live` row per market is enforced inside the promote transaction and inside `register_model` when `status` is `live`. Both take `pg_advisory_xact_lock(hashtextextended('model_versions:' || market, 0))` before retiring the previous live row. The migration has no partial unique index.
+* Holdout identity is the JSON pair `(experiment_id, market)`, not its own column. The holdout write locks that pair with `pg_advisory_xact_lock` before inserting.
 * `ci_low` is `0.0` on a small sample, so a short fold does not outrank a longer one on the bound alone.
 * A `per_snapshot` model exists only for snapshots seen in training. Predicting an unseen snapshot raises.
 * CatBoost cannot train when every feature column is constant.

@@ -1,7 +1,9 @@
 """Read and write ``model_versions``.
 
-Promoting a version to ``live`` retires any other live version of the same
-market in the same transaction, so a market has at most one live version.
+Promoting a version to ``live``, or inserting one already ``live``, retires
+any other live version of the same market in the same transaction. The
+transaction takes ``pg_advisory_xact_lock(hashtextextended('model_versions:'
+|| market, 0))`` first, so two writers cannot both leave a market live.
 """
 
 from __future__ import annotations
@@ -43,29 +45,25 @@ def register_model(
         raise ValueError("version, code_sha, feature_hash, and s3_uri are required")
     _require_finite_metrics(metrics)
     trained = _as_date(trained_through)
+    payload = {
+        "version": version,
+        "market": market,
+        "family": family,
+        "trained_through": trained,
+        "code_sha": code_sha,
+        "feature_hash": feature_hash,
+        "metrics": Jsonb(_plain_metrics(metrics)),
+        "s3_uri": s3_uri,
+        "status": status,
+    }
     try:
-        conn.execute(
-            """
-            INSERT INTO model_versions (
-                version, market, family, trained_through, code_sha, feature_hash,
-                metrics, s3_uri, status
-            ) VALUES (
-                %(version)s, %(market)s, %(family)s, %(trained_through)s, %(code_sha)s,
-                %(feature_hash)s, %(metrics)s, %(s3_uri)s, %(status)s
-            )
-            """,
-            {
-                "version": version,
-                "market": market,
-                "family": family,
-                "trained_through": trained,
-                "code_sha": code_sha,
-                "feature_hash": feature_hash,
-                "metrics": Jsonb(_plain_metrics(metrics)),
-                "s3_uri": s3_uri,
-                "status": status,
-            },
-        )
+        if status == "live":
+            with conn.transaction():
+                _lock_model_market(conn, market)
+                _retire_other_live(conn, market, version)
+                _insert_model_version(conn, payload)
+        else:
+            _insert_model_version(conn, payload)
     except Exception as exc:
         if exc.__class__.__name__ == "UniqueViolation":
             raise ValueError(f"model version {version} is already registered") from exc
@@ -109,10 +107,19 @@ def list_model_versions(
 def promote_model_version(conn, version: str) -> dict:
     """Make ``version`` live and retire the previous live version of its market.
 
-    Both updates share one transaction. If the live update fails, the retire
+    Both updates share one transaction. The market advisory lock is taken
+    before the retire, so a second promotion of the same market waits and
+    then sees the committed live row. If the live update fails, the retire
     is rolled back with it.
     """
     with conn.transaction():
+        found = conn.execute(
+            "SELECT market FROM model_versions WHERE version = %(version)s",
+            {"version": version},
+        ).fetchone()
+        if found is None:
+            raise ValueError(f"unknown model version {version}")
+        _lock_model_market(conn, found["market"])
         current = conn.execute(
             f"""
             SELECT {_COLUMNS}
@@ -124,16 +131,7 @@ def promote_model_version(conn, version: str) -> dict:
         ).fetchone()
         if current is None:
             raise ValueError(f"unknown model version {version}")
-        conn.execute(
-            """
-            UPDATE model_versions
-            SET status = 'retired'
-            WHERE market = %(market)s
-              AND status = 'live'
-              AND version <> %(version)s
-            """,
-            {"market": current["market"], "version": version},
-        )
+        _retire_other_live(conn, current["market"], version)
         conn.execute(
             """
             UPDATE model_versions
@@ -171,6 +169,46 @@ def load_registered_model(conn, version: str, store) -> TrainedModel:
     if row["family"] not in MODEL_FAMILIES:
         raise ValueError(f"family must be one of {', '.join(MODEL_FAMILIES)}, not {row['family']}")
     return load_model(store, row["s3_uri"])
+
+
+def _lock_model_market(conn, market: str) -> None:
+    """Block other writers for this market until the transaction ends."""
+    conn.execute(
+        """
+        SELECT pg_advisory_xact_lock(
+            hashtextextended('model_versions:' || %(market)s, 0)
+        )
+        """,
+        {"market": market},
+    )
+
+
+def _retire_other_live(conn, market: str, version: str) -> None:
+    conn.execute(
+        """
+        UPDATE model_versions
+        SET status = 'retired'
+        WHERE market = %(market)s
+          AND status = 'live'
+          AND version <> %(version)s
+        """,
+        {"market": market, "version": version},
+    )
+
+
+def _insert_model_version(conn, payload: Mapping) -> None:
+    conn.execute(
+        """
+        INSERT INTO model_versions (
+            version, market, family, trained_through, code_sha, feature_hash,
+            metrics, s3_uri, status
+        ) VALUES (
+            %(version)s, %(market)s, %(family)s, %(trained_through)s, %(code_sha)s,
+            %(feature_hash)s, %(metrics)s, %(s3_uri)s, %(status)s
+        )
+        """,
+        payload,
+    )
 
 
 def _require_finite_metrics(metrics: Mapping) -> None:

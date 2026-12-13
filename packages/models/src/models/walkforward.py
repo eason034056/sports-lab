@@ -19,8 +19,9 @@ before ``s_val`` has weight ``0.5 ** (gap / half_life_years)``.
 Holdout trains the selected candidate on every season at or before
 ``validation_end_season``, scores ``holdout_season`` once, writes
 ``split='holdout_test'``, saves the bundle, and registers ``status='candidate'``.
-A second call for the same experiment and market raises
-``HoldoutAlreadyEvaluatedError`` before another fit.
+The write takes ``pg_advisory_xact_lock`` on
+``experiment_ledger:holdout:{experiment_id}:{market}`` and checks the ledger
+again, so a second caller raises ``HoldoutAlreadyEvaluatedError``.
 """
 
 from __future__ import annotations
@@ -218,6 +219,17 @@ def run_holdout_evaluation(
     uri = save_model(model, store, artifact_key)
     run_id = f"holdout:{experiment_id}:{market}"
     with conn.transaction():
+        conn.execute(
+            """
+            SELECT pg_advisory_xact_lock(
+                hashtextextended(
+                    'experiment_ledger:holdout:' || %(experiment_id)s || ':' || %(market)s,
+                    0
+                )
+            )
+            """,
+            {"experiment_id": experiment_id, "market": market},
+        )
         if count_holdout_runs(conn, experiment_id=experiment_id, market=market) > 0:
             raise HoldoutAlreadyEvaluatedError(experiment_id, market)
         record_experiment_run(

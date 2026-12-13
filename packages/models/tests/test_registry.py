@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import date
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from models import (
     save_model,
 )
 from models.artifacts import LocalArtifactStore
+from psycopg.rows import dict_row
 from rows import signal_rows
 from test_artifacts import _fit
 
@@ -74,6 +77,80 @@ def test_promote_leaves_one_live_version_per_market(conn: object) -> None:
     assert list_model_versions(conn, market="pts", status="live") == []
     with pytest.raises(ValueError, match="unknown"):
         promote_model_version(conn, "missing")
+
+
+def test_register_live_leaves_one_live_row_per_market(conn: object) -> None:
+    _register(conn, "live-a", market="pts", status="live")
+    _register(conn, "live-b", market="pts", status="live")
+    _register(conn, "live-reb", market="reb", status="live")
+    live = {(row["market"], row["version"]) for row in list_model_versions(conn, status="live")}
+    assert live == {("pts", "live-b"), ("reb", "live-reb")}
+    retired = get_model_version(conn, "live-a")
+    assert retired is not None
+    assert retired["status"] == "retired"
+
+
+def _advisory_waiters(conn) -> int:
+    row = conn.execute(
+        """
+        SELECT count(*) AS n
+        FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+        """
+    ).fetchone()
+    return int(row["n"])
+
+
+def test_concurrent_promotions_leave_one_live_row(migrated_database: str) -> None:
+    versions = ("race-a", "race-b")
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def promote(version: str) -> None:
+        try:
+            with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
+                barrier.wait(timeout=10)
+                promote_model_version(connection, version)
+        except Exception as exc:
+            errors.append(exc)
+
+    holder = psycopg.connect(migrated_database, autocommit=True, row_factory=dict_row)
+    try:
+        with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
+            for version in versions:
+                _register(connection, version, market="pts")
+        holder.execute(
+            "SELECT pg_advisory_lock(hashtextextended('model_versions:' || %(market)s, 0))",
+            {"market": "pts"},
+        )
+        threads = [threading.Thread(target=promote, args=(version,)) for version in versions]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and _advisory_waiters(holder) < 2:
+            time.sleep(0.05)
+        holder.execute(
+            "SELECT pg_advisory_unlock(hashtextextended('model_versions:' || %(market)s, 0))",
+            {"market": "pts"},
+        )
+        for thread in threads:
+            thread.join(timeout=20)
+        assert all(not thread.is_alive() for thread in threads)
+        assert errors == []
+        with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
+            rows = [
+                row
+                for row in list_model_versions(connection, market="pts")
+                if row["version"] in versions
+            ]
+        assert sorted(row["status"] for row in rows) == ["live", "retired"]
+    finally:
+        holder.close()
+        with psycopg.connect(migrated_database, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM model_versions WHERE version = ANY(%s)",
+                (list(versions),),
+            )
 
 
 def test_failed_promotion_does_not_retire_the_live_row(conn: object) -> None:

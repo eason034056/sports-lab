@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import struct
+import threading
+import time
 from datetime import date, timedelta
 
+import psycopg
 import pytest
 from models import (
     CandidateSpec,
@@ -20,7 +23,8 @@ from models import (
     run_walk_forward_selection,
 )
 from models.artifacts import LocalArtifactStore
-from models.walkforward import FoldScore
+from models.walkforward import FoldScore, SelectionResult
+from psycopg.rows import dict_row
 from rows import labeled_row, zero_features
 from slate import seed_regression_slate, shift_season
 
@@ -321,6 +325,122 @@ def test_selection_requires_an_earlier_season(conn: object) -> None:
             experiment_id="one-season",
             code_sha="spo189",
         )
+
+
+def test_concurrent_holdout_raises_already_evaluated(migrated_database: str, tmp_path) -> None:
+    rows = [
+        labeled_row(
+            game_id=index + 1,
+            season="2024-25",
+            game_date_et=date(2024, 11, 1) + timedelta(days=index),
+            actual=float(12 + index),
+            features=zero_features(float(12 + index)),
+            components={"pts": float(12 + index)},
+        )
+        for index in range(4)
+    ]
+    rows.extend(
+        labeled_row(
+            game_id=index + 11,
+            season="2025-26",
+            game_date_et=date(2025, 11, 1) + timedelta(days=index),
+            actual=float(8 + index),
+            features=zero_features(float(8 + index)),
+            components={"pts": float(8 + index)},
+        )
+        for index in range(4)
+    )
+    selection = SelectionResult(
+        experiment_id="holdout-race",
+        market="pts",
+        winner_index=0,
+        winner=CandidateSpec("lightgbm", VARIANT, SHALLOW),
+        folds=(),
+        validation_end_season="2024-25",
+        holdout_season="2025-26",
+        code_sha="spo189",
+    )
+    store = LocalArtifactStore(tmp_path)
+    barrier = threading.Barrier(2)
+    outcomes: list[tuple[str, object]] = []
+    versions = ("holdout-race-a", "holdout-race-b")
+
+    def evaluate(version: str) -> None:
+        try:
+            barrier.wait(timeout=10)
+            with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
+                run_holdout_evaluation(
+                    connection,
+                    rows,
+                    selection=selection,
+                    store=store,
+                    artifact_key=f"holdout-race/{version}",
+                    version=version,
+                )
+            outcomes.append(("ok", version))
+        except HoldoutAlreadyEvaluatedError as exc:
+            outcomes.append(("held", exc.experiment_id))
+        except Exception as exc:
+            outcomes.append(("error", exc))
+
+    holder = psycopg.connect(migrated_database, autocommit=True, row_factory=dict_row)
+    try:
+        holder.execute(
+            """
+            SELECT pg_advisory_lock(
+                hashtextextended(
+                    'experiment_ledger:holdout:' || %(experiment_id)s || ':' || %(market)s,
+                    0
+                )
+            )
+            """,
+            {"experiment_id": "holdout-race", "market": "pts"},
+        )
+        threads = [threading.Thread(target=evaluate, args=(version,)) for version in versions]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and _ungranted_advisory_locks(holder) < 2:
+            time.sleep(0.05)
+        holder.execute(
+            """
+            SELECT pg_advisory_unlock(
+                hashtextextended(
+                    'experiment_ledger:holdout:' || %(experiment_id)s || ':' || %(market)s,
+                    0
+                )
+            )
+            """,
+            {"experiment_id": "holdout-race", "market": "pts"},
+        )
+        for thread in threads:
+            thread.join(timeout=30)
+        assert all(not thread.is_alive() for thread in threads)
+        assert sorted(kind for kind, _detail in outcomes) == ["held", "ok"]
+        with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
+            assert count_holdout_runs(connection, experiment_id="holdout-race", market="pts") == 1
+    finally:
+        holder.close()
+        with psycopg.connect(migrated_database, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM experiment_ledger WHERE run_id = %s",
+                ("holdout:holdout-race:pts",),
+            )
+            connection.execute(
+                "DELETE FROM model_versions WHERE version = ANY(%s)",
+                (list(versions),),
+            )
+
+
+def _ungranted_advisory_locks(conn) -> int:
+    row = conn.execute(
+        """
+        SELECT count(*) AS n
+        FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+        """
+    ).fetchone()
+    return int(row["n"])
 
 
 def _pack_rows(rows, season: str) -> bytes:
