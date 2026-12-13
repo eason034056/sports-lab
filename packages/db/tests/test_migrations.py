@@ -21,6 +21,7 @@ def _application_tables(url: str) -> list[str]:
 
 
 EXPECTED_TABLES = [
+    "bdl_opening_props",
     "experiment_ledger",
     "games",
     "injury_report_rows",

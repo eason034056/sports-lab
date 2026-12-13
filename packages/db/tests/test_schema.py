@@ -176,6 +176,18 @@ EXPECTED_COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
         "market_type": ("text", "NO"),
         "available_at": ("timestamp with time zone", "NO"),
     },
+    "bdl_opening_props": {
+        "game_id": ("bigint", "NO"),
+        "player_id": ("bigint", "NO"),
+        "market": ("text", "NO"),
+        "vendor": ("text", "NO"),
+        "line": ("numeric", "NO"),
+        "opened_at": ("timestamp with time zone", "NO"),
+        "over_odds": ("integer", "YES"),
+        "under_odds": ("integer", "YES"),
+        "market_type": ("text", "NO"),
+        "available_at": ("timestamp with time zone", "NO"),
+    },
 }
 
 PRIMARY_KEYS = {
@@ -202,6 +214,7 @@ PRIMARY_KEYS = {
         "tip_utc",
         "snapshot_point",
     ],
+    "bdl_opening_props": ["game_id", "player_id", "market", "vendor"],
 }
 
 ET_CASES = [
