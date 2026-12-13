@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
-import { MethodPlaceholder } from "../../components/method-placeholder";
+import { MethodGuide } from "../../components/method-page";
 
 export default function MethodPage(): ReactElement {
-  return <MethodPlaceholder />;
+  return <MethodGuide />;
 }
