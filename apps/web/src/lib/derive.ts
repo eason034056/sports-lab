@@ -140,3 +140,27 @@ export function formatSlateKicker(dateEt: string, gameCount: number): string {
   }).format(date);
   return `${weekday} · ${month} ${day} · ${games}`;
 }
+
+export function formatEventDate(dateEt: string): string {
+  if (!isCalendarDate(dateEt)) {
+    return dateEt;
+  }
+  const date = new Date(`${dateEt}T12:00:00-05:00`);
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    timeZone: "America/New_York",
+  })
+    .format(date)
+    .toUpperCase();
+  const month = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    timeZone: "America/New_York",
+  })
+    .format(date)
+    .toUpperCase();
+  const day = new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    timeZone: "America/New_York",
+  }).format(date);
+  return `${weekday} · ${month} ${day}`;
+}

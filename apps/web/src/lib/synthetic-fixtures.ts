@@ -19,8 +19,6 @@ import {
 
 const AS_OF = "2026-11-10T14:42:00.000Z";
 const POSTED_POINTS = ["12h", "6h", "3h"] as const satisfies readonly SnapshotPoint[];
-const BOOKMAKERS = ["DraftKings", "FanDuel", "BetMGM", "Caesars", "ESPN BET"] as const;
-
 type Seed = {
   player: string;
   team: string;
@@ -168,12 +166,119 @@ export function syntheticSlate(): Slate {
   return slateCache;
 }
 
+const ROSTERS: Record<string, readonly { player: string; position: Position }[]> = {
+  NYK: [
+    { player: "Casey North", position: "G" },
+    { player: "Eden Brooks", position: "F" },
+    { player: "Micah Lang", position: "C" },
+  ],
+  BOS: [
+    { player: "Riley West", position: "G" },
+    { player: "Parker Ellis", position: "G-F" },
+    { player: "Noel Grant", position: "F" },
+  ],
+  CLE: [
+    { player: "Jordan Hale", position: "F" },
+    { player: "Rowan Peck", position: "G" },
+    { player: "Sasha Quinn", position: "C" },
+  ],
+  ORL: [
+    { player: "Morgan Peak", position: "C" },
+    { player: "Hayden Voss", position: "G" },
+    { player: "Jules Kerr", position: "F" },
+  ],
+  LAL: [
+    { player: "Quinn Vale", position: "G-F" },
+    { player: "Remy Cho", position: "G" },
+    { player: "Ellis Navarro", position: "F-C" },
+  ],
+  OKC: [
+    { player: "Avery Stone", position: "F-C" },
+    { player: "Nico Pell", position: "G" },
+    { player: "Ari Santos", position: "F" },
+  ],
+  DEN: [
+    { player: "Blake Rowan", position: "C" },
+    { player: "Harper Quill", position: "G" },
+    { player: "Owen Brice", position: "F" },
+  ],
+  MIN: [
+    { player: "Drew Lane", position: "G" },
+    { player: "Skye Harlow", position: "F" },
+    { player: "Benji Frost", position: "C" },
+  ],
+  SAS: [
+    { player: "Sam Ortiz", position: "F" },
+    { player: "Rio Palmer", position: "G" },
+    { player: "Alexis Dunn", position: "C" },
+  ],
+  DAL: [
+    { player: "Taylor Moss", position: "G" },
+    { player: "Finley Cruz", position: "F" },
+    { player: "Marlow Dean", position: "C" },
+  ],
+  GSW: [
+    { player: "Reese Cole", position: "G" },
+    { player: "Shiloh Beck", position: "F" },
+    { player: "Andi Voss", position: "C" },
+  ],
+  PHX: [
+    { player: "Jamie Shore", position: "F" },
+    { player: "Logan Ives", position: "G" },
+    { player: "Reagan Cho", position: "C" },
+  ],
+};
+
+const FALLBACK_ROSTER: readonly { player: string; position: Position }[] = [
+  { player: "Sample North", position: "G" },
+  { player: "Sample Brooks", position: "F" },
+  { player: "Sample Lang", position: "C" },
+];
+
+const RIVALS: Record<string, string> = {
+  NYK: "BOS",
+  BOS: "NYK",
+  CLE: "ORL",
+  ORL: "CLE",
+  LAL: "OKC",
+  OKC: "LAL",
+  DEN: "MIN",
+  MIN: "DEN",
+  SAS: "DAL",
+  DAL: "SAS",
+  GSW: "PHX",
+  PHX: "GSW",
+};
+
+const TEAM_ABBRS = ["NYK", "BOS", "CLE", "ORL", "LAL", "OKC", "DEN", "MIN", "SAS", "DAL", "GSW", "PHX"] as const;
+
+const H2H_INDEXES = new Set([2, 7, 14, 21]);
+
+const BOOK_SPECS = [
+  { bookmaker: "DraftKings", delta: 0, over: -115, under: -105 },
+  { bookmaker: "FanDuel", delta: 0.5, over: -108, under: -112 },
+  { bookmaker: "BetMGM", delta: 0, over: -110, under: -110 },
+  { bookmaker: "Caesars", delta: -0.5, over: 100, under: -120 },
+  { bookmaker: "ESPN BET", delta: 0, over: -102, under: -118 },
+] as const;
+
+function bookLine(line: number, delta: number): number {
+  if (line < 1) {
+    return line;
+  }
+  const next = roundTenth(line + delta);
+  return next > 0 ? next : line;
+}
+
 export function booksFor(line: number | null): BookQuote[] {
-  return BOOKMAKERS.map((bookmaker) => ({
-    bookmaker,
-    line,
-    over_odds: line === null ? null : -110,
-    under_odds: line === null ? null : -110,
+  if (line === null) {
+    return [];
+  }
+  return BOOK_SPECS.map((spec) => ({
+    bookmaker: spec.bookmaker,
+    line: bookLine(line, spec.delta),
+    over_odds: spec.over,
+    under_odds: spec.under,
   }));
 }
 
@@ -238,36 +343,114 @@ export function syntheticGate(): GateReport {
   });
 }
 
+type LogStats = {
+  pts: number;
+  reb: number;
+  ast: number;
+  fg3m: number;
+  stl: number;
+  blk: number;
+  pr: number;
+  pa: number;
+  ra: number;
+  pra: number;
+};
+
+function daysBefore(through: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(through);
+  if (!match) {
+    return "2026-01-01";
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  utc.setUTCDate(utc.getUTCDate() - days);
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(utc.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function saltOf(name: string): number {
+  let sum = 0;
+  for (const char of name) {
+    sum += char.charCodeAt(0);
+  }
+  return sum;
+}
+
+function statsFor(index: number, salt: number): LogStats {
+  const pts = 12 + ((index * 3 + salt) % 24);
+  const reb = 1 + ((index + salt) % 12);
+  const ast = 1 + ((index * 2 + salt) % 11);
+  const fg3m = (index + salt) % 7;
+  const stl = (index + salt) % 4;
+  const blk = (index * 2 + salt) % 4;
+  return {
+    pts,
+    reb,
+    ast,
+    fg3m,
+    stl,
+    blk,
+    pr: pts + reb,
+    pa: pts + ast,
+    ra: reb + ast,
+    pra: pts + reb + ast,
+  };
+}
+
+function minutesFor(playerIndex: number, gameIndex: number): number | null {
+  if (playerIndex >= 2 && (gameIndex === 4 || gameIndex === 16)) {
+    return null;
+  }
+  if (playerIndex === 1 && gameIndex % 5 === 0) {
+    return 0;
+  }
+  if (playerIndex === 0) {
+    return 30 + (gameIndex % 8);
+  }
+  return 18 + (gameIndex % 10);
+}
+
 export function syntheticGamelog(through: string, team: string): Gamelog {
+  const roster = ROSTERS[team] ?? FALLBACK_ROSTER;
+  const rival = RIVALS[team] ?? "BOS";
+  const pool = TEAM_ABBRS.filter((abbr) => abbr !== team && abbr !== rival);
+  const opponents = pool.length > 0 ? pool : ["BOS"];
+  const players = roster.map((person, playerIndex) => {
+    const games: {
+      date_et: string;
+      opponent: string;
+      home: boolean;
+      minutes: number;
+      stats: LogStats;
+    }[] = [];
+    for (let index = 1; index <= 24; index += 1) {
+      const minutes = minutesFor(playerIndex, index);
+      if (minutes === null) {
+        continue;
+      }
+      const rotated = opponents[index % opponents.length] ?? rival;
+      games.push({
+        date_et: daysBefore(through, index),
+        opponent: H2H_INDEXES.has(index) ? rival : rotated,
+        home: index % 2 === 0,
+        minutes,
+        stats: statsFor(index, saltOf(person.player)),
+      });
+    }
+    return {
+      player: person.player,
+      position: person.position,
+      games,
+    };
+  });
   return gamelogSchema.parse({
     sample: true,
     through,
     team,
-    players: [
-      {
-        player: "Casey North",
-        position: "G",
-        games: [
-          {
-            date_et: "2026-11-08",
-            opponent: "BOS",
-            home: true,
-            minutes: 34,
-            stats: {
-              pts: 30,
-              reb: 4,
-              ast: 8,
-              fg3m: 3,
-              stl: 1,
-              blk: 0,
-              pr: 34,
-              pa: 38,
-              ra: 12,
-              pra: 42,
-            },
-          },
-        ],
-      },
-    ],
+    players,
   });
 }

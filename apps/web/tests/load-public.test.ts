@@ -110,7 +110,20 @@ describe("loaders", () => {
 
     const missed = await loadGamePoint("syn-bos-nyk", "1h", fetchRoutes({}));
     expect(missed.source).toBe("synthetic");
-    expect(missed.value.props.every((prop) => prop.books.length > 0)).toBe(true);
+    const posted = missed.value.props.filter((prop) => prop.line !== null);
+    const unposted = missed.value.props.filter((prop) => prop.line === null);
+    expect(posted.length).toBeGreaterThan(0);
+    expect(unposted.length).toBeGreaterThan(0);
+    expect(posted.every((prop) => prop.books.length === 5)).toBe(true);
+    expect(unposted.every((prop) => prop.books.length === 0)).toBe(true);
+    expect(posted[0]?.books.map((book) => book.bookmaker)).toEqual([
+      "DraftKings",
+      "FanDuel",
+      "BetMGM",
+      "Caesars",
+      "ESPN BET",
+    ]);
+    expect(posted.some((prop) => prop.books.some((book) => book.over_odds !== null && book.over_odds > 0))).toBe(true);
 
     const gate = await loadGate(fetchRoutes({ [gatePath()]: fixtureResponse("gate.json") }));
     expect(gate.value.cells).toHaveLength(40);
