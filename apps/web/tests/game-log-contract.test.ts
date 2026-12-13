@@ -242,7 +242,27 @@ describe("game log contract with the publisher", () => {
       teammates: [],
       teammateMode: "any",
     });
-    expect(season.some((game) => game.minutes === 0 && game.stats.pts === 99)).toBe(true);
+    expect(season).toHaveLength(11);
+    expect(season.some((game) => game.minutes === 0)).toBe(false);
+    for (const date of expected.dnp_dates) {
+      expect(season.map((game) => game.date_et)).not.toContain(date);
+    }
+
+    const h2h = filterGameLog({
+      games: nolan.games,
+      window: "h2h",
+      venue: "all",
+      opponent: "BOS",
+      roster: parsed.players,
+      teammates: [],
+      teammateMode: "any",
+    });
+    expect(h2h).toHaveLength(2);
+    expect(h2h.map((game) => game.date_et)).toEqual(["2026-11-11", "2026-11-09"]);
+    expect(h2h.some((game) => game.minutes === 0)).toBe(false);
+    for (const date of expected.dnp_dates) {
+      expect(h2h.map((game) => game.date_et)).not.toContain(date);
+    }
 
     const nolanOut = filterGameLog({
       games: casey.games,
