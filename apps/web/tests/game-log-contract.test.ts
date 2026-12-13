@@ -55,6 +55,13 @@ type ContractFile = {
       l10_dates: string[];
       pts: FormExpectation;
     };
+    "Nolan Peck": {
+      dnp_dates: string[];
+      outside_l10: string;
+      l10_dates: string[];
+      pts: FormExpectation;
+      pra: FormExpectation;
+    };
   };
 };
 
@@ -108,9 +115,8 @@ function rosterFor(team: string): GamelogPlayer[] {
 }
 
 function l10(player: GamelogPlayer, roster: readonly GamelogPlayer[]): LoggedGame[] {
-  const played = player.games.filter((game) => game.minutes > 0);
   return filterGameLog({
-    games: played,
+    games: player.games,
     window: "l10",
     venue: "all",
     opponent: "BOS",
@@ -193,6 +199,62 @@ describe("game log contract with the publisher", () => {
     });
     expect(micahOut.map((game) => game.date_et)).toContain("2026-11-08");
     expect(micahOut.map((game) => game.date_et)).not.toContain("2026-11-10");
+  });
+
+  it("skips zero-minute games inside the latest ten and still sees those DNPs", () => {
+    const nolan = parsed.players.find((player) => player.player === "Nolan Peck");
+    if (!nolan) {
+      throw new Error("contract roster is missing Nolan Peck");
+    }
+    const expected = fixture.expected["Nolan Peck"];
+    const newest = [...nolan.games].sort((left, right) => (left.date_et < right.date_et ? 1 : -1));
+    const dnpInside = newest
+      .slice(0, 10)
+      .filter((game) => game.minutes === 0)
+      .map((game) => game.date_et);
+    expect(dnpInside).toEqual(expected.dnp_dates);
+
+    const windowed = l10(nolan, parsed.players);
+    expect(windowed.map((game) => game.date_et)).toEqual(expected.l10_dates);
+    expect(windowed.some((game) => game.minutes === 0)).toBe(false);
+    expect(windowed.map((game) => game.date_et)).not.toContain(expected.outside_l10);
+    expectForm(windowed, "pts", expected.pts);
+    expectForm(windowed, "pra", expected.pra);
+
+    const last5 = filterGameLog({
+      games: nolan.games,
+      window: "l5",
+      venue: "all",
+      opponent: "BOS",
+      roster: parsed.players,
+      teammates: [],
+      teammateMode: "any",
+    });
+    expect(last5.map((game) => game.date_et)).toEqual(expected.l10_dates.slice(0, 5));
+    expect(last5.some((game) => expected.dnp_dates.includes(game.date_et))).toBe(false);
+
+    const season = filterGameLog({
+      games: nolan.games,
+      window: "season",
+      venue: "all",
+      opponent: "BOS",
+      roster: parsed.players,
+      teammates: [],
+      teammateMode: "any",
+    });
+    expect(season.some((game) => game.minutes === 0 && game.stats.pts === 99)).toBe(true);
+
+    const nolanOut = filterGameLog({
+      games: casey.games,
+      window: "season",
+      venue: "all",
+      opponent: "BOS",
+      roster: parsed.players,
+      teammates: ["Nolan Peck"],
+      teammateMode: "out",
+    });
+    expect(nolanOut.map((game) => game.date_et)).toEqual(expect.arrayContaining(expected.dnp_dates));
+    expect(nolanOut.map((game) => game.date_et)).not.toContain("2026-11-11");
   });
 
   it("keeps home and away on the published game", () => {

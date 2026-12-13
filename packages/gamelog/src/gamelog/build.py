@@ -10,9 +10,9 @@ club of the game. ``home`` is true when ``team`` is ``home_abbr``, and
 ``opponent`` is the other club. A trade is a change of ``team`` between rows
 for the same ``player_id``: each row stays with the club named on that row,
 and a row whose club did not play that game is dropped instead of inventing
-a venue. ``player_game_stats`` has no historical club, so the query stamps
-the player's current ``players.team_id``. Games from a previous club that
-the new club did not play are omitted.
+a venue. ``player_game_stats`` has no per-game ``team_id``. ``load_log_rows``
+stamps the current ``players.team_id``, so a pre-trade game against that
+club is misfiled onto it and a pre-trade game against anyone else is omitted.
 
 Zero-minute rows are kept. ``playedOn`` in ``game-log.ts`` treats
 ``minutes > 0`` as played and a missing date as a DNP, so the file has to

@@ -19,6 +19,7 @@ from typing import Any
 from gamelog.build import build_team_log, parse_through
 from gamelog.paths import PublishPathError, ensure_outside_repository
 from gamelog.publish import (
+    ActiveVersionError,
     LocalDirectoryTarget,
     S3Target,
     build_manifest,
@@ -150,7 +151,7 @@ def execute(
         if bucket:
             client = s3_client if s3_client is not None else _s3_client()
             S3Target(client, bucket, args.s3_prefix).publish(version, documents, manifest)
-    except PublishPathError as exc:
+    except (PublishPathError, ActiveVersionError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     except Exception as exc:

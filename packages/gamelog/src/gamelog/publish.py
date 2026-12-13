@@ -12,6 +12,10 @@ short TTL the site uses for ``/data/v1/public/latest``.
 
 ``output`` must sit outside the git checkout. The guard runs before any
 directory is created.
+
+A publish whose version is already the live ``manifest.json`` raises
+``ActiveVersionError`` before any team file is written. Rewriting that
+directory in place could leave the current pointer on a torn version.
 """
 
 from __future__ import annotations
@@ -32,6 +36,11 @@ from gamelog.teams import NBA_TEAMS
 TEAM_CACHE_CONTROL = "public, max-age=31536000, immutable"
 MANIFEST_CACHE_CONTROL = "public, max-age=60"
 CONTENT_TYPE = "application/json"
+_MISSING_MANIFEST = {"NoSuchKey", "404", "NotFound"}
+
+
+class ActiveVersionError(RuntimeError):
+    """The version being published is already the live manifest pointer."""
 
 
 def dumps(payload: Mapping[str, Any]) -> str:
@@ -96,6 +105,9 @@ class LocalDirectoryTarget:
         version_dir = root / "v" / version
         if path_inside_repository(version_dir):
             raise PublishPathError(f"refusing to write inside the git repository: {version_dir}")
+        # Read the pointer before mkdir. A matching version must not replace
+        # the files that pointer already names.
+        ensure_new_version(_manifest_version(read_local_manifest(root / "manifest.json")), version)
         version_dir.mkdir(parents=True, exist_ok=True)
         for team in NBA_TEAMS:
             self.write_team(version_dir / f"{team}.json", dumps(documents[team]))
@@ -130,6 +142,8 @@ class S3Target:
         any team upload raises.
         """
         validate_publication(documents, manifest)
+        current = read_s3_manifest(self.client, self.bucket, self.key("manifest.json"))
+        ensure_new_version(_manifest_version(current), version)
         for team in NBA_TEAMS:
             key = self.key(f"v/{version}/{team}.json")
             self.put(key, dumps(documents[team]), TEAM_CACHE_CONTROL)
@@ -161,6 +175,75 @@ def clean_prefix(prefix: str) -> str:
     if any(part in {"", ".", ".."} for part in parts):
         raise PublishPathError(f"s3 prefix is not a safe path: {prefix}")
     return "/".join(parts)
+
+
+def ensure_new_version(current: str | None, version: str) -> None:
+    """Raise when ``version`` is already the manifest the readers are using."""
+    if current is not None and current == version:
+        raise ActiveVersionError(f"refusing to overwrite the active version {version}")
+
+
+def read_local_manifest(path: Path) -> dict[str, Any] | None:
+    """Return the manifest object, or ``None`` when this directory has none yet."""
+    if not path.is_file():
+        return None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ActiveVersionError(f"existing manifest is not an object: {path}")
+    return loaded
+
+
+def read_s3_manifest(client: Any, bucket: str, key: str) -> dict[str, Any] | None:
+    """Return the manifest object, or ``None`` when that key is absent.
+
+    A missing key is the first publish. Any other get error is raised, so a
+    permissions failure cannot be mistaken for an empty bucket.
+    """
+    try:
+        response = client.get_object(Bucket=bucket, Key=key)
+    except Exception as exc:
+        if _missing_manifest(exc):
+            return None
+        raise
+    raw = _body_bytes(response.get("Body"))
+    loaded = json.loads(raw.decode("utf-8"))
+    if not isinstance(loaded, dict):
+        raise ActiveVersionError(f"existing manifest is not an object: {key}")
+    return loaded
+
+
+def _manifest_version(manifest: Mapping[str, Any] | None) -> str | None:
+    """Read ``version`` from a manifest. An unreadable pointer is refused."""
+    if manifest is None:
+        return None
+    version = manifest.get("version")
+    if not isinstance(version, str) or version == "":
+        raise ActiveVersionError("existing manifest has no version")
+    return version
+
+
+def _missing_manifest(exc: BaseException) -> bool:
+    """True when S3 says the manifest key does not exist."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, Mapping):
+        return False
+    error = response.get("Error")
+    if not isinstance(error, Mapping):
+        return False
+    return error.get("Code") in _MISSING_MANIFEST
+
+
+def _body_bytes(body: Any) -> bytes:
+    """Read a get_object body and close it when the client requires that."""
+    try:
+        raw = body.read() if hasattr(body, "read") else body
+    finally:
+        close = getattr(body, "close", None)
+        if callable(close):
+            close()
+    if isinstance(raw, bytes):
+        return raw
+    return str(raw).encode("utf-8")
 
 
 def _atomic_write(path: Path, text: str) -> None:

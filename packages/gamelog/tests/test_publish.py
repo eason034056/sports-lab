@@ -13,6 +13,7 @@ from gamelog.publish import (
     CONTENT_TYPE,
     MANIFEST_CACHE_CONTROL,
     TEAM_CACHE_CONTROL,
+    ActiveVersionError,
     LocalDirectoryTarget,
     S3Target,
     build_manifest,
@@ -60,15 +61,41 @@ class _FailOnChi(LocalDirectoryTarget):
         super().write_team(path, text)
 
 
+class _MissingManifest(Exception):
+    """Stand-in for an S3 NoSuchKey on the manifest."""
+
+    def __init__(self) -> None:
+        super().__init__("missing")
+        self.response = {"Error": {"Code": "NoSuchKey", "Message": "missing"}}
+
+
+class _Body:
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+
+    def read(self) -> bytes:
+        return self.payload
+
+
 class _FakeS3:
     def __init__(self, fail_on: str | None = None) -> None:
         self.calls: list[dict[str, object]] = []
         self.fail_on = fail_on
+        self.objects: dict[str, bytes] = {}
+
+    def get_object(self, **kwargs: object) -> dict[str, object]:
+        key = str(kwargs["Key"])
+        body = self.objects.get(key)
+        if body is None:
+            raise _MissingManifest()
+        return {"Body": _Body(body)}
 
     def put_object(self, **kwargs: object) -> None:
         key = str(kwargs["Key"])
         if self.fail_on is not None and key.endswith(self.fail_on):
             raise RuntimeError("upload failed")
+        raw = kwargs["Body"]
+        self.objects[key] = raw if isinstance(raw, bytes) else str(raw).encode()
         self.calls.append(dict(kwargs))
 
 
@@ -179,6 +206,44 @@ def test_s3_failure_does_not_upload_the_manifest() -> None:
     keys = [str(call["Key"]) for call in client.calls]
     assert keys == [f"gamelog/v/v1/{team}.json" for team in ("ATL", "BKN", "BOS", "CHA")]
     assert all(not key.endswith("manifest.json") for key in keys)
+
+
+def test_republishing_the_active_version_leaves_the_files_untouched(tmp_path: Path) -> None:
+    """A second write of the live version raises before any team file changes."""
+    filled, manifest = _bundle("v1", [_nyk_row()])
+    LocalDirectoryTarget(tmp_path).publish("v1", filled, manifest)
+    before_manifest = (tmp_path / "manifest.json").read_bytes()
+    before_nyk = (tmp_path / "v" / "v1" / "NYK.json").read_bytes()
+    inode = (tmp_path / "manifest.json").stat().st_ino
+    empty, _same = _bundle("v1")
+    with pytest.raises(ActiveVersionError, match="refusing to overwrite the active version v1"):
+        LocalDirectoryTarget(tmp_path).publish("v1", empty, manifest)
+    assert (tmp_path / "manifest.json").read_bytes() == before_manifest
+    assert (tmp_path / "manifest.json").stat().st_ino == inode
+    assert (tmp_path / "v" / "v1" / "NYK.json").read_bytes() == before_nyk
+    assert json.loads(before_nyk)["players"][0]["player"] == "Casey North"
+    assert list(tmp_path.rglob("*.tmp")) == []
+
+
+def test_s3_refuses_to_overwrite_the_active_version() -> None:
+    """The live S3 version is left in place, and a new version may still publish."""
+    client = _FakeS3()
+    filled, manifest = _bundle("v1", [_nyk_row()])
+    target = S3Target(client, "public-data", "gamelog")
+    target.publish("v1", filled, manifest)
+    stored = dict(client.objects)
+    calls = len(client.calls)
+    empty, _same = _bundle("v1")
+    with pytest.raises(ActiveVersionError, match="refusing to overwrite the active version v1"):
+        target.publish("v1", empty, manifest)
+    assert client.objects == stored
+    assert len(client.calls) == calls
+    assert json.loads(client.objects["gamelog/manifest.json"])["version"] == "v1"
+    nxt, nxt_manifest = _bundle("v2", [_nyk_row()])
+    target.publish("v2", nxt, nxt_manifest)
+    assert json.loads(client.objects["gamelog/manifest.json"])["version"] == "v2"
+    previous = json.loads(client.objects["gamelog/v/v1/NYK.json"])
+    assert previous["players"][0]["player"] == "Casey North"
 
 
 def test_s3_prefix_rejects_parent_segments() -> None:

@@ -64,3 +64,14 @@ def test_contract_form_and_published_shape() -> None:
     _assert_form(eden.form["pts"], eden_expected["pts"])
     assert "Micah Lang" in by_name
     assert by_name["Micah Lang"].position == "C"
+
+    nolan = by_name["Nolan Peck"]
+    nolan_expected = payload["expected"]["Nolan Peck"]
+    dnp_dates = [game["date_et"] for game in nolan.games if game["minutes"] == 0]
+    assert dnp_dates == nolan_expected["dnp_dates"]
+    nolan_played = [game for game in nolan.games if game["minutes"] > 0]
+    assert [game["date_et"] for game in nolan_played[:10]] == nolan_expected["l10_dates"]
+    assert nolan_played[10]["date_et"] == nolan_expected["outside_l10"]
+    assert nolan_played[10]["stats"]["pts"] == 40
+    for market in ("pts", "pra"):
+        _assert_form(nolan.form[market], nolan_expected[market])

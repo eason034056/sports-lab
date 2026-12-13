@@ -9,7 +9,8 @@ prints overs over the window size, and pushes stay in the denominator.
 This module copies those four operations. Played games are the ones with
 ``minutes > 0``, which is the same test ``playedOn`` uses for a teammate.
 Zero-minute rows stay in the published file so a teammate filter can see the
-DNP, and they are left out of the window before the last-10 slice. The
+DNP. ``filterGameLog`` drops those rows before the last-5, last-10, and
+last-20 slices, and this module does the same before its last-10 slice. The
 default line is the mean of that same window, rounded to the nearest half
 point the way ``Math.round(mean * 2) / 2`` does for a non-negative number.
 Fewer than ten played games use every played game. No played games yield

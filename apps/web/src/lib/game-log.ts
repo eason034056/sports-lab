@@ -55,7 +55,9 @@ function applyWindow(games: readonly LoggedGame[], window: LogWindow, opponent: 
   if (window === "h2h") {
     return sorted.filter((game) => game.opponent === opponent);
   }
-  return sorted.slice(0, WINDOW_SIZE[window]);
+  // Last 5/10/20 are played games. minutes === 0 stays on the roster for
+  // playedOn, and is dropped here so a DNP cannot occupy a window slot.
+  return sorted.filter((game) => game.minutes > 0).slice(0, WINDOW_SIZE[window]);
 }
 
 function applyVenue(games: readonly LoggedGame[], venue: VenueFilter): LoggedGame[] {

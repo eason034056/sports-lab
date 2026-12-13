@@ -16,9 +16,19 @@ Preseason is left out. A status of ``Final`` or ``Final/OT`` counts as
 complete. A null status is kept so a historical row that never stored one
 still publishes. ``Scheduled`` does not.
 
-``players.team_id`` is the current club. The box score table does not store
-the club the player suited up for, so a game is attributed only when that
-current club is home or away. ``build_team_log`` applies that rule.
+``player_game_stats`` has no ``team_id`` column. The only club stored for a
+player is ``players.team_id``, the current club. ``load_log_rows`` stamps
+that abbreviation on every row, and ``build_team_log`` keeps the row only
+when that club is home or away in the game. Until the box score records the
+club the player actually suited up for:
+
+- a pre-trade game against the current club is misfiled onto the current
+  club, with that club's home flag and opponent;
+- a pre-trade game against any other club is omitted, because the current
+  club did not play.
+
+A per-game ``team_id`` plus a backfill belongs in a later ticket. This
+publisher does not migrate the schema.
 """
 
 from __future__ import annotations
@@ -88,6 +98,12 @@ def load_log_rows(conn: Any, through: date) -> list[dict[str, Any]]:
 
     ``conn`` must yield dict rows, the same convention the feature builder
     uses. The list is ordered by Eastern date, game id, and player id.
+
+    ``team`` on each row is ``players.team_id``, not the club from that
+    game. ``player_game_stats`` has no per-game ``team_id``. A traded
+    player's pre-trade game against his current club is misfiled onto that
+    current club. A pre-trade game against any other club is omitted. Both
+    stay wrong until the box score stores the club he played for.
     """
     cursor = conn.execute(
         _SQL,

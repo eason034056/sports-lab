@@ -154,6 +154,60 @@ def test_traded_player_keeps_only_games_the_current_team_played(conn: object) ->
     assert game["stats"]["pts"] == 22
 
 
+def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> None:
+    """player_game_stats has no team_id, so a game vs the new club lands on it.
+
+    Casey plays for BOS against LAL, then players.team_id moves to LAL.
+    The same row is filed on LAL. A schema change is out of scope here.
+    """
+    columns = conn.execute(  # type: ignore[attr-defined]
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'player_game_stats'
+        ORDER BY ordinal_position
+        """
+    ).fetchall()
+    names = [row["column_name"] for row in columns]
+    assert "team_id" not in names
+    assert names == [
+        "game_id",
+        "player_id",
+        "game_date_et",
+        "starter",
+        "min",
+        "pts",
+        "reb",
+        "ast",
+        "fg3m",
+        "stl",
+        "blk",
+        "available_at",
+    ]
+
+    _team(conn, 1, "BOS")
+    _team(conn, 3, "LAL")
+    _player(conn, 10, 1, "Casey", "North")
+    tip = datetime(2026, 3, 5, 23, 0, tzinfo=UTC)
+    _game(conn, 110, tip, 1, 3, tip)
+    _stat(conn, 110, 10, 30, tip, pts=19)
+    before = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(before, "BOS") == ["Casey North"]
+    original = before["BOS"].players[0].games[0]
+    assert original["home"] is True
+    assert original["opponent"] == "LAL"
+
+    conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
+    after = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(after, "BOS") == []
+    assert _names(after, "LAL") == ["Casey North"]
+    misfiled = after["LAL"].players[0].games[0]
+    assert misfiled["date_et"] == "2026-03-05"
+    assert misfiled["home"] is False
+    assert misfiled["opponent"] == "BOS"
+    assert misfiled["stats"]["pts"] == 19
+
+
 def test_dst_boundary_uses_the_eastern_date_of_the_tip(conn: object) -> None:
     """A tip just before midnight ET stays on the previous date. After it, it does not."""
     _team(conn, 1, "BOS")
