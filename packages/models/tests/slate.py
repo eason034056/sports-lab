@@ -159,9 +159,7 @@ def seed_market_cases(conn: object) -> None:
     _player(conn, 104, "Later")
     tip_1 = _tip(date(2023, 11, 2))
     date_1 = _game(conn, 1, "2023-24", tip_1)
-    _stat(
-        conn, 1, 101, date_1, tip_1, minutes=30, pts=10, reb=4, ast=2, fg3m=1, stl=1, blk=0
-    )
+    _stat(conn, 1, 101, date_1, tip_1, minutes=30, pts=10, reb=4, ast=2, fg3m=1, stl=1, blk=0)
     _stat(conn, 1, 102, date_1, tip_1, minutes=0, pts=9, reb=1, ast=1, fg3m=1, stl=1, blk=1)
     _stat(
         conn,

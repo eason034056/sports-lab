@@ -6,7 +6,6 @@ import struct
 from datetime import date, timedelta
 
 import pytest
-
 from models import (
     CandidateSpec,
     HoldoutAlreadyEvaluatedError,
@@ -51,8 +50,12 @@ def _candidates() -> tuple[CandidateSpec, CandidateSpec]:
     )
 
 
+def _row_key(row):
+    return (row.tip_utc, row.game_id, row.player_id, row.snapshot_point)
+
+
 def _order(rows):
-    return tuple(sorted(rows, key=lambda row: (row.tip_utc, row.game_id, row.player_id, row.snapshot_point)))
+    return tuple(sorted(rows, key=_row_key))
 
 
 def _year(season: str) -> int:
@@ -168,8 +171,9 @@ def test_selector_prefers_validation_when_another_candidate_fits_training(conn: 
         experiment_id="overfit",
         code_sha="spo189",
     )
-    shallow_train = sum(_train_mae(rows, candidates[0], season) for season in ("2023-24", "2024-25")) / 2
-    deep_train = sum(_train_mae(rows, candidates[1], season) for season in ("2023-24", "2024-25")) / 2
+    seasons = ("2023-24", "2024-25")
+    shallow_train = sum(_train_mae(rows, candidates[0], season) for season in seasons) / 2
+    deep_train = sum(_train_mae(rows, candidates[1], season) for season in seasons) / 2
     assert deep_train < shallow_train
     assert _mean_metric(result, 0, "mae") < _mean_metric(result, 1, "mae")
     assert result.winner_index == 0
@@ -241,7 +245,9 @@ def test_holdout_runs_once_and_registers_a_candidate(conn: object, tmp_path) -> 
     assert result.market == "pts"
     assert result.version == "holdout-exp-pts"
     assert count_holdout_runs(conn, experiment_id="holdout-exp", market="pts") == 1
-    recorded = list_experiment_runs(conn, split="holdout_test", experiment_id="holdout-exp", market="pts")
+    recorded = list_experiment_runs(
+        conn, split="holdout_test", experiment_id="holdout-exp", market="pts"
+    )
     assert len(recorded) == 1
     assert recorded[0]["split"] == "holdout_test"
     assert recorded[0]["ewma"]["eval_season"] == "2025-26"

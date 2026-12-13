@@ -7,7 +7,6 @@ from pathlib import Path
 
 import psycopg
 import pytest
-
 from models import (
     get_model_version,
     list_model_versions,
@@ -129,7 +128,8 @@ def test_load_registered_model_restores_predictions(conn: object, tmp_path: Path
     rows = signal_rows()
     from models import VariantSpec
 
-    model = _fit(rows, family="lightgbm", variant=VariantSpec("pooled", "mean", "direct", False), market="pts")
+    variant = VariantSpec("pooled", "mean", "direct", False)
+    model = _fit(rows, family="lightgbm", variant=variant, market="pts")
     uri = save_model(model, store, "registered")
     register_model(
         conn,

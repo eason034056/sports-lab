@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from db.constants import MARKETS
 from features import FEATURE_NAMES, assert_line_free
-
 from models import (
     ALL_VARIANTS,
     MODEL_FAMILIES,
@@ -86,7 +85,9 @@ def test_model_families_match_the_three_libraries() -> None:
     with pytest.raises(ValueError, match="family"):
         CandidateSpec(family="baseline", variant=DIRECT, hyperparams={})
     with pytest.raises(ValueError, match="half_life"):
-        CandidateSpec(family="lightgbm", variant=DIRECT, hyperparams={}, half_life_years=float("nan"))
+        CandidateSpec(
+            family="lightgbm", variant=DIRECT, hyperparams={}, half_life_years=float("nan")
+        )
     with pytest.raises(ValueError, match="half_life"):
         CandidateSpec(family="lightgbm", variant=DIRECT, hyperparams={}, half_life_years=0.0)
 
@@ -200,7 +201,9 @@ def test_game_context_columns_stay_line_free_and_change_the_fit() -> None:
         _fit(
             rows,
             variant=context,
-            game_context={1: {"closing_line": 1.0, "game_spread_home": 0.0, "game_total_points": 1.0}},
+            game_context={
+                1: {"closing_line": 1.0, "game_spread_home": 0.0, "game_total_points": 1.0}
+            },
             version="ctx-bad",
         )
 
@@ -247,6 +250,8 @@ def _as_kwargs(row) -> dict[str, object]:
         "actual": row.actual,
         "minutes": row.minutes,
         "features": dict(row.features),
-        "component_features": {name: dict(values) for name, values in row.component_features.items()},
+        "component_features": {
+            name: dict(values) for name, values in row.component_features.items()
+        },
         "components": dict(row.components),
     }

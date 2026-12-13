@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from features import FEATURE_NAMES, build_features
-
 from models import EvalPoint, build_labeled_rows
 from slate import seed_market_cases, shift_season
 
@@ -47,8 +46,9 @@ def test_labeled_rows_follow_the_builder_and_the_box_score(conn: object) -> None
     }
     assert 102 not in by_player
     assert by_player[103] == {"reb", "ast", "fg3m", "stl", "blk", "ra"}
-    pts = next(row for row in rows if row.game_id == 1 and row.player_id == 101 and row.market == "pts")
-    pra = next(row for row in rows if row.game_id == 1 and row.player_id == 101 and row.market == "pra")
+    star = [row for row in rows if row.game_id == 1 and row.player_id == 101]
+    pts = next(row for row in star if row.market == "pts")
+    pra = next(row for row in star if row.market == "pra")
     assert pts.actual == 10.0
     assert pra.actual == 16.0
     assert pra.components["pts"] == 10.0

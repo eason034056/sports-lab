@@ -8,6 +8,7 @@ dependencies = [
     "features",
     "infra",
     "ingest",
+    "models",
 ]
 
 [tool.uv.workspace]
@@ -19,6 +20,7 @@ dispatcher = { workspace = true }
 features = { workspace = true }
 infra = { workspace = true }
 ingest = { workspace = true }
+models = { workspace = true }
 odds-history = { workspace = true }
 
 [dependency-groups]
@@ -56,6 +58,8 @@ pythonpath = [
     "packages/ingest/src",
     "packages/ingest/tests/support",
     "packages/features/src",
+    "packages/models/src",
+    "packages/models/tests",
     "packages/dispatcher/src",
     "packages/dispatcher/tests",
 ]

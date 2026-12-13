@@ -9,7 +9,6 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-
 from models import (
     MODEL_FAMILIES,
     VariantSpec,
@@ -101,12 +100,17 @@ def test_per_snapshot_and_sum_components_round_trip(tmp_path: Path) -> None:
         model = _fit(rows, family=family, variant=variant, market=market)
         uri = save_model(model, store, f"{family}-{variant.time_point_mode}-{variant.combo_mode}")
         loaded = load_model(store, uri)
-        context = {row.game_id: {"game_spread_home": -2.5, "game_total_points": 220.0} for row in rows}
+        context = {
+            row.game_id: {"game_spread_home": -2.5, "game_total_points": 220.0} for row in rows
+        }
         if variant.include_game_context:
-            _assert_close(model.predict(rows, game_context=context), loaded.predict(rows, game_context=context))
+            original = model.predict(rows, game_context=context)
+            restored = loaded.predict(rows, game_context=context)
+            _assert_close(original, restored)
         else:
             _assert_parity(model, loaded, rows)
-        manifest_path = tmp_path / f"{family}-{variant.time_point_mode}-{variant.combo_mode}" / "manifest.json"
+        bundle = f"{family}-{variant.time_point_mode}-{variant.combo_mode}"
+        manifest_path = tmp_path / bundle / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
         if variant.time_point_mode == "per_snapshot" and variant.combo_mode == "direct":
             assert len(manifest["snapshot_models"]) == 2
@@ -119,7 +123,8 @@ def test_per_snapshot_and_sum_components_round_trip(tmp_path: Path) -> None:
 def test_a_changed_model_file_fails_the_checksum(tmp_path: Path) -> None:
     store = LocalArtifactStore(tmp_path)
     rows = signal_rows()
-    model = _fit(rows, family="lightgbm", variant=VariantSpec("pooled", "mean", "direct", False), market="pts")
+    variant = VariantSpec("pooled", "mean", "direct", False)
+    model = _fit(rows, family="lightgbm", variant=variant, market="pts")
     uri = save_model(model, store, "tamper")
     path = next((tmp_path / "tamper").glob("model.lgb.txt"))
     payload = bytearray(path.read_bytes())
@@ -141,7 +146,8 @@ def test_s3_store_round_trips_with_an_injected_client(tmp_path: Path) -> None:
     client = _FakeS3()
     store = S3ArtifactStore(client, "sports-lab-models", prefix="bundles")
     rows = signal_rows()
-    model = _fit(rows, family="xgboost", variant=VariantSpec("pooled", "mean", "direct", False), market="pts")
+    variant = VariantSpec("pooled", "mean", "direct", False)
+    model = _fit(rows, family="xgboost", variant=variant, market="pts")
     uri = save_model(model, store, "xgb-1")
     assert uri == "s3://sports-lab-models/bundles/xgb-1/manifest.json"
     loaded = load_model(store, uri)

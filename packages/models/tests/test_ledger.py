@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from models import (
     count_holdout_runs,
     get_experiment_run,
@@ -73,7 +72,9 @@ def test_record_get_list_and_holdout_count(conn: object) -> None:
     )
     assert count_holdout_runs(conn, experiment_id="exp-1", market="pts") == 1
     assert count_holdout_runs(conn, experiment_id="exp-1", market="reb") == 0
-    listed = list_experiment_runs(conn, split="walk_forward_val", experiment_id="exp-1", market="pts")
+    listed = list_experiment_runs(
+        conn, split="walk_forward_val", experiment_id="exp-1", market="pts"
+    )
     assert [item["run_id"] for item in listed] == ["run-val"]
     stored = get_experiment_run(conn, "run-holdout")
     assert stored["half_life_years"] is None

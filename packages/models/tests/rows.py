@@ -6,13 +6,12 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 
 from features.contract import FEATURE_NAMES, MARKET_COMPONENTS
-
 from models import LabeledRow
 
 
 def zero_features(mean_10: float = 0.0) -> dict[str, float]:
     """Return FEATURE_NAMES in order, with the 10-game mean set."""
-    features = {name: 0.0 for name in FEATURE_NAMES}
+    features = dict.fromkeys(FEATURE_NAMES, 0.0)
     features["player_target_mean_10"] = mean_10
     return features
 
@@ -70,9 +69,7 @@ def signal_rows(
     for index in range(n):
         part_values = {name: float(index + 1 + offset) for offset, name in enumerate(components)}
         actual = float(sum(part_values.values()))
-        comp_features = {
-            name: zero_features(value) for name, value in part_values.items()
-        }
+        comp_features = {name: zero_features(value) for name, value in part_values.items()}
         direct = zero_features(actual)
         for snapshot_point in snapshot_points:
             rows.append(
