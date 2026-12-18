@@ -11,6 +11,10 @@ from db.constants import MARKETS, SNAPSHOT_POINTS
 from features import FEATURE_NAMES, build_roster_features
 from models import load_registered_model, register_model
 from predictions import NoLiveModelError, write_snapshot_predictions
+from snapshot_db import admin_url, conn, migrated_database, model_bundles
+
+# Imported fixtures stay in this module so pytest registers them here.
+_FIXTURES = (admin_url, conn, migrated_database, model_bundles)
 
 TIP = datetime(2026, 3, 2, 0, 0, tzinfo=UTC)
 PRIOR_TIP = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)

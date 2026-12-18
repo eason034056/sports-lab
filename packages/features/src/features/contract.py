@@ -121,3 +121,28 @@ class FeatureRow:
     def __post_init__(self) -> None:
         if tuple(self.features) != FEATURE_NAMES:
             raise ValueError("features must contain FEATURE_NAMES in order")
+
+
+@dataclass(frozen=True, slots=True)
+class RosterFeatureRow:
+    """One player and market scored without requiring an odds quote.
+
+    The default player universe is every ``players.team_id`` equal to the
+    target game's home or away team. That is the current team id, not a
+    historical roster. ``features`` uses the same history rules as
+    ``FeatureRow`` and does not include a line.
+    """
+
+    game_id: int
+    player_id: int
+    team_id: int | None
+    opponent_team_id: int | None
+    market: str
+    snapshot_point: str
+    tip_utc: datetime
+    as_of: datetime
+    features: Mapping[str, float]
+
+    def __post_init__(self) -> None:
+        if tuple(self.features) != FEATURE_NAMES:
+            raise ValueError("features must contain FEATURE_NAMES in order")

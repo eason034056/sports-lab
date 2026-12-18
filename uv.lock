@@ -29,6 +29,7 @@ members = [
     "ingest",
     "models",
     "odds-history",
+    "predictions",
     "sports-lab",
 ]
 
@@ -1450,6 +1451,25 @@ wheels = [
 ]
 
 [[package]]
+name = "predictions"
+version = "0.1.0"
+source = { editable = "packages/predictions" }
+dependencies = [
+    { name = "db" },
+    { name = "dispatcher" },
+    { name = "features" },
+    { name = "models" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "db", editable = "packages/db" },
+    { name = "dispatcher", editable = "packages/dispatcher" },
+    { name = "features", editable = "packages/features" },
+    { name = "models", editable = "packages/models" },
+]
+
+[[package]]
 name = "psycopg"
 version = "3.3.10"
 source = { registry = "https://pypi.org/simple" }
@@ -1846,6 +1866,7 @@ dependencies = [
     { name = "infra" },
     { name = "ingest" },
     { name = "models" },
+    { name = "predictions" },
 ]
 
 [package.dev-dependencies]
@@ -1865,6 +1886,7 @@ requires-dist = [
     { name = "infra", editable = "infra" },
     { name = "ingest", editable = "packages/ingest" },
     { name = "models", editable = "packages/models" },
+    { name = "predictions", editable = "packages/predictions" },
 ]
 
 [package.metadata.requires-dev]
