@@ -1,12 +1,16 @@
 """Write one finite prediction per player, market, and snapshot point.
 
-``as_of`` on each row is the scheduled instant ``tip - 12h/6h/3h/1h``, not
-the wall clock. Features and the median line are read as of that instant.
-``gate_open`` records whether ``(market, snapshot_point)`` passed the gate
-report. SPO-192 is not available yet, so the flag is false unless the
-caller passes a gate map. The flag does not hide a row and does not decide
-what a publisher shows. There is no ``p_over``. Rows are inserted with
-``ON CONFLICT DO NOTHING`` and are never deleted.
+``as_of`` on each row is the scheduled instant ``tip - 12h/6h/3h/1h``.
+Features are read as of that instant. The median is the ``odds_median`` row
+for the same snapshot point and current tip when ``available_at <= now`` and
+``available_at < tip``, including a live stamp a few minutes after the
+scheduled instant. ``gate_open`` records whether ``(market, snapshot_point)``
+passed the gate report. SPO-192 is not available yet, so the flag is false
+unless the caller passes a gate map. The flag does not hide a row and does
+not decide what a publisher shows. There is no ``p_over``. An existing
+primary key is not inserted again. A stored NULL line is filled once, with
+``edge`` taken from the stored prediction. A stored line is left as it is.
+Rows are never deleted.
 """
 
 from __future__ import annotations
@@ -90,6 +94,12 @@ def write_snapshot_predictions(
 
     ``gate`` maps ``(market, snapshot_point)`` to a bool. A missing key is
     false. ``store`` is the artifact store ``load_registered_model`` reads.
+
+    The line is the median for this snapshot point and tip with
+    ``available_at <= now`` and ``available_at < tip``. On a rerun, a NULL
+    line on the current tip is filled from that median and the prediction
+    already stored. A non-NULL line is left unchanged. Superseded rows for
+    another tip are left unchanged.
     """
     point = _require_point(snapshot_point)
     now_utc = _require_aware(now, "now")
@@ -112,6 +122,7 @@ def write_snapshot_predictions(
                 game,
                 snapshot,
                 tip,
+                now_utc,
                 versions,
                 store,
                 gate,
@@ -125,6 +136,7 @@ def _write_point(
     game: Mapping[str, Any],
     snapshot_point: str,
     tip: datetime,
+    now: datetime,
     versions: Mapping[tuple[str, str], str],
     store: Any,
     gate: Mapping[tuple[str, str], bool] | None,
@@ -132,7 +144,7 @@ def _write_point(
 ) -> None:
     as_of = target_at(snapshot_point, tip)
     game_id = int(game["game_id"])
-    lines = _median_lines(conn, game_id, snapshot_point, tip, as_of)
+    lines = _median_lines(conn, game_id, snapshot_point, tip, now)
     roster_ids = _roster_ids(conn, int(game["home_team_id"]), int(game["away_team_id"]))
     quoted_ids = {player_id for player_id, _market in lines}
     extra = sorted(quoted_ids - set(roster_ids))
@@ -189,6 +201,7 @@ def _write_point(
                 line=lines.get((score_row.player_id, market)),
                 gate_open=opened,
             )
+    _fill_null_lines(conn, game_id, snapshot_point, tip, lines)
 
 
 def _insert_prediction(
@@ -261,13 +274,73 @@ def _component_features(
     return features
 
 
+def _fill_null_lines(
+    conn: Any,
+    game_id: int,
+    snapshot_point: str,
+    tip: datetime,
+    lines: Mapping[tuple[int, str], Decimal],
+) -> None:
+    """Set line and edge on an active NULL row. Keep the stored prediction."""
+    for (player_id, market), line in lines.items():
+        stored = conn.execute(
+            """
+            SELECT prediction
+            FROM prediction_snapshots
+            WHERE game_id = %(game_id)s
+              AND player_id = %(player_id)s
+              AND market = %(market)s
+              AND snapshot_point = %(snapshot_point)s
+              AND tip_utc = %(tip)s
+              AND line IS NULL
+              AND status = 'active'
+            """,
+            {
+                "game_id": game_id,
+                "player_id": player_id,
+                "market": market,
+                "snapshot_point": snapshot_point,
+                "tip": tip,
+            },
+        ).fetchone()
+        if stored is None:
+            continue
+        edge = float(stored["prediction"]) - float(line)
+        if not math.isfinite(edge):
+            raise ValueError("edge is not finite")
+        conn.execute(
+            """
+            UPDATE prediction_snapshots
+            SET line = %(line)s,
+                edge = %(edge)s
+            WHERE game_id = %(game_id)s
+              AND player_id = %(player_id)s
+              AND market = %(market)s
+              AND snapshot_point = %(snapshot_point)s
+              AND tip_utc = %(tip)s
+              AND line IS NULL
+              AND status = 'active'
+            """,
+            {
+                "game_id": game_id,
+                "player_id": player_id,
+                "market": market,
+                "snapshot_point": snapshot_point,
+                "tip": tip,
+                "line": line,
+                "edge": edge,
+            },
+        )
+
+
 def _median_lines(
     conn: Any,
     game_id: int,
     snapshot_point: str,
     tip: datetime,
-    as_of: datetime,
+    now: datetime,
 ) -> dict[tuple[int, str], Decimal]:
+    """Return the median for this point when the stamp is at or before ``now`` and before tip."""
     rows = conn.execute(
         """
         SELECT player_id, market, line
@@ -275,14 +348,15 @@ def _median_lines(
         WHERE game_id = %(game_id)s
           AND snapshot_point = %(snapshot_point)s
           AND tip_utc = %(tip)s
-          AND available_at <= %(as_of)s
+          AND available_at <= %(now)s
+          AND available_at < %(tip)s
           AND market = ANY(%(markets)s)
         """,
         {
             "game_id": game_id,
             "snapshot_point": snapshot_point,
             "tip": tip,
-            "as_of": as_of,
+            "now": now,
             "markets": list(MARKETS),
         },
     ).fetchall()
