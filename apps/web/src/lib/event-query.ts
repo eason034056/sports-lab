@@ -27,7 +27,7 @@ export function readEventQuery(params: URLSearchParams): EventQuery {
   const market = marketSchema.safeParse(params.get("market"));
   const point = snapshotPointSchema.safeParse(params.get("point"));
   return {
-    gameId: present(params.get("gameId")),
+    gameId: present(params.get("gameId")) ?? present(params.get("game")),
     player: present(params.get("player")),
     market: market.success ? market.data : null,
     point: point.success ? point.data : null,

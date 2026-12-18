@@ -9,7 +9,7 @@ import { renderedSnapshotPoint, staleSnapshotCopy } from "../lib/event-query";
 import { formatHitRate } from "../lib/game-log";
 import { formatAmericanOdds } from "../lib/odds";
 import type { Game, GamePoint, GameProp, Gamelog, MarketId, Slate, SnapshotPoint } from "../lib/schema";
-import { useSlip } from "../lib/slip";
+import { buildSlipItem, useSlip } from "../lib/slip";
 import { EventGameLog } from "./event-game-log";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
@@ -122,7 +122,7 @@ export function EventBoard({
               data-testid={`event-${tab}`}
             >
               {tab === "read" ? (
-                <ReadPanel prop={selected} point={renderedSnapshotPoint(point, aligned)} />
+                <ReadPanel game={game} prop={selected} point={renderedSnapshotPoint(point, aligned)} />
               ) : null}
               {tab === "log" ? (
                 <EventGameLog
@@ -170,7 +170,7 @@ function EventHeader({
   );
 }
 
-function ReadPanel({ prop, point }: { prop: GameProp; point: SnapshotPoint }): ReactElement {
+function ReadPanel({ game, prop, point }: { game: Game; prop: GameProp; point: SnapshotPoint }): ReactElement {
   const slip = useSlip();
   const state = lineState(prop);
   const saved = state.kind === "posted" && slip.has(prop.prop_id);
@@ -204,7 +204,21 @@ function ReadPanel({ prop, point }: { prop: GameProp; point: SnapshotPoint }): R
           if (state.kind !== "posted") {
             return;
           }
-          slip.toggle({ propId: prop.prop_id, label: `${prop.player} ${label}` });
+          slip.toggle(
+            buildSlipItem({
+              propId: prop.prop_id,
+              player: prop.player,
+              market: prop.market,
+              point,
+              prediction: prop.prediction,
+              team: prop.team,
+              gameId: prop.game_id,
+              line: state.line,
+              edge: state.edge,
+              lean: state.lean,
+              matchup: `${game.away_abbr} @ ${game.home_abbr}`,
+            }),
+          );
         }}
       >
         {state.kind === "unposted" ? "Not yet posted" : saved ? "In slip" : "Add to Bet Slip"}

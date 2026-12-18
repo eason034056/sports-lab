@@ -84,6 +84,12 @@ describe("event query", () => {
       market: "reb",
       point: "12h",
     });
+    expect(readEventQuery(new URLSearchParams("game=syn-den-min&market=reb&player=Drew%20Lane&point=3h"))).toEqual({
+      gameId: "syn-den-min",
+      player: "Drew Lane",
+      market: "reb",
+      point: "3h",
+    });
     expect(readEventQuery(new URLSearchParams("market=nope&point=2h&gameId=%20"))).toEqual({
       gameId: null,
       player: null,

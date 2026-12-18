@@ -14,7 +14,7 @@ import {
 } from "../lib/derive";
 import { eventHref } from "../lib/paths";
 import type { GateReport, MarketId, Position, Prop, Slate, SnapshotPoint } from "../lib/schema";
-import { useSlip } from "../lib/slip";
+import { buildSlipItem, useSlip } from "../lib/slip";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
 type LeanFilter = "all" | "over" | "under";
@@ -165,7 +165,22 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }):
                 aria-pressed={saved}
                 aria-label={action}
                 onClick={() => {
-                  slip.toggle({ propId: prop.prop_id, label: `${prop.player} ${label}` });
+                  const posted = state.kind === "posted" ? state : null;
+                  slip.toggle(
+                    buildSlipItem({
+                      propId: prop.prop_id,
+                      player: prop.player,
+                      market: prop.market,
+                      point: prop.snapshot_point,
+                      prediction: prop.prediction,
+                      team: prop.team,
+                      gameId: prop.game_id,
+                      line: posted ? posted.line : null,
+                      edge: posted ? posted.edge : null,
+                      lean: posted ? posted.lean : null,
+                      matchup: game ? `${game.away_abbr} @ ${game.home_abbr}` : undefined,
+                    }),
+                  );
                 }}
               >
                 {saved ? "In slip" : "+ Slip"}

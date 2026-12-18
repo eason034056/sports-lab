@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
-import { SlipPlaceholder } from "../../components/slip-placeholder";
+import { SlipBoard } from "../../components/slip-page";
 
 export default function SlipPage(): ReactElement {
-  return <SlipPlaceholder />;
+  return <SlipBoard />;
 }
