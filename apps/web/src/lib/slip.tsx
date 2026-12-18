@@ -2,29 +2,22 @@
 
 import { createContext, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 
-export const SLIP_STORAGE_KEY = "novig.slip";
+import { normalizeSlipItem, SLIP_STORAGE_KEY, type SlipItem } from "./slip-types";
 
-export type SlipItem = {
-  propId: string;
-  label: string;
-};
+export { buildSlipItem, normalizeSlipItem, SLIP_STORAGE_KEY } from "./slip-types";
+export type { SlipDraft, SlipItem, SlipLean } from "./slip-types";
 
 export type SlipApi = {
+  ready: boolean;
+  items: readonly SlipItem[];
   count: number;
   has: (propId: string) => boolean;
   toggle: (item: SlipItem) => void;
   remove: (propId: string) => void;
+  clear: () => void;
 };
 
 const SlipContext = createContext<SlipApi | null>(null);
-
-function isSlipItem(value: unknown): value is SlipItem {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const record = value as { propId?: unknown; label?: unknown };
-  return typeof record.propId === "string" && record.propId.length > 0 && typeof record.label === "string";
-}
 
 function readStored(): SlipItem[] {
   if (typeof window === "undefined") {
@@ -39,7 +32,10 @@ function readStored(): SlipItem[] {
     if (!Array.isArray(parsed)) {
       return [];
     }
-    return parsed.filter(isSlipItem);
+    return parsed.flatMap((entry) => {
+      const item = normalizeSlipItem(entry);
+      return item === null ? [] : [item];
+    });
   } catch {
     return [];
   }
@@ -67,6 +63,8 @@ export function SlipProvider({ children }: { children: ReactNode }): ReactElemen
 
   const api = useMemo<SlipApi>(
     () => ({
+      ready: hydrated,
+      items,
       count: items.length,
       has: (propId: string) => items.some((item) => item.propId === propId),
       toggle: (item: SlipItem) => {
@@ -84,8 +82,11 @@ export function SlipProvider({ children }: { children: ReactNode }): ReactElemen
             : current,
         );
       },
+      clear: () => {
+        setItems((current) => (current.length === 0 ? current : []));
+      },
     }),
-    [items],
+    [hydrated, items],
   );
 
   return <SlipContext.Provider value={api}>{children}</SlipContext.Provider>;
