@@ -451,8 +451,12 @@ def test_late_information_does_not_change_the_prediction(
     ][0]
     assert stored_late["prediction"] == stored_early["prediction"]
     reb = [row for row in _rows(conn, 200) if row["player_id"] == 10 and row["market"] == "reb"][0]
-    assert reb["line"] is None
-    assert reb["edge"] is None
+    early_reb = [
+        row for row in _rows(conn, 100) if row["player_id"] == 10 and row["market"] == "reb"
+    ][0]
+    assert reb["prediction"] == early_reb["prediction"]
+    assert reb["line"] == Decimal("99.5")
+    assert reb["edge"] == float(reb["prediction"]) - 99.5
     _write(conn, model_bundles, "12h", now + timedelta(minutes=5), game_id=100)
     rerun = [row for row in _rows(conn, 100) if row["player_id"] == 10 and row["market"] == "pts"][
         0
@@ -490,6 +494,177 @@ def test_missing_live_model_writes_nothing(conn: object, model_bundles: object) 
     with pytest.raises(NoLiveModelError, match="stl"):
         _write(conn, model_bundles, "12h", _as_of(TIP, "12h") + timedelta(minutes=5))
     assert _rows(conn) == []
+
+
+def _bare(conn: object) -> None:
+    """Two clubs and one prior game, with no odds median."""
+    _team(conn, 1, "HOM")
+    _team(conn, 2, "AWY")
+    _player(conn, 10, 1, "Home")
+    _player(conn, 11, 2, "Away")
+    _game(conn, 1, PRIOR_TIP)
+    _box(conn, 1, 10, VISIBLE, pts=10)
+    _game(conn, 100, TIP)
+
+
+def _pick(
+    conn: object,
+    player_id: int,
+    market: str,
+    point: str,
+    tip: datetime = TIP,
+) -> dict:
+    matched = [
+        row
+        for row in _rows(conn)
+        if row["player_id"] == player_id
+        and row["market"] == market
+        and row["snapshot_point"] == point
+        and row["tip_utc"] == tip
+    ]
+    assert len(matched) == 1
+    return matched[0]
+
+
+def test_median_stamped_after_the_scheduled_instant_is_stored(
+    conn: object, model_bundles: object
+) -> None:
+    """A median a few minutes after the snapshot instant is stored with the prediction."""
+    _bare(conn)
+    _register_all(conn, model_bundles)
+    as_of = _as_of(TIP, "12h")
+    stamp = as_of + timedelta(minutes=3)
+    _line(conn, 100, 10, "reb", "12h", TIP, Decimal("7.5"), stamp)
+    _write(conn, model_bundles, "12h", stamp)
+    row = _pick(conn, 10, "reb", "12h")
+    assert row["as_of"] == as_of
+    assert math.isfinite(row["prediction"])
+    assert row["line"] == Decimal("7.5")
+    assert row["edge"] == float(row["prediction"]) - 7.5
+
+
+def test_rerun_fills_a_null_line_without_a_new_row(conn: object, model_bundles: object) -> None:
+    """A later median fills line and edge on the same row and keeps the stored prediction."""
+    _bare(conn)
+    _register_all(conn, model_bundles)
+    as_of = _as_of(TIP, "12h")
+    _write(conn, model_bundles, "12h", as_of + timedelta(minutes=1))
+    before = _pick(conn, 10, "reb", "12h")
+    assert before["line"] is None
+    assert before["edge"] is None
+    count = len(_rows(conn))
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        UPDATE prediction_snapshots
+        SET prediction = 40
+        WHERE game_id = 100 AND player_id = 10 AND market = 'reb' AND snapshot_point = '12h'
+        """
+    )
+    stamp = as_of + timedelta(minutes=3)
+    _line(conn, 100, 10, "reb", "12h", TIP, Decimal("12.5"), stamp)
+    _write(conn, model_bundles, "12h", as_of + timedelta(minutes=4))
+    after = _pick(conn, 10, "reb", "12h")
+    assert len(_rows(conn)) == count
+    assert after["prediction"] == 40.0
+    assert after["line"] == Decimal("12.5")
+    assert after["edge"] == 27.5
+    assert after["model_version"] == before["model_version"]
+    assert after["as_of"] == before["as_of"]
+    assert after["gate_open"] == before["gate_open"]
+    assert after["status"] == "active"
+
+
+def test_rerun_does_not_replace_a_stored_line(conn: object, model_bundles: object) -> None:
+    """A median that changes later does not replace a line already stored."""
+    _bare(conn)
+    _register_all(conn, model_bundles)
+    as_of = _as_of(TIP, "12h")
+    _line(conn, 100, 10, "reb", "12h", TIP, Decimal("6.5"), as_of - timedelta(minutes=1))
+    now = as_of + timedelta(minutes=2)
+    _write(conn, model_bundles, "12h", now)
+    stored = _pick(conn, 10, "reb", "12h")
+    count = len(_rows(conn))
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        UPDATE odds_median
+        SET line = 30
+        WHERE game_id = 100 AND player_id = 10 AND market = 'reb' AND snapshot_point = '12h'
+        """
+    )
+    _write(conn, model_bundles, "12h", now + timedelta(minutes=1))
+    again = _pick(conn, 10, "reb", "12h")
+    assert len(_rows(conn)) == count
+    assert again["line"] == stored["line"]
+    assert again["edge"] == stored["edge"]
+    assert again["prediction"] == stored["prediction"]
+    assert again["model_version"] == stored["model_version"]
+    assert again["as_of"] == stored["as_of"]
+
+
+def test_median_from_another_snapshot_point_is_not_attached(
+    conn: object, model_bundles: object
+) -> None:
+    """A median stored for 6h is not the 12h line."""
+    _bare(conn)
+    _register_all(conn, model_bundles)
+    as_of = _as_of(TIP, "12h")
+    _line(conn, 100, 10, "reb", "6h", TIP, Decimal("9.5"), as_of + timedelta(minutes=1))
+    _write(conn, model_bundles, "12h", as_of + timedelta(minutes=5))
+    row = _pick(conn, 10, "reb", "12h")
+    assert row["line"] is None
+    assert row["edge"] is None
+
+
+def test_median_after_the_writer_clock_is_not_attached(conn: object, model_bundles: object) -> None:
+    """A median stamped after now is left empty."""
+    _bare(conn)
+    _register_all(conn, model_bundles)
+    as_of = _as_of(TIP, "12h")
+    now = as_of + timedelta(minutes=5)
+    _line(conn, 100, 10, "reb", "12h", TIP, Decimal("4.5"), now + timedelta(minutes=1))
+    _write(conn, model_bundles, "12h", now)
+    row = _pick(conn, 10, "reb", "12h")
+    assert row["line"] is None
+    assert row["edge"] is None
+
+
+def test_restored_tip_fills_a_null_line_and_the_old_tip_stays_empty(
+    conn: object, model_bundles: object
+) -> None:
+    """A superseded tip is not filled. Restoring that tip can fill its NULL line."""
+    _bare(conn)
+    _register_all(conn, model_bundles)
+    as_of = _as_of(TIP, "12h")
+    _write(conn, model_bundles, "12h", as_of + timedelta(minutes=1))
+    original = _pick(conn, 10, "reb", "12h")
+    assert original["line"] is None
+    postponed = TIP + timedelta(days=1)
+    conn.execute(  # type: ignore[attr-defined]
+        "UPDATE games SET tip_utc = %(tip)s WHERE game_id = 100",
+        {"tip": postponed},
+    )
+    _line(conn, 100, 10, "reb", "12h", TIP, Decimal("8.5"), as_of + timedelta(minutes=3))
+    _write(conn, model_bundles, "1h", postponed - timedelta(minutes=20))
+    pushed = _pick(conn, 10, "reb", "12h", TIP)
+    assert pushed["status"] == "superseded"
+    assert pushed["line"] is None
+    assert pushed["edge"] is None
+    assert pushed["prediction"] == original["prediction"]
+    conn.execute(  # type: ignore[attr-defined]
+        "UPDATE games SET tip_utc = %(tip)s WHERE game_id = 100",
+        {"tip": TIP},
+    )
+    before = len(_rows(conn))
+    _write(conn, model_bundles, "12h", as_of + timedelta(minutes=10))
+    restored = _pick(conn, 10, "reb", "12h", TIP)
+    assert len(_rows(conn)) == before
+    assert restored["status"] == "active"
+    assert restored["line"] == Decimal("8.5")
+    assert restored["edge"] == float(restored["prediction"]) - 8.5
+    assert restored["prediction"] == original["prediction"]
+    assert restored["model_version"] == original["model_version"]
+    assert restored["as_of"] == original["as_of"]
+    assert restored["gate_open"] is False
 
 
 class _ScoreRow:
