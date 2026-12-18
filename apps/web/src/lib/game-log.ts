@@ -48,14 +48,16 @@ function byNewest(left: LoggedGame, right: LoggedGame): number {
 }
 
 function applyWindow(games: readonly LoggedGame[], window: LogWindow, opponent: string): LoggedGame[] {
-  const sorted = [...games].sort(byNewest);
+  // Every window counts played games only. minutes === 0 stays on the
+  // published roster so playedOn can still see a teammate DNP.
+  const played = [...games].filter((game) => game.minutes > 0).sort(byNewest);
   if (window === "season") {
-    return sorted;
+    return played;
   }
   if (window === "h2h") {
-    return sorted.filter((game) => game.opponent === opponent);
+    return played.filter((game) => game.opponent === opponent);
   }
-  return sorted.slice(0, WINDOW_SIZE[window]);
+  return played.slice(0, WINDOW_SIZE[window]);
 }
 
 function applyVenue(games: readonly LoggedGame[], venue: VenueFilter): LoggedGame[] {

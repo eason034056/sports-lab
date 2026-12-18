@@ -1,0 +1,311 @@
+"""Point-in-time rows from Postgres, including Eastern date boundaries."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from gamelog.build import build_team_log
+from gamelog.publish import LocalDirectoryTarget, build_manifest, documents_from
+from gamelog.query import load_log_rows
+from gamelog.schema import validate_manifest, validate_team_log
+from gamelog.teams import NBA_TEAMS
+
+THROUGH = date(2026, 3, 7)
+TIP = datetime(2026, 3, 7, 23, 0, tzinfo=UTC)
+
+
+def _team(conn: object, team_id: int, abbr: str) -> None:
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO teams (team_id, abbreviation, full_name)
+        VALUES (%(team_id)s, %(abbr)s, %(abbr)s)
+        """,
+        {"team_id": team_id, "abbr": abbr},
+    )
+
+
+def _player(
+    conn: object,
+    player_id: int,
+    team_id: int,
+    first: str,
+    last: str,
+    position: str = "G",
+) -> None:
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO players (player_id, first_name, last_name, full_name, position, team_id)
+        VALUES (%(player_id)s, %(first)s, %(last)s, %(full)s, %(position)s, %(team_id)s)
+        """,
+        {
+            "player_id": player_id,
+            "first": first,
+            "last": last,
+            "full": f"{first} {last}",
+            "position": position,
+            "team_id": team_id,
+        },
+    )
+
+
+def _game(
+    conn: object,
+    game_id: int,
+    tip: datetime,
+    home: int,
+    away: int,
+    available_at: datetime,
+    *,
+    season: str = "2025-26",
+    season_type: str = "regular",
+    status: str | None = "Final",
+) -> None:
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO games (
+            game_id, season, season_type, tip_utc, status,
+            home_team_id, away_team_id, available_at
+        ) VALUES (
+            %(game_id)s, %(season)s, %(season_type)s, %(tip)s, %(status)s,
+            %(home)s, %(away)s, %(available_at)s
+        )
+        """,
+        {
+            "game_id": game_id,
+            "season": season,
+            "season_type": season_type,
+            "tip": tip,
+            "status": status,
+            "home": home,
+            "away": away,
+            "available_at": available_at,
+        },
+    )
+
+
+def _stat(
+    conn: object,
+    game_id: int,
+    player_id: int,
+    minutes: float,
+    available_at: datetime,
+    *,
+    pts: float = 10,
+) -> None:
+    game_date = conn.execute(  # type: ignore[attr-defined]
+        "SELECT game_date_et FROM games WHERE game_id = %(game_id)s",
+        {"game_id": game_id},
+    ).fetchone()["game_date_et"]
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO player_game_stats (
+            game_id, player_id, game_date_et, starter, "min",
+            pts, reb, ast, fg3m, stl, blk, available_at
+        ) VALUES (
+            %(game_id)s, %(player_id)s, %(game_date_et)s, true, %(minutes)s,
+            %(pts)s, 1, 1, 1, 0, 0, %(available_at)s
+        )
+        """,
+        {
+            "game_id": game_id,
+            "player_id": player_id,
+            "game_date_et": game_date,
+            "minutes": minutes,
+            "pts": pts,
+            "available_at": available_at,
+        },
+    )
+
+
+def _names(logs: dict, team: str) -> list[str]:
+    return [player.player for player in logs[team].players]
+
+
+def test_traded_player_keeps_only_games_the_current_team_played(conn: object) -> None:
+    """Moving team_id to a club that did not play drops the old game."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _team(conn, 3, "LAL")
+    _player(conn, 10, 1, "Casey", "North")
+    _game(conn, 100, TIP, 1, 2, TIP)
+    _stat(conn, 100, 10, 30, TIP, pts=18)
+    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(logs, "BOS") == ["Casey North"]
+    assert logs["BOS"].players[0].games[0]["home"] is True
+    assert logs["BOS"].players[0].games[0]["opponent"] == "NYK"
+    assert _names(logs, "NYK") == []
+
+    conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
+    moved = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(moved, "BOS") == []
+    assert _names(moved, "NYK") == []
+    assert _names(moved, "LAL") == []
+
+    later_tip = datetime(2026, 3, 6, 23, 0, tzinfo=UTC)
+    _game(conn, 101, later_tip, 3, 1, later_tip)
+    _stat(conn, 101, 10, 28, later_tip, pts=22)
+    current = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(current, "LAL") == ["Casey North"]
+    game = current["LAL"].players[0].games[0]
+    assert game["home"] is True
+    assert game["opponent"] == "BOS"
+    assert game["stats"]["pts"] == 22
+
+
+def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> None:
+    """player_game_stats has no team_id, so a game vs the new club lands on it.
+
+    Casey plays for BOS against LAL, then players.team_id moves to LAL.
+    The same row is filed on LAL. A schema change is out of scope here.
+    """
+    columns = conn.execute(  # type: ignore[attr-defined]
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'player_game_stats'
+        ORDER BY ordinal_position
+        """
+    ).fetchall()
+    names = [row["column_name"] for row in columns]
+    assert "team_id" not in names
+    assert names == [
+        "game_id",
+        "player_id",
+        "game_date_et",
+        "starter",
+        "min",
+        "pts",
+        "reb",
+        "ast",
+        "fg3m",
+        "stl",
+        "blk",
+        "available_at",
+    ]
+
+    _team(conn, 1, "BOS")
+    _team(conn, 3, "LAL")
+    _player(conn, 10, 1, "Casey", "North")
+    tip = datetime(2026, 3, 5, 23, 0, tzinfo=UTC)
+    _game(conn, 110, tip, 1, 3, tip)
+    _stat(conn, 110, 10, 30, tip, pts=19)
+    before = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(before, "BOS") == ["Casey North"]
+    original = before["BOS"].players[0].games[0]
+    assert original["home"] is True
+    assert original["opponent"] == "LAL"
+
+    conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
+    after = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(after, "BOS") == []
+    assert _names(after, "LAL") == ["Casey North"]
+    misfiled = after["LAL"].players[0].games[0]
+    assert misfiled["date_et"] == "2026-03-05"
+    assert misfiled["home"] is False
+    assert misfiled["opponent"] == "BOS"
+    assert misfiled["stats"]["pts"] == 19
+
+
+def test_dst_boundary_uses_the_eastern_date_of_the_tip(conn: object) -> None:
+    """A tip just before midnight ET stays on the previous date. After it, it does not."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    _player(conn, 11, 2, "Eden", "Brooks", position="F")
+    before = datetime(2026, 3, 8, 4, 30, tzinfo=UTC)
+    after = datetime(2026, 3, 8, 5, 30, tzinfo=UTC)
+    _game(conn, 200, before, 1, 2, before)
+    _stat(conn, 200, 10, 30, before, pts=15)
+    _game(conn, 201, after, 2, 1, datetime(2026, 3, 7, 12, 0, tzinfo=UTC))
+    _stat(conn, 201, 11, 30, datetime(2026, 3, 7, 12, 0, tzinfo=UTC), pts=9)
+    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(logs, "BOS") == ["Casey North"]
+    assert logs["BOS"].players[0].games[0]["date_et"] == "2026-03-07"
+    assert _names(logs, "NYK") == []
+
+
+def test_available_at_cutoff_hides_the_next_morning_and_the_exact_midnight(
+    conn: object,
+) -> None:
+    """A stat stamped at the next Eastern midnight is not knowable on through."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    _player(conn, 11, 1, "Eden", "Brooks", position="F")
+    _player(conn, 12, 1, "Micah", "Lang", position="C")
+    _game(conn, 300, TIP, 1, 2, TIP)
+    _stat(conn, 300, 10, 30, datetime(2026, 3, 8, 4, 59, tzinfo=UTC), pts=11)
+    _stat(conn, 300, 11, 30, datetime(2026, 3, 8, 5, 0, tzinfo=UTC), pts=12)
+    _stat(conn, 300, 12, 0, datetime(2026, 3, 8, 13, 0, tzinfo=UTC), pts=13)
+    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(logs, "BOS") == ["Casey North"]
+    assert logs["BOS"].players[0].games[0]["minutes"] == 30
+
+    later = build_team_log(load_log_rows(conn, date(2026, 3, 8)), date(2026, 3, 8))
+    assert _names(later, "BOS") == ["Casey North", "Eden Brooks", "Micah Lang"]
+
+
+def test_game_available_at_in_the_future_hides_an_otherwise_ready_stat(conn: object) -> None:
+    """Both stamps have to be knowable. A later game row hides the stat."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    _game(conn, 310, TIP, 1, 2, datetime(2026, 3, 8, 5, 0, tzinfo=UTC))
+    _stat(conn, 310, 10, 30, TIP)
+    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(logs, "BOS") == []
+
+
+def test_scheduled_preseason_and_prior_season_rows_are_omitted(conn: object) -> None:
+    """Only counting, completed games from the season that contains through."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    _player(conn, 11, 1, "Eden", "Brooks", position="F")
+    _player(conn, 12, 1, "Micah", "Lang", position="C")
+    _player(conn, 13, 1, "Quinn", "Vale", position="G-F")
+    _player(conn, 14, 1, "Avery", "Stone", position="F-C")
+    _game(conn, 400, TIP, 1, 2, TIP, status="Scheduled")
+    _stat(conn, 400, 10, 30, TIP)
+    _game(conn, 401, TIP, 1, 2, TIP, season_type="preseason")
+    _stat(conn, 401, 11, 30, TIP)
+    old_tip = datetime(2025, 3, 7, 23, 0, tzinfo=UTC)
+    _game(conn, 402, old_tip, 1, 2, old_tip, season="2024-25")
+    _stat(conn, 402, 12, 30, old_tip)
+    _game(conn, 403, TIP, 1, 2, TIP, status="Final/OT")
+    _stat(conn, 403, 13, 30, TIP, pts=21)
+    _game(conn, 404, TIP, 1, 2, TIP, status=None)
+    _stat(conn, 404, 14, 12, TIP, pts=8)
+    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert _names(logs, "BOS") == ["Avery Stone", "Quinn Vale"]
+    by_name = {player.player: player for player in logs["BOS"].players}
+    assert by_name["Quinn Vale"].games[0]["stats"]["pts"] == 21
+    assert by_name["Avery Stone"].form["pts"].l10_n == 1
+    assert by_name["Avery Stone"].form["pts"].l10_pushes == 1
+
+
+def test_publish_writes_thirty_files_from_postgres(conn: object, tmp_path: Path) -> None:
+    """A zero-minute row is in the file, and every other club is still written."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    _game(conn, 500, TIP, 1, 2, TIP)
+    _stat(conn, 500, 10, 0, TIP, pts=0)
+    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    assert logs["BOS"].players[0].games[0]["minutes"] == 0
+    assert logs["BOS"].players[0].form["pts"].l10_n == 0
+    assert logs["BOS"].players[0].form["pts"].form == "0/0"
+    documents = documents_from(logs)
+    manifest = build_manifest("pit", THROUGH.isoformat())
+    LocalDirectoryTarget(tmp_path).publish("pit", documents, manifest)
+    loaded = json.loads((tmp_path / "manifest.json").read_text())
+    validate_manifest(loaded)
+    assert loaded["teams"] == list(NBA_TEAMS)
+    for team in NBA_TEAMS:
+        document = json.loads((tmp_path / "v" / "pit" / f"{team}.json").read_text())
+        validate_team_log(document)
+    bos = json.loads((tmp_path / "v" / "pit" / "BOS.json").read_text())
+    assert bos["players"][0]["games"][0]["minutes"] == 0
+    assert bos["players"][0]["position"] == "G"

@@ -160,6 +160,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write the report from games already stored and do not fetch PDFs",
     )
+    from gamelog.cli import add_arguments
+
+    logs = sub.add_parser(
+        "publish-game-logs",
+        help="publish the thirty team game-log JSON files",
+    )
+    add_arguments(logs)
     return parser
 
 
@@ -192,6 +199,7 @@ def main(
             "injury-parse",
             "injury-as-of",
             "injury-backfill",
+            "publish-game-logs",
         }
         and not dry_backfill
     )
@@ -242,6 +250,10 @@ def main(
                 s3_client=s3_client,
                 commit=commit,
             )
+        if args.command == "publish-game-logs":
+            from gamelog.cli import execute
+
+            return execute(args, conn=conn, s3_client=s3_client, now=clock)
         if args.command == "injury-as-of":
             return _run_injury_as_of(args, conn)
         if args.command == "injury-report":
