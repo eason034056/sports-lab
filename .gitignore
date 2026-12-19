@@ -73,6 +73,7 @@ data/
 raw/
 dumps/
 odds-history-raw/
+backtest-output/
 /workspace/
 
 # Environment files
