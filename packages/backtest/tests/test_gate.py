@@ -160,6 +160,53 @@ def test_empty_combo_fails_with_zero_n() -> None:
     assert combo_passed(score) is False
 
 
+def test_gate_mae_ignores_prediction_equal_to_line_rows() -> None:
+    rows = [
+        scored_row(
+            game_id=index,
+            prediction=12.0,
+            actual=12.0,
+            line=10.5,
+            naive=12.1,
+        )
+        for index in range(1, 501)
+    ]
+    passing = score_combo(rows, seed=0)
+    assert passing.n == 500
+    assert passing.mae == 0.0
+    assert abs(passing.naive_mae - 0.1) < 1e-9
+    assert combo_passed(passing) is True
+
+    for offset in range(10):
+        rows.append(
+            scored_row(
+                game_id=600 + offset,
+                prediction=10.5,
+                actual=20.0,
+                line=10.5,
+                naive=20.0,
+            )
+        )
+    scored = score_combo(rows, seed=0)
+    assert scored.n == 500
+    assert scored.n_equal_line == 10
+    assert scored.mae == 0.0
+    assert abs(scored.naive_mae - 0.1) < 1e-9
+    assert combo_passed(scored) is True
+
+
+def test_gate_mae_still_includes_pushes() -> None:
+    rows = [
+        scored_row(game_id=1, prediction=12.0, actual=12.0, line=10.5, naive=12.0),
+        scored_row(game_id=2, prediction=12.0, actual=10.5, line=10.5, naive=10.5),
+    ]
+    score = score_combo(rows)
+    assert score.n == 2
+    assert score.n_push == 1
+    assert score.mae == 0.75
+    assert score.naive_mae == 0.0
+
+
 class _MetricRow:
     """Adapter so ``score_predictions`` can read a ``ScoredRow``."""
 

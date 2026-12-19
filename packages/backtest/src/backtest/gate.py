@@ -6,7 +6,8 @@ so it is left out of the recommendation count and tallied in
 ``n_equal_line``. ``n`` is the recommendation count, including pushes.
 
 A push is a recommendation whose actual equals the line. Pushes stay out of
-the hit-rate numerator and denominator. ``ci_low`` is the date-clustered
+the hit-rate numerator and denominator, and they stay in MAE. Gate MAE and
+naive MAE use recommendations only. ``ci_low`` is the date-clustered
 bootstrap from ``models.metrics.score_predictions``. There is no Holm or
 other multiple-comparison correction. A combo passes only when ``n >= 500``,
 ``ci_low > 0.524``, and ``mae`` is strictly below ``naive_mae``.
@@ -95,13 +96,13 @@ def score_combo(rows: Sequence[object], *, seed: int = 0) -> ComboScore:
         )
     n_equal_line = 0
     n_push = 0
-    recommendations = 0
+    recommendations: list[object] = []
     for row in rows:
         side = label_side(float(row.prediction), float(row.line))
         if side is None:
             n_equal_line += 1
             continue
-        recommendations += 1
+        recommendations.append(row)
         if float(row.actual) == float(row.line):
             n_push += 1
     metrics = score_predictions(
@@ -111,15 +112,24 @@ def score_combo(rows: Sequence[object], *, seed: int = 0) -> ComboScore:
     )
     n_decided = int(metrics["n_decided"])
     hit_rate = None if n_decided == 0 else float(metrics["hit_rate"])
+    mae, naive_mae = _recommendation_mae(recommendations)
     return ComboScore(
         market=str(market),
         snapshot_point=str(snapshot_point),
-        n=recommendations,
+        n=len(recommendations),
         n_decided=n_decided,
         n_push=n_push,
         n_equal_line=n_equal_line,
         hit_rate=hit_rate,
         ci_low=float(metrics["ci_low"]),
-        mae=float(metrics["mae"]),
-        naive_mae=float(metrics["naive_mae"]),
+        mae=mae,
+        naive_mae=naive_mae,
     )
+
+
+def _recommendation_mae(rows: Sequence[object]) -> tuple[float | None, float | None]:
+    if not rows:
+        return None, None
+    errors = [abs(float(row.prediction) - float(row.actual)) for row in rows]
+    naive_errors = [abs(float(row.naive) - float(row.actual)) for row in rows]
+    return sum(errors) / len(errors), sum(naive_errors) / len(naive_errors)

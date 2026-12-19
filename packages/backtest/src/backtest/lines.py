@@ -3,6 +3,10 @@
 Raw files store bookmakers at ``body.data.bookmakers``. Parsing uses
 ``odds_history.importer.parse_snapshot``. The median uses
 ``odds_history.median_builder`` and ``db.median``, not a new median.
+A group with no BDL-overlap book is skipped, matching
+``build_historical_medians``. A malformed snapshot is skipped. Both skips
+are counted. Database lines are kept only when ``available_at`` is strictly
+before ``tip_utc``.
 """
 
 from __future__ import annotations
@@ -12,7 +16,8 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
-from odds_history.importer import PropLineObservation, parse_snapshot
+from db.median import InsufficientBdlOverlap
+from odds_history.importer import PropLineObservation, SnapshotParseError, parse_snapshot
 from odds_history.median_builder import median_for_observations
 
 
@@ -28,13 +33,23 @@ class RawMedian:
     observations: tuple[PropLineObservation, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class RawMedianLoad:
+    """Medians from a raw batch, plus skipped-group and skipped-file counts."""
+
+    medians: tuple[RawMedian, ...]
+    n_skipped_no_overlap: int
+    n_skipped_malformed: int
+
+
 def load_lines_from_db(conn: Any) -> list[dict[str, Any]]:
-    """Return every ``odds_median`` row as a dict."""
+    """Return ``odds_median`` rows whose clock is strictly before tip."""
     rows = conn.execute(
         """
         SELECT game_id, player_id, market, snapshot_point, tip_utc,
                line, book_count, bdl_overlap_book_count, vendors, available_at
         FROM odds_median
+        WHERE available_at < tip_utc
         ORDER BY game_id, player_id, market, snapshot_point, tip_utc
         """
     ).fetchall()
@@ -46,11 +61,16 @@ def medians_from_raw_payloads(
     *,
     game_ids: Mapping[str, int],
     player_ids: Mapping[str, int],
-) -> list[RawMedian]:
+) -> RawMedianLoad:
     """Parse raw snapshots and median each game, player, market, and point."""
     grouped: dict[tuple[int, int, str, str], list[PropLineObservation]] = {}
+    skipped_malformed = 0
     for payload in payloads:
-        parsed = parse_snapshot(payload, source="memory")
+        try:
+            parsed = parse_snapshot(payload, source="memory")
+        except (SnapshotParseError, ValueError, TypeError, KeyError):
+            skipped_malformed += 1
+            continue
         game_id = game_ids.get(parsed.event_id)
         if game_id is None:
             continue
@@ -62,8 +82,13 @@ def medians_from_raw_payloads(
             key = (game_id, player_id, resolved.market, resolved.snapshot_point)
             grouped.setdefault(key, []).append(resolved)
     medians: list[RawMedian] = []
+    skipped_overlap = 0
     for (game_id, player_id, market, point), observations in grouped.items():
-        result = median_for_observations(observations)
+        try:
+            result = median_for_observations(observations)
+        except (InsufficientBdlOverlap, ValueError):
+            skipped_overlap += 1
+            continue
         medians.append(
             RawMedian(
                 game_id=game_id,
@@ -74,4 +99,8 @@ def medians_from_raw_payloads(
                 observations=tuple(observations),
             )
         )
-    return medians
+    return RawMedianLoad(
+        medians=tuple(medians),
+        n_skipped_no_overlap=skipped_overlap,
+        n_skipped_malformed=skipped_malformed,
+    )

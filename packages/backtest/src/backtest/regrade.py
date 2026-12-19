@@ -1,7 +1,8 @@
 """Recompute gate scores when official stats are corrected within 30 days.
 
-A correction is accepted when ``corrected_at`` falls on the game date or
-within the next 30 calendar days. Later corrections are ignored and counted.
+A correction is accepted when the America/New_York date of ``corrected_at``
+falls on the game date or within the next 30 calendar days. Later
+corrections are ignored and counted.
 The accepted set is recorded on the result so a caller can store it next to
 the gate report.
 """
@@ -11,11 +12,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from backtest.gate import ComboScore
 from backtest.report import build_combo_results
 
 REGRADE_WINDOW_DAYS = 30
+_ET = ZoneInfo("America/New_York")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +50,8 @@ def within_regrade_window(game_date_et: date, corrected_at: datetime) -> bool:
     if corrected_at.tzinfo is None or corrected_at.utcoffset() is None:
         raise ValueError("corrected_at must be timezone-aware")
     last_day = game_date_et + timedelta(days=REGRADE_WINDOW_DAYS)
-    return game_date_et <= corrected_at.date() <= last_day
+    corrected_day = corrected_at.astimezone(_ET).date()
+    return game_date_et <= corrected_day <= last_day
 
 
 def regrade(rows: Sequence[object], corrections: Sequence[StatCorrection]) -> RegradeResult:

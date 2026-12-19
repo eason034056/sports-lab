@@ -1,5 +1,6 @@
 """Backtest, 40-combo go-live gate, CLV, and the 30-day regrade path."""
 
+from backtest.assemble import assemble_scored_rows, lines_from_medians, run_gate_pipeline
 from backtest.clv import ClvScore, closing_line, clv_for_pick, score_clv
 from backtest.exam import HoldoutExam, run_holdout_exam, run_selection
 from backtest.gate import (
@@ -11,7 +12,7 @@ from backtest.gate import (
     label_side,
     score_combo,
 )
-from backtest.lines import RawMedian, load_lines_from_db, medians_from_raw_payloads
+from backtest.lines import RawMedian, RawMedianLoad, load_lines_from_db, medians_from_raw_payloads
 from backtest.regrade import REGRADE_WINDOW_DAYS, RegradeResult, StatCorrection, regrade
 from backtest.report import (
     SITE_GATE_PATH,
@@ -33,9 +34,11 @@ __all__ = [
     "ComboScore",
     "HoldoutExam",
     "RawMedian",
+    "RawMedianLoad",
     "RegradeResult",
     "ScoredRow",
     "StatCorrection",
+    "assemble_scored_rows",
     "build_combo_results",
     "build_gate_report",
     "clv_for_pick",
@@ -43,9 +46,11 @@ __all__ = [
     "combo_passed",
     "gate_combos",
     "label_side",
+    "lines_from_medians",
     "load_lines_from_db",
     "medians_from_raw_payloads",
     "regrade",
+    "run_gate_pipeline",
     "run_holdout_exam",
     "run_selection",
     "score_clv",
