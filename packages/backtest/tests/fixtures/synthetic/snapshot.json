@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "sport": "basketball_nba",
+  "season": "2024-25",
+  "event_id": "evt1",
+  "point": "12h",
+  "offset_hours": 12,
+  "commence_time": "2024-11-13T00:00:00Z",
+  "requested_date": "2024-11-12T12:00:00Z",
+  "requested_at": "2024-11-12T12:05:00Z",
+  "visible_time": "2024-11-12T11:57:20Z",
+  "previous_timestamp": "2024-11-12T11:52:20Z",
+  "next_timestamp": "2024-11-12T12:02:20Z",
+  "headers": {},
+  "regions": ["us"],
+  "markets_requested": ["player_points"],
+  "markets_returned": ["player_points"],
+  "bookmaker_count": 1,
+  "body": {
+    "timestamp": "2024-11-12T11:57:20Z",
+    "previous_timestamp": "2024-11-12T11:52:20Z",
+    "next_timestamp": "2024-11-12T12:02:20Z",
+    "data": {
+      "id": "evt1",
+      "commence_time": "2024-11-13T00:00:00Z",
+      "home_team": "Boston Celtics",
+      "away_team": "New York Knicks",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2024-11-12T11:57:20Z",
+          "markets": [
+            {
+              "key": "player_points",
+              "last_update": "2024-11-12T11:57:20Z",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "description": "Jayson Tatum",
+                  "price": -110,
+                  "point": 27.5
+                },
+                {
+                  "name": "Under",
+                  "description": "Jayson Tatum",
+                  "price": -110,
+                  "point": 27.5
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

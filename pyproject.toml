@@ -3,6 +3,7 @@ name = "sports-lab"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "backtest",
     "db",
     "dispatcher",
     "features",
@@ -17,6 +18,7 @@ dependencies = [
 members = ["packages/*", "infra"]
 
 [tool.uv.sources]
+backtest = { workspace = true }
 db = { workspace = true }
 dispatcher = { workspace = true }
 features = { workspace = true }
@@ -68,4 +70,6 @@ pythonpath = [
     "packages/predictions/src",
     "packages/dispatcher/src",
     "packages/dispatcher/tests",
+    "packages/backtest/src",
+    "packages/backtest/tests",
 ]
