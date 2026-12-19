@@ -3,6 +3,8 @@
 The command writes a gate only when predictions and lines are present. If
 those inputs are missing, it says the live backtest was not run and exits 0.
 Bad arguments and a database error exit non-zero. It does not invent scores.
+Raw odds files are read recursively. Event-list caches under ``_events`` are
+skipped. Game and player maps can come from flags, JSON files, or the database.
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+
+from odds_history.importer import PostgresResolver, SnapshotParseError, parse_snapshot
 
 from backtest.assemble import lines_from_medians, run_gate_pipeline
 from backtest.lines import load_lines_from_db, medians_from_raw_payloads
@@ -39,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Map player name=player_id. Repeatable.",
     )
+    parser.add_argument("--game-map", help="JSON object of event_id to game_id.")
+    parser.add_argument("--player-map", help="JSON object of player name to player_id.")
     args = parser.parse_args(argv)
     output = Path(args.output_dir)
     if args.predictions and args.odds_dir:
@@ -63,13 +69,26 @@ def _run_from_files(args: argparse.Namespace, output: Path) -> int:
         print("live backtest was not run: predictions or odds directory is missing")
         return 0
     predictions = json.loads(predictions_path.read_text(encoding="utf-8"))
-    payloads = [
-        json.loads(path.read_text(encoding="utf-8")) for path in sorted(odds_dir.glob("*.json"))
-    ]
+    payloads = _load_snapshot_payloads(odds_dir)
+    try:
+        game_ids = _maps_from_args(args.game_id, args.game_map)
+        player_ids = _maps_from_args(args.player_id, args.player_map)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"map file error: {exc}") from exc
+    if (not game_ids or not player_ids) and _has_db_settings():
+        try:
+            db_games, db_players = _maps_from_database(payloads)
+        except Exception as exc:
+            print(f"database error: {exc}")
+            return 1
+        if not game_ids:
+            game_ids = db_games
+        if not player_ids:
+            player_ids = db_players
     loaded = medians_from_raw_payloads(
         payloads,
-        game_ids=_parse_map(args.game_id, value_type=int),
-        player_ids=_parse_map(args.player_id, value_type=int),
+        game_ids=game_ids,
+        player_ids=player_ids,
     )
     if not loaded.medians or not predictions:
         print("live backtest was not run: no usable predictions or median lines")
@@ -133,6 +152,69 @@ def _run_from_database(args: argparse.Namespace, output: Path) -> int:
         return 1
     print(f"wrote {written['report_path']}")
     return 0
+
+
+def _load_snapshot_payloads(odds_dir: Path) -> list[dict]:
+    """Read nested snapshot JSON and skip ``_events`` caches."""
+    payloads: list[dict] = []
+    for path in sorted(item for item in odds_dir.rglob("*.json") if item.is_file()):
+        if "_events" in path.parts:
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            payloads.append({})
+            continue
+        payloads.append(payload if isinstance(payload, dict) else {})
+    return payloads
+
+
+def _maps_from_args(flag_items: list[str], map_path: str | None) -> dict[str, int]:
+    mapped = _parse_map(flag_items, value_type=int)
+    if not map_path:
+        return mapped
+    payload = json.loads(Path(map_path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("map file must be a JSON object")
+    for key, value in payload.items():
+        mapped[str(key)] = int(value)
+    return mapped
+
+
+def _maps_from_database(payloads: list[dict]) -> tuple[dict[str, int], dict[str, int]]:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    url = os.environ.get("DATABASE_URL") or ""
+    conn = (
+        psycopg.connect(url, row_factory=dict_row) if url else psycopg.connect(row_factory=dict_row)
+    )
+    game_ids: dict[str, int] = {}
+    player_ids: dict[str, int] = {}
+    try:
+        resolver = PostgresResolver(conn)
+        for payload in payloads:
+            try:
+                parsed = parse_snapshot(payload, source="memory")
+            except (SnapshotParseError, ValueError, TypeError, KeyError):
+                continue
+            game_id = resolver.resolve_game(
+                event_id=parsed.event_id,
+                commence_time=parsed.commence_time,
+                home_team=parsed.home_team,
+                away_team=parsed.away_team,
+                season=parsed.season,
+            )
+            if game_id is None:
+                continue
+            game_ids[parsed.event_id] = game_id
+            for observation in parsed.observations:
+                player_id = resolver.resolve_player(name=observation.player_name, game_id=game_id)
+                if player_id is not None:
+                    player_ids[observation.player_name] = player_id
+    finally:
+        conn.close()
+    return game_ids, player_ids
 
 
 def _parse_map(items: list[str], *, value_type):

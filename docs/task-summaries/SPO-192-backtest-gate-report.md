@@ -25,7 +25,7 @@ This note is the SPO-192 progress record. Feature work does not add or edit `doc
 | Regrade | A correction is accepted when the America/New_York date of `corrected_at` is the game date or within the next 30 calendar days. The timestamp's own zone is not used. Later corrections are ignored and counted. Accepted corrections are recorded on the result and scores are recomputed. |
 | Lines | Read `odds_median` rows with `available_at` strictly before `tip_utc`, or parse raw JSON with bookmakers at `body.data.bookmakers` through `odds_history.importer.parse_snapshot` and `odds_history.median_builder` / `db.median`. A group with no BDL-overlap book is skipped and counted, matching `build_historical_medians`. A malformed snapshot is skipped and counted. One bad group or file does not abort the batch. |
 | Assembler | `assemble_scored_rows` joins labeled predictions to the snapshot median, sets the close with `closing_line()`, and keeps the last-10 naive already stored on the labeled row. `run_gate_pipeline` then calls `build_combo_results` and `write_gate_outputs`. |
-| CLI | `python -m backtest` runs that pipeline when predictions plus a raw odds directory, or predictions plus database lines, are present. Missing inputs print that the live backtest was not run and exit 0. Bad arguments and a database error exit non-zero. The command does not invent scores. |
+| CLI | `python -m backtest` runs that pipeline when predictions plus a raw odds directory, or predictions plus database lines, are present. Raw files are read recursively as `<season>/<event_id>/T-12h.json` and the other snapshot names. `_events` caches are skipped. Game and player maps come from `--game-id` / `--player-id`, from `--game-map` / `--player-map` JSON files, or from the database through the existing importer resolver. Missing inputs print that the live backtest was not run and exit 0. Bad arguments and a database error exit non-zero. The command does not invent scores. |
 
 ## TDD
 
@@ -46,7 +46,7 @@ After the package, `uv run pytest packages/backtest/tests` reported 24 passed.
 
 QA follow-up tests were also written first. The red run then failed on the MAE probe (`mae=0.18627`), on `InsufficientBdlOverlap`, on a malformed snapshot, on a line stamped at tip, on the New York regrade date, on CLI database errors exiting 0, and on a missing assembler module.
 
-After the fixes, `uv run pytest packages/backtest/tests` reported 37 passed.
+After the QA fixes, `uv run pytest packages/backtest/tests` reported 37 passed. After the nested-file and map-file follow-up, the same command reported 41 passed.
 
 ## Mutation checks
 
@@ -77,7 +77,7 @@ uv run pytest
 uv run python scripts/check_no_data.py .
 ```
 
-The first-turn full suite collected 863 items and reported `862 passed, 1 xfailed`. After the QA fixes, `uv run pytest` collected 876 items and reported `875 passed, 1 xfailed` in 22.85s. Postgres 16 was local. The password stayed in the environment. Node checks were not required: `apps/web` was not modified.
+The first-turn full suite collected 863 items and reported `862 passed, 1 xfailed`. After the QA fixes, `uv run pytest` collected 876 items and reported `875 passed, 1 xfailed` in 22.85s. After the nested-file and map-file follow-up, `uv run pytest` collected 880 items and reported `879 passed, 1 xfailed` in 23.77s. Postgres 16 was local. The password stayed in the environment. Node checks were not required: `apps/web` was not modified.
 
 ## Blast radius
 
