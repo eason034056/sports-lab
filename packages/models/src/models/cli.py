@@ -3,7 +3,8 @@
 ``python -m models predict-history`` writes the JSON list that
 ``python -m backtest --predictions`` scores. Missing database settings print
 that historical predictions were not generated and exit 0. The command does
-not invent predictions and does not run the 2025-26 holdout exam.
+not invent predictions. It selects on 2023-24 and 2024-25, then records the
+2025-26 exam once as the holdout run.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 from pathlib import Path
 
+from models.artifacts import LocalArtifactStore
 from models.contract import ALL_VARIANTS, CandidateSpec
 from models.history import generate_historical_predictions
 
@@ -37,6 +40,10 @@ def main(argv: list[str] | None = None) -> int:
     predict.add_argument("--code-sha", default="local")
     predict.add_argument("--family", default="lightgbm")
     predict.add_argument("--variant", help="One variant id. Default: all 16 variants.")
+    predict.add_argument(
+        "--artifact-dir",
+        help="Directory for the holdout model bundle. Defaults to a temp directory.",
+    )
     predict.add_argument("--n-estimators", type=int)
     predict.add_argument("--max-depth", type=int)
     predict.add_argument("--learning-rate", type=float)
@@ -53,11 +60,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with conn:
             candidates = _candidates(args)
+            store = LocalArtifactStore(_artifact_dir(args))
             rows = generate_historical_predictions(
                 conn,
                 candidates=candidates,
                 experiment_id=args.experiment_id,
                 code_sha=args.code_sha,
+                store=store,
             )
             conn.commit()
     except Exception as exc:
@@ -85,6 +94,12 @@ def _connect(database_url: str | None):
     if url:
         return psycopg.connect(url, row_factory=dict_row)
     return psycopg.connect(row_factory=dict_row)
+
+
+def _artifact_dir(args: argparse.Namespace) -> Path:
+    if args.artifact_dir:
+        return Path(args.artifact_dir)
+    return Path(tempfile.gettempdir()) / "sports-lab-holdout"
 
 
 def _candidates(args: argparse.Namespace) -> tuple[CandidateSpec, ...]:

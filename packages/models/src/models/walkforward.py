@@ -2,8 +2,10 @@
 
 Validation folds use only seasons at or before ``validation_end_season``.
 The holdout season is excluded from every training and validation fold.
-For each validation season that has an earlier training season, every
-candidate is fit on ``season < s_val`` and scored on ``s_val``.
+For each validation season in ``2023-24`` and ``2024-25`` that has an
+earlier training season, every candidate is fit on ``season < s_val`` and
+scored on ``s_val``. A missing ``eval_seasons`` uses those two seasons, so
+line-free training seasons are not scored.
 
 ``H*`` is chosen only from those out-of-sample metrics:
 
@@ -35,6 +37,8 @@ from models.ledger import count_holdout_runs, record_experiment_run
 from models.metrics import score_predictions
 from models.model import TrainedModel, fit_model, save_model
 from models.registry import register_model
+
+SELECTION_LINE_SEASONS = ("2023-24", "2024-25")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,10 +127,11 @@ def run_walk_forward_selection(
         if row.market == market and start_year <= _season_year(row.season) <= end_year
     ]
     seasons = sorted({row.season for row in usable}, key=_season_year)
-    allowed_eval = None if eval_seasons is None else set(eval_seasons)
+    requested_eval = SELECTION_LINE_SEASONS if eval_seasons is None else tuple(eval_seasons)
+    allowed_eval = {season for season in requested_eval if season in SELECTION_LINE_SEASONS}
     folds: list[FoldScore] = []
     for season in seasons:
-        if allowed_eval is not None and season not in allowed_eval:
+        if season not in allowed_eval:
             continue
         train = [row for row in usable if _season_year(row.season) < _season_year(season)]
         validation = _sort_rows([row for row in usable if row.season == season])

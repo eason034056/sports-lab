@@ -27,10 +27,7 @@ def _prediction(*, game_id: int, season: str, prediction: float, actual: float) 
 
 
 def _lines_for(predictions: list[dict]) -> dict[tuple[int, int, str, str], float]:
-    return {
-        (int(row["game_id"]), 101, "pts", "12h"): 19.5
-        for row in predictions
-    }
+    return {(int(row["game_id"]), 101, "pts", "12h"): 19.5 for row in predictions}
 
 
 def _cells(path: Path) -> list[dict]:
