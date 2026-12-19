@@ -29,6 +29,8 @@ from publish_seed import (
     NOW,
     TIP,
     as_of,
+    insert_live_observation,
+    insert_median,
     insert_quote,
     seed_active_slate,
 )
@@ -222,6 +224,25 @@ def test_invented_line_is_not_written_when_median_is_missing(conn: object) -> No
     assert prop["edge"] is None
 
 
+def test_live_observation_quote_is_published_in_books(conn: object, tmp_path: Path) -> None:
+    """Live snapshots store the ladder in prop_line_observations, not odds_raw."""
+    seed_active_slate(conn)
+    late = as_of(TIP, "6h") + timedelta(minutes=5)
+    insert_live_observation(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=late)
+    insert_live_observation(conn, market="pts", point="3h", line=Decimal("24.5"), stamp=late)
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    game = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
+    pts = next(prop for prop in game["props"] if prop["market"] == "pts")
+    assert pts["line"] == 25.5
+    assert pts["books"]
+    assert pts["books"][0]["bookmaker"] == "DraftKings"
+    assert pts["books"][0]["line"] == 25.5
+    assert all(book["line"] != 24.5 for book in pts["books"])
+    threes = next(prop for prop in game["props"] if prop["market"] == "fg3m")
+    assert threes["line"] is None
+    assert threes["books"] == []
+
+
 def test_late_quote_after_scheduled_as_of_is_published_in_books(
     conn: object, tmp_path: Path
 ) -> None:
@@ -241,6 +262,59 @@ def test_late_quote_after_scheduled_as_of_is_published_in_books(
     threes = next(prop for prop in game["props"] if prop["market"] == "fg3m")
     assert threes["line"] is None
     assert threes["books"] == []
+
+
+def test_quote_after_stored_line_does_not_enter_books(conn: object, tmp_path: Path) -> None:
+    """Books follow the quotes behind the stored line, not a later quote."""
+    seed_active_slate(conn)
+    stored_at = as_of(TIP, "6h") + timedelta(minutes=5)
+    later = stored_at + timedelta(minutes=10)
+    insert_median(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=stored_at)
+    insert_quote(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=stored_at)
+    insert_quote(conn, market="pts", point="6h", line=Decimal("26.5"), stamp=later)
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    game = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
+    pts = next(prop for prop in game["props"] if prop["market"] == "pts")
+    assert pts["line"] == 25.5
+    assert pts["books"]
+    assert pts["books"][0]["bookmaker"] == "DraftKings"
+    assert pts["books"][0]["line"] == 25.5
+    assert all(book["line"] != 26.5 for book in pts["books"])
+
+
+def test_books_pick_the_main_rung_not_a_later_alternate(conn: object, tmp_path: Path) -> None:
+    """One rung per book uses the same main-line rule as the median."""
+    seed_active_slate(conn)
+    stored_at = as_of(TIP, "6h") + timedelta(minutes=5)
+    later = stored_at + timedelta(minutes=1)
+    insert_median(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=later)
+    insert_quote(
+        conn,
+        market="pts",
+        point="6h",
+        line=Decimal("25.5"),
+        stamp=stored_at,
+        over_odds=-110,
+        under_odds=-110,
+    )
+    insert_quote(
+        conn,
+        market="pts",
+        point="6h",
+        line=Decimal("30.5"),
+        stamp=later,
+        over_odds=-200,
+        under_odds=150,
+    )
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    game = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
+    pts = next(prop for prop in game["props"] if prop["market"] == "pts")
+    assert pts["line"] == 25.5
+    assert len(pts["books"]) == 1
+    assert pts["books"][0]["bookmaker"] == "DraftKings"
+    assert pts["books"][0]["line"] == 25.5
+    assert pts["books"][0]["over_odds"] == -110
+    assert pts["books"][0]["under_odds"] == -110
 
 
 def test_later_line_fill_does_not_rewrite_an_immutable_game_url(

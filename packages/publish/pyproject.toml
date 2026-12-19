@@ -8,6 +8,7 @@ dependencies = [
     "gamelog",
     "ingest",
     "jsonschema>=4.23",
+    "odds-history",
 ]
 
 [build-system]

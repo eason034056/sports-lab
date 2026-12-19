@@ -174,6 +174,82 @@ def seed_prior_form_games(conn: object) -> None:
     seed_box(conn, 50, 99.0, as_of(TIP, "6h") + timedelta(minutes=5))
 
 
+def insert_median(
+    conn: object,
+    *,
+    market: str,
+    point: str,
+    line: Decimal,
+    stamp: datetime,
+    game_id: int = GAME_ID,
+    player_id: int = PLAYER_ID,
+    tip: datetime = TIP,
+    vendor: str = "DraftKings",
+) -> None:
+    """Store the median that the snapshot writer copies onto the prediction."""
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO odds_median (
+            game_id, player_id, market, snapshot_point, tip_utc,
+            line, book_count, bdl_overlap_book_count, vendors, available_at
+        ) VALUES (
+            %(game_id)s, %(player_id)s, %(market)s, %(point)s, %(tip)s,
+            %(line)s, 1, 1, %(vendors)s, %(stamp)s
+        )
+        """,
+        {
+            "game_id": game_id,
+            "player_id": player_id,
+            "market": market,
+            "point": point,
+            "tip": tip,
+            "line": line,
+            "vendors": [vendor],
+            "stamp": stamp,
+        },
+    )
+
+
+def insert_live_observation(
+    conn: object,
+    *,
+    market: str,
+    point: str,
+    line: Decimal,
+    stamp: datetime,
+    vendor: str = "DraftKings",
+    game_id: int = GAME_ID,
+    player_id: int = PLAYER_ID,
+    tip: datetime = TIP,
+    over_odds: int | None = -110,
+    under_odds: int | None = -110,
+) -> None:
+    """Insert one live ladder rung. Live snapshots do not write ``odds_raw``."""
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO prop_line_observations (
+            game_id, player_id, market, vendor, line, tip_utc, snapshot_point,
+            observed_at, over_odds, under_odds, market_type, available_at
+        ) VALUES (
+            %(game_id)s, %(player_id)s, %(market)s, %(vendor)s, %(line)s, %(tip)s,
+            %(point)s, %(stamp)s, %(over_odds)s, %(under_odds)s, 'over_under', %(stamp)s
+        )
+        """,
+        {
+            "game_id": game_id,
+            "player_id": player_id,
+            "market": market,
+            "vendor": vendor,
+            "line": line,
+            "tip": tip,
+            "point": point,
+            "stamp": stamp,
+            "over_odds": over_odds,
+            "under_odds": under_odds,
+        },
+    )
+
+
 def insert_quote(
     conn: object,
     *,
@@ -184,6 +260,8 @@ def insert_quote(
     vendor: str = "DraftKings",
     game_id: int = GAME_ID,
     player_id: int = PLAYER_ID,
+    over_odds: int | None = -110,
+    under_odds: int | None = -110,
 ) -> None:
     conn.execute(  # type: ignore[attr-defined]
         """
@@ -192,7 +270,7 @@ def insert_quote(
             over_odds, under_odds, snapshot_point, market_type, available_at
         ) VALUES (
             %(game_id)s, %(player_id)s, %(market)s, %(vendor)s, %(line)s, %(stamp)s,
-            -110, -110, %(point)s, 'over_under', %(stamp)s
+            %(over_odds)s, %(under_odds)s, %(point)s, 'over_under', %(stamp)s
         )
         """,
         {
@@ -203,6 +281,8 @@ def insert_quote(
             "line": line,
             "stamp": stamp,
             "point": point,
+            "over_odds": over_odds,
+            "under_odds": under_odds,
         },
     )
 

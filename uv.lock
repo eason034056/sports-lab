@@ -1557,6 +1557,7 @@ dependencies = [
     { name = "gamelog" },
     { name = "ingest" },
     { name = "jsonschema" },
+    { name = "odds-history" },
 ]
 
 [package.metadata]
@@ -1565,6 +1566,7 @@ requires-dist = [
     { name = "gamelog", editable = "packages/gamelog" },
     { name = "ingest", editable = "packages/ingest" },
     { name = "jsonschema", specifier = ">=4.23" },
+    { name = "odds-history", editable = "packages/odds_history" },
 ]
 
 [[package]]

@@ -18,7 +18,9 @@ Public files:
 
 Each game snapshot includes a `form` block. Form uses the same `as_of` and the same median line as the prediction. A missing median leaves the form line null.
 
-Book quotes use the same visibility rule as the snapshot writer: `available_at <= now` and `available_at < tip_utc`, for that snapshot point only. A live stamp a few minutes after the scheduled instant is kept. A quote for a different snapshot point is ignored. When the published line is null, `books` is empty.
+Book quotes come from the table that produced the stored median. Live snapshots read `prop_line_observations`. Historical medians are rebuilt from `odds_raw`, so those books stay on `odds_raw`. A quote must match the prediction's game, player, market, snapshot point, and tip. It is kept when `available_at` is at or before the stored `odds_median.available_at` and the publish clock, and `available_at < tip_utc`. A live stamp a few minutes after the scheduled instant is kept. A quote that arrived after the stored line was written is left out. Each book contributes one main rung: a two-sided price, then the price closest to even money after vig, then the lower line. A quote for a different snapshot point is ignored. When the published line is null, `books` is empty.
+
+A stored non-null line is never replaced. Live `prop_line_observations` can be overwritten if the live job reruns that point. After such a rerun, the published line stays at the first stored value, and books follow the quotes still stored for that point at or before the current median clock. The original ladder is not kept once those rows are replaced.
 
 CloudFront caches `/data/v1/public/games/*` for one year. A later line fill does not rewrite an existing `games/{game_id}/{point}.json`. The filled line is published at `latest/games/{game_id}/{point}.json`, which uses the 60 second cache. The Event page loads that current path first and falls back to the immutable path when the current file is absent.
 
@@ -30,10 +32,10 @@ The publisher follows the game-log write order: versioned files first, then publ
 
 ## Checks
 
-- `uv run pytest` — 853 passed, 1 xfailed
-- `uv run ruff check .` — passed
-- `uv run ruff format --check .` — passed
-- `uv run python scripts/check_no_data.py .` — passed
-- `pnpm --filter web test` — 14 files, 83 tests passed
+- `uv run pytest`
+- `uv run ruff check .`
+- `uv run ruff format --check .`
+- `uv run python scripts/check_no_data.py .`
+- `pnpm --filter web test`
 
-A local QA probe published pts line 25.5 with a DraftKings quote stamped five minutes after the 6h instant. After a later fg3m fill from null to 3.5, `games/100/6h.json` stayed unchanged and `latest/games/100/6h.json` showed 3.5.
+A local probe published pts line 25.5 with a DraftKings `prop_line_observations` quote stamped five minutes after the 6h instant. A later 26.5 quote did not replace that book line. After a later fg3m fill from null to 3.5, `games/100/6h.json` stayed unchanged and `latest/games/100/6h.json` showed 3.5.
