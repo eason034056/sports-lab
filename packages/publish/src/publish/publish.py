@@ -81,9 +81,10 @@ class LocalDirectoryTarget:
         live = None if current is None else current.get("version")
         ensure_new_version(live if isinstance(live, str) else None, version)
         version_root = root / "v" / version
-        _write_tree(version_root, publication)
+        _write_tree(version_root, publication, version)
         public_root = root / "data" / "v1"
-        _write_public_without_latest(public_root, publication)
+        _write_public_without_latest(public_root, publication, version)
+        _write_current_games(public_root / "public", publication)
         _atomic_write(public_root / "public" / "latest" / "slate.json", dumps(publication.latest))
         _atomic_write(root / "manifest.json", dumps(_manifest(version, publication)))
 
@@ -111,24 +112,46 @@ def _validate(publication: Publication) -> None:
         validate_game_point(document)
 
 
-def _write_tree(root: Path, publication: Publication) -> None:
+def _write_tree(root: Path, publication: Publication, version: str) -> None:
     public = root / "public"
     for date_et, slate in publication.slates.items():
         _atomic_write(public / "slates" / f"{date_et}.json", dumps(slate))
     for (game_id, point), document in publication.games.items():
-        _atomic_write(public / "games" / game_id / f"{point}.json", dumps(document))
+        text = dumps(document)
+        _atomic_write(public / "games" / game_id / point / f"{version}.json", text)
+        _write_immutable(public / "games" / game_id / f"{point}.json", text)
+    _write_current_games(public, publication)
     _atomic_write(public / "latest" / "slate.json", dumps(publication.latest))
     (root / "pro").mkdir(parents=True, exist_ok=True)
 
 
-def _write_public_without_latest(public_root: Path, publication: Publication) -> None:
+def _write_public_without_latest(public_root: Path, publication: Publication, version: str) -> None:
     public = public_root / "public"
     for date_et, slate in publication.slates.items():
         _atomic_write(public / "slates" / f"{date_et}.json", dumps(slate))
     for (game_id, point), document in publication.games.items():
-        _atomic_write(public / "games" / game_id / f"{point}.json", dumps(document))
+        text = dumps(document)
+        _atomic_write(public / "games" / game_id / point / f"{version}.json", text)
+        _write_immutable(public / "games" / game_id / f"{point}.json", text)
     (public_root / "pro").mkdir(parents=True, exist_ok=True)
     (public / "latest").mkdir(parents=True, exist_ok=True)
+
+
+def _write_current_games(public: Path, publication: Publication) -> None:
+    """Write the 60-second current game files. These URLs may change."""
+    for (game_id, point), document in publication.games.items():
+        _atomic_write(public / "latest" / "games" / game_id / f"{point}.json", dumps(document))
+
+
+def _write_immutable(path: Path, text: str) -> None:
+    """Write ``path`` only when it does not already exist.
+
+    CloudFront caches ``/data/v1/public/games/*`` as immutable. A later line
+    fill must not change bytes already published at that URL.
+    """
+    if path.is_file():
+        return
+    _atomic_write(path, text)
 
 
 def _manifest(version: str, publication: Publication) -> dict[str, Any]:
@@ -140,7 +163,11 @@ def _manifest(version: str, publication: Publication) -> dict[str, Any]:
             date_et: f"data/v1/public/slates/{date_et}.json" for date_et in publication.slates
         },
         "games": {
-            f"{game_id}/{point}": f"data/v1/public/games/{game_id}/{point}.json"
+            f"{game_id}/{point}": f"data/v1/public/latest/games/{game_id}/{point}.json"
+            for game_id, point in publication.games
+        },
+        "immutable_games": {
+            f"{game_id}/{point}": f"data/v1/public/games/{game_id}/{point}/{version}.json"
             for game_id, point in publication.games
         },
     }

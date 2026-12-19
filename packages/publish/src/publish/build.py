@@ -42,7 +42,7 @@ def build_publication(conn: Any, *, now: datetime) -> Publication:
     slates: dict[str, dict[str, Any]] = {}
     games: dict[tuple[str, str], dict[str, Any]] = {}
     for date_et, date_rows in by_date.items():
-        slate, game_docs = _build_date(conn, date_et, date_rows)
+        slate, game_docs = _build_date(conn, date_et, date_rows, now=now)
         slates[date_et] = slate
         games.update(game_docs)
     latest_date = _latest_date(now, slates)
@@ -58,6 +58,8 @@ def _build_date(
     conn: Any,
     date_et: str,
     rows: list[dict[str, Any]],
+    *,
+    now: datetime,
 ) -> tuple[dict[str, Any], dict[tuple[str, str], dict[str, Any]]]:
     games_by_id: dict[int, dict[str, Any]] = {}
     for row in rows:
@@ -91,6 +93,7 @@ def _build_date(
                     row,
                     form_cache[cache_key].get(int(row["player_id"]), []),
                     include_books=True,
+                    now=now,
                 )
                 props.append(prop)
                 form_block.append(form_row)
@@ -114,6 +117,7 @@ def _build_date(
             game_docs[(str(game_id), point)] = document
     slate = {
         "date_et": date_et,
+        # Newest scheduled snapshot instant among the active rows on this slate.
         "as_of": max(_iso(row["as_of"]) for row in rows),
         "freshness": {"kind": "fresh"},
         "games": [
@@ -138,6 +142,7 @@ def _prop_and_form(
     games: list[dict[str, Any]],
     *,
     include_books: bool,
+    now: datetime,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     line = None if row["line"] is None else float(row["line"])
     edge = None if row["edge"] is None else float(row["edge"])
@@ -161,14 +166,18 @@ def _prop_and_form(
         "as_of": as_of,
     }
     if include_books:
-        prop["books"] = load_books(
-            conn,
-            game_id=int(row["game_id"]),
-            player_id=int(row["player_id"]),
-            market=row["market"],
-            snapshot_point=row["snapshot_point"],
-            as_of=row["as_of"],
-        )
+        if line is None:
+            prop["books"] = []
+        else:
+            prop["books"] = load_books(
+                conn,
+                game_id=int(row["game_id"]),
+                player_id=int(row["player_id"]),
+                market=row["market"],
+                snapshot_point=row["snapshot_point"],
+                tip=row["tip_utc"],
+                now=now,
+            )
     return prop, form_row
 
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  currentGamePointPath,
   gamePointPath,
   gamelogPath,
   gatePath,
@@ -43,6 +44,9 @@ describe("public paths", () => {
     expect(latestSlatePath()).toBe("/data/v1/public/latest/slate.json");
     expect(slatePath("2026-11-10")).toBe("/data/v1/public/slates/2026-11-10.json");
     expect(gamePointPath("syn-bos-nyk", "6h")).toBe("/data/v1/public/games/syn-bos-nyk/6h.json");
+    expect(currentGamePointPath("syn-bos-nyk", "6h")).toBe(
+      "/data/v1/public/latest/games/syn-bos-nyk/6h.json",
+    );
     expect(gatePath()).toBe("/data/v1/public/gate.json");
     expect(gamelogPath("2026-11-09", "NYK")).toBe("/data/v1/public/gamelog/2026-11-09/NYK.json");
   });
@@ -107,6 +111,17 @@ describe("loaders", () => {
       fetchRoutes({ [gamePointPath("syn-bos-nyk", "6h")]: fixtureResponse("game-point.json") }),
     );
     expect(game.value.props[0]?.books[0]?.bookmaker).toBe("DraftKings");
+
+    const current = await loadGamePoint(
+      "syn-bos-nyk",
+      "6h",
+      fetchRoutes({
+        [currentGamePointPath("syn-bos-nyk", "6h")]: fixtureResponse("game-point.json"),
+        [gamePointPath("syn-bos-nyk", "6h")]: new Response("stale", { status: 200 }),
+      }),
+    );
+    expect(current.source).toBe("live");
+    expect(current.value.props[0]?.books[0]?.bookmaker).toBe("DraftKings");
 
     const missed = await loadGamePoint("syn-bos-nyk", "1h", fetchRoutes({}));
     expect(missed.source).toBe("synthetic");

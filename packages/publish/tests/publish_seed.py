@@ -174,6 +174,39 @@ def seed_prior_form_games(conn: object) -> None:
     seed_box(conn, 50, 99.0, as_of(TIP, "6h") + timedelta(minutes=5))
 
 
+def insert_quote(
+    conn: object,
+    *,
+    market: str,
+    point: str,
+    line: Decimal,
+    stamp: datetime,
+    vendor: str = "DraftKings",
+    game_id: int = GAME_ID,
+    player_id: int = PLAYER_ID,
+) -> None:
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO odds_raw (
+            game_id, player_id, market, vendor, line, observed_at,
+            over_odds, under_odds, snapshot_point, market_type, available_at
+        ) VALUES (
+            %(game_id)s, %(player_id)s, %(market)s, %(vendor)s, %(line)s, %(stamp)s,
+            -110, -110, %(point)s, 'over_under', %(stamp)s
+        )
+        """,
+        {
+            "game_id": game_id,
+            "player_id": player_id,
+            "market": market,
+            "vendor": vendor,
+            "line": line,
+            "stamp": stamp,
+            "point": point,
+        },
+    )
+
+
 def seed_active_slate(conn: object, *, include_null_line: bool = True) -> None:
     """One game, one player, all 40 market/point rows, plus one superseded tip."""
     seed_models(conn)

@@ -1,4 +1,5 @@
 import {
+  currentGamePointPath,
   gamePointPath,
   gamelogPath,
   gatePath,
@@ -96,10 +97,19 @@ export async function loadGamePoint(
   point: SnapshotPoint,
   fetchImpl: JsonFetch = defaultFetch,
 ): Promise<Loaded<GamePoint>> {
+  const parse = (raw: unknown) => gamePointSchema.parse(raw);
+  try {
+    const raw = await readPublicJson(currentGamePointPath(gameId, point), fetchImpl);
+    return { source: "live", value: parse(raw) };
+  } catch (error) {
+    if (!(error instanceof PublicDataUnavailable)) {
+      throw error;
+    }
+  }
   return loadParsed(
     gamePointPath(gameId, point),
     fetchImpl,
-    (raw) => gamePointSchema.parse(raw),
+    parse,
     () => syntheticGamePoint(gameId, point),
   );
 }

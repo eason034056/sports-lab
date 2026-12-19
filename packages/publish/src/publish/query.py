@@ -77,7 +77,8 @@ WHERE game_id = %(game_id)s
   AND player_id = %(player_id)s
   AND market = %(market)s
   AND snapshot_point = %(snapshot_point)s
-  AND available_at <= %(as_of)s
+  AND available_at <= %(now)s
+  AND available_at < %(tip)s
 ORDER BY vendor, available_at DESC, observed_at DESC
 """
 
@@ -135,9 +136,15 @@ def load_books(
     player_id: int,
     market: str,
     snapshot_point: str,
-    as_of: datetime,
+    tip: datetime,
+    now: datetime,
 ) -> list[dict[str, Any]]:
-    """Return the latest quote per book visible at ``as_of``."""
+    """Return the latest quote per book using the writer's median visibility.
+
+    A quote is kept when ``available_at <= now`` and ``available_at < tip``,
+    for this snapshot point only. A live stamp a few minutes after the
+    scheduled instant is kept. A quote for a different point is ignored.
+    """
     rows = conn.execute(
         _BOOKS_SQL,
         {
@@ -145,7 +152,8 @@ def load_books(
             "player_id": player_id,
             "market": market,
             "snapshot_point": snapshot_point,
-            "as_of": as_of,
+            "tip": tip,
+            "now": now,
         },
     ).fetchall()
     books: list[dict[str, Any]] = []

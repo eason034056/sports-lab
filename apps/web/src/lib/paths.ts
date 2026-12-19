@@ -26,6 +26,13 @@ export function gamePointPath(gameId: string, point: SnapshotPoint): string {
   return `/data/v1/public/games/${gameId}/${point}.json`;
 }
 
+export function currentGamePointPath(gameId: string, point: SnapshotPoint): string {
+  if (!GAME_ID.test(gameId)) {
+    throw new Error(`invalid game id: ${gameId}`);
+  }
+  return `/data/v1/public/latest/games/${gameId}/${point}.json`;
+}
+
 export function gatePath(): string {
   return "/data/v1/public/gate.json";
 }

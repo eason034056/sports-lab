@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,15 @@ from publish.schema import (
     validate_slate,
 )
 from publish_db import admin_url, conn, migrated_database
-from publish_seed import DATE_ET, GAME_ID, NOW, TIP, as_of, seed_active_slate
+from publish_seed import (
+    DATE_ET,
+    GAME_ID,
+    NOW,
+    TIP,
+    as_of,
+    insert_quote,
+    seed_active_slate,
+)
 
 # Imported fixtures stay in this module so pytest registers them here.
 _FIXTURES = (admin_url, conn, migrated_database)
@@ -211,3 +220,64 @@ def test_invented_line_is_not_written_when_median_is_missing(conn: object) -> No
     )
     assert prop["line"] is None
     assert prop["edge"] is None
+
+
+def test_late_quote_after_scheduled_as_of_is_published_in_books(
+    conn: object, tmp_path: Path
+) -> None:
+    """A live stamp a few minutes after the 6h instant still belongs on that point."""
+    seed_active_slate(conn)
+    late = as_of(TIP, "6h") + timedelta(minutes=5)
+    insert_quote(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=late)
+    insert_quote(conn, market="pts", point="3h", line=Decimal("24.5"), stamp=late)
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
+    pts = next(prop for prop in game["props"] if prop["market"] == "pts")
+    assert pts["line"] == 25.5
+    assert pts["books"]
+    assert pts["books"][0]["bookmaker"] == "DraftKings"
+    assert pts["books"][0]["line"] == 25.5
+    assert all(book["line"] != 24.5 for book in pts["books"])
+    threes = next(prop for prop in game["props"] if prop["market"] == "fg3m")
+    assert threes["line"] is None
+    assert threes["books"] == []
+
+
+def test_later_line_fill_does_not_rewrite_an_immutable_game_url(
+    conn: object, tmp_path: Path
+) -> None:
+    seed_active_slate(conn)
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    immutable = _public(tmp_path, "games", str(GAME_ID), "6h.json")
+    before = immutable.read_text(encoding="utf-8")
+    first = json.loads(before)
+    waiting = next(prop for prop in first["props"] if prop["market"] == "fg3m")
+    assert waiting["line"] is None
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        UPDATE prediction_snapshots
+           SET line = 3.5, edge = prediction - 3.5
+         WHERE game_id = 100 AND market = 'fg3m' AND snapshot_point = '6h'
+           AND status = 'active'
+        """
+    )
+    publish_predictions(conn, tmp_path, now=NOW, version="v2")
+    assert immutable.read_text(encoding="utf-8") == before
+    current = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
+    filled = next(prop for prop in current["props"] if prop["market"] == "fg3m")
+    assert filled["line"] == 3.5
+    slate = _read(_public(tmp_path, "latest", "slate.json"))
+    slate_fill = next(
+        prop
+        for prop in slate["props"]
+        if prop["market"] == "fg3m" and prop["snapshot_point"] == "6h"
+    )
+    assert slate_fill["line"] == 3.5
+
+
+def test_slate_as_of_is_the_newest_active_snapshot_instant(conn: object, tmp_path: Path) -> None:
+    seed_active_slate(conn)
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    slate = _read(_public(tmp_path, "latest", "slate.json"))
+    assert slate["as_of"] == as_of(TIP, "1h").isoformat()
+    assert slate["as_of"] != as_of(TIP, "12h").isoformat()
