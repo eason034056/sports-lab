@@ -41,6 +41,7 @@ def test_models_cli_writes_backtest_predictions(
     )
     conn.commit()
     output = tmp_path / "predictions.json"
+    artifacts = tmp_path / "artifacts"
     code = main(
         [
             "predict-history",
@@ -52,6 +53,8 @@ def test_models_cli_writes_backtest_predictions(
             "cli-hist",
             "--code-sha",
             "cli",
+            "--artifact-dir",
+            str(artifacts),
             "--n-estimators",
             "1",
             "--max-depth",
@@ -63,9 +66,22 @@ def test_models_cli_writes_backtest_predictions(
     assert code == 0
     payload = json.loads(output.read_text(encoding="utf-8"))
     assert payload
+    assert {row["season"] for row in payload} == {"2025-26"}
     assert {row["snapshot_point"] for row in payload} == {"12h", "6h", "3h", "1h"}
     assert len({row["market"] for row in payload}) == 10
+    holdout = conn.execute(
+        "SELECT count(*) AS n FROM experiment_ledger WHERE split = 'holdout_test'"
+    ).fetchone()
+    selection = conn.execute(
+        """
+        SELECT count(*) AS n FROM experiment_ledger
+        WHERE split = 'walk_forward_val' AND ewma->>'eval_season' = '2025-26'
+        """
+    ).fetchone()
+    assert int(holdout["n"]) == 10
+    assert int(selection["n"]) == 0
     conn.execute("DELETE FROM experiment_ledger")
+    conn.execute("DELETE FROM model_versions")
     conn.execute("DELETE FROM odds_median")
     conn.execute("DELETE FROM player_game_stats")
     conn.execute("DELETE FROM games")

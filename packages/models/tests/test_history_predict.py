@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from history_seed import seed_history_slate
 from models import CandidateSpec, VariantSpec
+from models.artifacts import LocalArtifactStore
 from models.history import generate_historical_predictions
 from models.ledger import count_holdout_runs, list_experiment_runs
 
@@ -31,13 +33,16 @@ SEASONS = (
 )
 
 
-def test_history_predictions_cover_forty_combos_and_assembler_fields(conn: object) -> None:
+def test_history_predictions_cover_forty_combos_and_assembler_fields(
+    conn: object, tmp_path: Path
+) -> None:
     seed_history_slate(conn, seasons=SEASONS, games_per_season=4, with_all_snapshots=True)
     rows = generate_historical_predictions(
         conn,
         candidates=(CANDIDATE,),
         experiment_id="hist-pred",
         code_sha="hist",
+        store=LocalArtifactStore(tmp_path),
     )
     assert rows
     required = {
@@ -56,29 +61,41 @@ def test_history_predictions_cover_forty_combos_and_assembler_fields(conn: objec
     assert required <= set(rows[0])
     assert {row["market"] for row in rows} == set(MARKETS)
     assert {row["snapshot_point"] for row in rows} == set(SNAPSHOT_POINTS)
-    scored = [row for row in rows if row["season"] in {"2023-24", "2024-25", "2025-26"}]
-    assert scored
-    assert {row["season"] for row in scored} == {"2023-24", "2024-25", "2025-26"}
-    combos = {(row["market"], row["snapshot_point"]) for row in scored}
+    assert {row["season"] for row in rows} == {"2025-26"}
+    combos = {(row["market"], row["snapshot_point"]) for row in rows}
     assert len(combos) == 40
 
 
-def test_history_selection_ignores_holdout_and_does_not_consume_the_exam(conn: object) -> None:
+def test_history_selection_records_the_exam_once_as_holdout(conn: object, tmp_path: Path) -> None:
     seed_history_slate(conn, seasons=SEASONS, games_per_season=4, with_all_snapshots=True)
+    store = LocalArtifactStore(tmp_path)
     generate_historical_predictions(
         conn,
         candidates=(CANDIDATE,),
         experiment_id="hist-holdout",
         code_sha="hist",
         markets=("pts",),
+        store=store,
     )
     runs = list_experiment_runs(conn, experiment_id="hist-holdout", market="pts")
     assert runs
-    assert {run["split"] for run in runs} == {"walk_forward_val"}
-    assert {run["ewma"]["eval_season"] for run in runs} <= {"2023-24", "2024-25"}
-    for run in runs:
+    assert {run["split"] for run in runs} == {"walk_forward_val", "holdout_test"}
+    selection = [run for run in runs if run["split"] == "walk_forward_val"]
+    exam = [run for run in runs if run["split"] == "holdout_test"]
+    assert {run["ewma"]["eval_season"] for run in selection} <= {"2023-24", "2024-25"}
+    assert {run["ewma"]["eval_season"] for run in exam} == {"2025-26"}
+    for run in selection:
         assert "2025-26" not in run["ewma"]["train_seasons"]
         train = set(run["ewma"]["train_seasons"])
         if run["ewma"]["eval_season"] == "2023-24":
             assert {"2020-21", "2021-22", "2022-23"} <= train
-    assert count_holdout_runs(conn, experiment_id="hist-holdout", market="pts") == 0
+    assert count_holdout_runs(conn, experiment_id="hist-holdout", market="pts") == 1
+    generate_historical_predictions(
+        conn,
+        candidates=(CANDIDATE,),
+        experiment_id="hist-holdout",
+        code_sha="hist",
+        markets=("pts",),
+        store=store,
+    )
+    assert count_holdout_runs(conn, experiment_id="hist-holdout", market="pts") == 1
