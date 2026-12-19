@@ -10,6 +10,7 @@ dependencies = [
     "infra",
     "ingest",
     "models",
+    "predictions",
 ]
 
 [tool.uv.workspace]
@@ -24,6 +25,7 @@ infra = { workspace = true }
 ingest = { workspace = true }
 models = { workspace = true }
 odds-history = { workspace = true }
+predictions = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -63,6 +65,7 @@ pythonpath = [
     "packages/gamelog/src",
     "packages/models/src",
     "packages/models/tests",
+    "packages/predictions/src",
     "packages/dispatcher/src",
     "packages/dispatcher/tests",
 ]

@@ -54,7 +54,7 @@ from typing import Any
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from ingest.injury_parse import select_injury_report_as_of
 
-from features.contract import FEATURE_NAMES, MARKET_COMPONENTS, FeatureRow
+from features.contract import FEATURE_NAMES, MARKET_COMPONENTS, FeatureRow, RosterFeatureRow
 from features.rolling import ewma, mean, sample_std
 
 _SNAPSHOT_RANK = {"1h": 3, "3h": 2, "6h": 1, "12h": 0}
@@ -154,6 +154,52 @@ def build_features(
             row.snapshot_point,
         )
     )
+    return tuple(rows)
+
+
+def build_roster_features(
+    conn: Any,
+    game_id: int,
+    as_of: datetime,
+    snapshot_point: str,
+    *,
+    markets: Sequence[str] | None = None,
+    extra_player_ids: Sequence[int] | None = None,
+) -> tuple[RosterFeatureRow, ...]:
+    """Return point-in-time features for one game without requiring a quote.
+
+    ``build_features`` only emits a row when ``odds_median`` has a visible
+    line. This function keeps the same history rules and fills the players
+    who have no median yet.
+
+    The player universe is every ``players`` row whose current ``team_id``
+    is the target game's home or away team. ``extra_player_ids`` adds other
+    players, such as someone with a visible line whose current team is
+    neither club. Those extras are not part of the no-line universe.
+
+    History rules, compared as UTC instants:
+
+    * ``games.available_at <= as_of`` and ``player_game_stats.available_at
+      <= as_of``
+    * a prior game also needs ``tip_utc`` before the target tip and a
+      different ``game_id``
+    * the injury report comes from ``select_injury_report_as_of``, so
+      ``published_at_et <= as_of``
+
+    The target game itself must already be visible. ``snapshot_point`` is
+    one of ``12h``, ``6h``, ``3h``, or ``1h``. ``markets`` defaults to all
+    ten full-game markets.
+    """
+    as_of_utc = _require_utc(as_of)
+    point = _require_point(snapshot_point)
+    if point is None:
+        raise ValueError("snapshot_point is required")
+    chosen = _require_markets(markets)
+    if not chosen:
+        return ()
+    history = _History.load(conn, as_of_utc, point, chosen)
+    rows = history.roster_rows(int(game_id), point, chosen, extra_player_ids or ())
+    rows.sort(key=lambda row: (row.player_id, row.market))
     return tuple(rows)
 
 
@@ -398,13 +444,35 @@ class _History:
 
     def row_for(self, quote: _Quote) -> FeatureRow:
         game = quote.game
-        team_id, opp_id, is_home = _sides(
+        team_id, opp_id, _is_home = _sides(
             game.home_team_id,
             game.away_team_id,
             self.player_team.get(quote.player_id),
         )
-        played = self._played(quote.player_id, game)
-        components = MARKET_COMPONENTS[quote.market]
+        return FeatureRow(
+            game_id=game.game_id,
+            player_id=quote.player_id,
+            team_id=team_id,
+            opponent_team_id=opp_id,
+            market=quote.market,
+            snapshot_point=quote.snapshot_point,
+            tip_utc=game.tip_utc,
+            as_of=self.as_of,
+            line=quote.line,
+            book_count=quote.book_count,
+            odds_available_at=quote.available_at,
+            features=self.features_for(quote.player_id, game, quote.market),
+        )
+
+    def features_for(self, player_id: int, game: _Game, market: str) -> Mapping[str, float]:
+        """Feature map for one player. The prop line is not an input."""
+        team_id, opp_id, is_home = _sides(
+            game.home_team_id,
+            game.away_team_id,
+            self.player_team.get(player_id),
+        )
+        played = self._played(player_id, game)
+        components = MARKET_COMPONENTS[market]
         target = _series(played, components)
         season_values = _series(played, components, season=game.season)
         minutes = [box.minutes for _prior, box in played]
@@ -433,22 +501,55 @@ class _History:
         }
         payload.update(self._team_block(team_id, game, components))
         payload.update(self._opp_block(opp_id, game, components))
-        payload.update(self._injury_block(quote.player_id, team_id, opp_id, game))
+        payload.update(self._injury_block(player_id, team_id, opp_id, game))
         ordered = {name: payload[name] for name in FEATURE_NAMES}
-        return FeatureRow(
-            game_id=game.game_id,
-            player_id=quote.player_id,
-            team_id=team_id,
-            opponent_team_id=opp_id,
-            market=quote.market,
-            snapshot_point=quote.snapshot_point,
-            tip_utc=game.tip_utc,
-            as_of=self.as_of,
-            line=quote.line,
-            book_count=quote.book_count,
-            odds_available_at=quote.available_at,
-            features=MappingProxyType(ordered),
-        )
+        return MappingProxyType(ordered)
+
+    def roster_rows(
+        self,
+        game_id: int,
+        snapshot_point: str,
+        markets: Sequence[str],
+        extra_player_ids: Sequence[int],
+    ) -> list[RosterFeatureRow]:
+        game = self.games.get(game_id)
+        if game is None:
+            raise ValueError(f"game {game_id} is not visible at as_of")
+        clubs = {game.home_team_id, game.away_team_id}
+        player_ids = [
+            player_id for player_id, team_id in self.player_team.items() if team_id in clubs
+        ]
+        seen = set(player_ids)
+        for player_id in extra_player_ids:
+            if player_id in seen:
+                continue
+            if player_id not in self.player_team:
+                raise ValueError(f"unknown player_id {player_id}")
+            player_ids.append(player_id)
+            seen.add(player_id)
+        player_ids.sort()
+        rows: list[RosterFeatureRow] = []
+        for player_id in player_ids:
+            team_id, opp_id, _is_home = _sides(
+                game.home_team_id,
+                game.away_team_id,
+                self.player_team.get(player_id),
+            )
+            for market in markets:
+                rows.append(
+                    RosterFeatureRow(
+                        game_id=game.game_id,
+                        player_id=player_id,
+                        team_id=team_id,
+                        opponent_team_id=opp_id,
+                        market=market,
+                        snapshot_point=snapshot_point,
+                        tip_utc=game.tip_utc,
+                        as_of=self.as_of,
+                        features=self.features_for(player_id, game, market),
+                    )
+                )
+        return rows
 
     def _played(self, player_id: int, target: _Game) -> list[tuple[_Game, _Box]]:
         key = (player_id, target.game_id)
