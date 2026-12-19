@@ -1,0 +1,257 @@
+"""Read active snapshot rows and the game logs a form block may use."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from db.constants import MARKETS
+from db.median import VendorQuote, select_main_quote
+from gamelog.teams import STAT_COMPONENTS
+from odds_history.books import is_bdl_overlap_vendor
+
+_ACTIVE_SQL = """
+SELECT ps.game_id,
+       ps.player_id,
+       ps.market,
+       ps.snapshot_point,
+       ps.tip_utc,
+       ps.as_of,
+       ps.model_version,
+       ps.prediction,
+       ps.line,
+       ps.edge,
+       ps.gate_open,
+       ps.status,
+       g.game_date_et,
+       g.tip_utc AS game_tip_utc,
+       home.abbreviation AS home_abbr,
+       home.full_name AS home_name,
+       away.abbreviation AS away_abbr,
+       away.full_name AS away_name,
+       p.full_name AS player,
+       p.position,
+       t.abbreviation AS team
+FROM prediction_snapshots ps
+JOIN games g ON g.game_id = ps.game_id
+JOIN players p ON p.player_id = ps.player_id
+LEFT JOIN teams t ON t.team_id = p.team_id
+JOIN teams home ON home.team_id = g.home_team_id
+JOIN teams away ON away.team_id = g.away_team_id
+WHERE ps.status = 'active'
+  AND ps.tip_utc = g.tip_utc
+ORDER BY g.game_date_et, ps.game_id, ps.snapshot_point, ps.player_id, ps.market
+"""
+
+_FORM_SQL = """
+SELECT pgs.player_id,
+       g.game_id,
+       g.game_date_et AS date_et,
+       g.tip_utc,
+       pgs."min" AS minutes,
+       pgs.pts,
+       pgs.reb,
+       pgs.ast,
+       pgs.fg3m,
+       pgs.stl,
+       pgs.blk
+FROM player_game_stats pgs
+JOIN games g ON g.game_id = pgs.game_id
+WHERE pgs.player_id = ANY(%(player_ids)s)
+  AND g.tip_utc < %(tip)s
+  AND g.available_at <= %(as_of)s
+  AND pgs.available_at <= %(as_of)s
+  AND (
+        g.status IS NULL
+        OR lower(split_part(g.status, '/', 1)) = 'final'
+      )
+ORDER BY g.tip_utc DESC, g.game_id DESC
+"""
+
+_LIVE_BOOKS_EXIST_SQL = """
+SELECT 1
+FROM prop_line_observations
+WHERE game_id = %(game_id)s
+  AND player_id = %(player_id)s
+  AND market = %(market)s
+  AND snapshot_point = %(snapshot_point)s
+  AND tip_utc = %(tip)s
+LIMIT 1
+"""
+
+_MEDIAN_CLOCK_SQL = """
+SELECT available_at
+FROM odds_median
+WHERE game_id = %(game_id)s
+  AND player_id = %(player_id)s
+  AND market = %(market)s
+  AND snapshot_point = %(snapshot_point)s
+  AND tip_utc = %(tip)s
+"""
+
+_LIVE_BOOKS_SQL = """
+SELECT vendor,
+       line,
+       over_odds,
+       under_odds
+FROM prop_line_observations
+WHERE game_id = %(game_id)s
+  AND player_id = %(player_id)s
+  AND market = %(market)s
+  AND snapshot_point = %(snapshot_point)s
+  AND tip_utc = %(tip)s
+  AND available_at <= %(visible_until)s
+  AND available_at < %(tip)s
+"""
+
+_HISTORICAL_BOOKS_SQL = """
+SELECT r.vendor,
+       r.line,
+       r.over_odds,
+       r.under_odds
+FROM odds_raw r
+JOIN games g ON g.game_id = r.game_id
+WHERE r.game_id = %(game_id)s
+  AND r.player_id = %(player_id)s
+  AND r.market = %(market)s
+  AND r.snapshot_point = %(snapshot_point)s
+  AND g.tip_utc = %(tip)s
+  AND r.available_at <= %(visible_until)s
+  AND r.available_at < %(tip)s
+"""
+
+_GAMES_SQL = """
+SELECT g.game_id,
+       g.tip_utc,
+       g.game_date_et,
+       g.season_type,
+       g.status
+FROM games g
+ORDER BY g.game_id
+"""
+
+
+def load_active_predictions(conn: Any) -> list[dict[str, Any]]:
+    """Return ``prediction_snapshots`` rows whose status is ``active``.
+
+    A row is kept only when its ``tip_utc`` matches the current ``games``
+    tip. Superseded tips stay in the table and are not returned.
+    """
+    rows = conn.execute(_ACTIVE_SQL).fetchall()
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        if item["market"] not in MARKETS:
+            continue
+        kept.append(item)
+    return kept
+
+
+def load_form_games(
+    conn: Any,
+    player_ids: list[int],
+    *,
+    tip: datetime,
+    as_of: datetime,
+) -> dict[int, list[dict[str, Any]]]:
+    """Return finished games knowable at ``as_of``, newest first, per player."""
+    if not player_ids:
+        return {}
+    rows = conn.execute(
+        _FORM_SQL,
+        {"player_ids": player_ids, "tip": tip, "as_of": as_of},
+    ).fetchall()
+    grouped: dict[int, list[dict[str, Any]]] = {player_id: [] for player_id in player_ids}
+    for row in rows:
+        grouped[int(row["player_id"])].append(_form_game(dict(row)))
+    return grouped
+
+
+def load_books(
+    conn: Any,
+    *,
+    game_id: int,
+    player_id: int,
+    market: str,
+    snapshot_point: str,
+    tip: datetime,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Return one main quote per book from the table that produced the stored median.
+
+    Live snapshots store the ladder in ``prop_line_observations``. Historical
+    medians are rebuilt from ``odds_raw``. A quote is kept when
+    ``available_at`` is at or before the stored median clock and the publish
+    clock, and before tip, for this snapshot point and tip only. A live stamp
+    a few minutes after the scheduled instant is kept. A quote that arrived
+    after the stored line was written is left out. Each book contributes the
+    main rung chosen by ``select_main_quote``.
+    """
+    params: dict[str, Any] = {
+        "game_id": game_id,
+        "player_id": player_id,
+        "market": market,
+        "snapshot_point": snapshot_point,
+        "tip": tip,
+        "now": now,
+    }
+    visible_until = now
+    median = conn.execute(_MEDIAN_CLOCK_SQL, params).fetchone()
+    if median is not None and median["available_at"] < visible_until:
+        visible_until = median["available_at"]
+    params["visible_until"] = visible_until
+    live = conn.execute(_LIVE_BOOKS_EXIST_SQL, params).fetchone()
+    sql = _LIVE_BOOKS_SQL if live is not None else _HISTORICAL_BOOKS_SQL
+    rows = conn.execute(sql, params).fetchall()
+    grouped: dict[str, list[VendorQuote]] = {}
+    for row in rows:
+        vendor = str(row["vendor"])
+        grouped.setdefault(vendor, []).append(
+            VendorQuote(
+                vendor=vendor,
+                line=_as_decimal(row["line"]),
+                over_odds=row["over_odds"],
+                under_odds=row["under_odds"],
+                bdl_overlap=is_bdl_overlap_vendor(vendor),
+            )
+        )
+    books: list[dict[str, Any]] = []
+    for vendor in sorted(grouped):
+        try:
+            picked = select_main_quote(grouped[vendor])
+        except ValueError:
+            continue
+        books.append(
+            {
+                "bookmaker": vendor,
+                "line": float(picked.line),
+                "over_odds": picked.over_odds,
+                "under_odds": picked.under_odds,
+            }
+        )
+    return books
+
+
+def load_check_games(conn: Any) -> list[dict[str, Any]]:
+    """Return the games the daily data check inspects."""
+    return [dict(row) for row in conn.execute(_GAMES_SQL).fetchall()]
+
+
+def _as_decimal(value: object) -> Decimal:
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _form_game(row: dict[str, Any]) -> dict[str, Any]:
+    stats = {
+        market: float(sum(float(row[part] or 0) for part in parts))
+        for market, parts in STAT_COMPONENTS.items()
+    }
+    date_et = row["date_et"]
+    return {
+        "date_et": date_et.isoformat() if hasattr(date_et, "isoformat") else str(date_et),
+        "minutes": float(row["minutes"]),
+        "stats": stats,
+    }

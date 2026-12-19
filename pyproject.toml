@@ -12,6 +12,7 @@ dependencies = [
     "ingest",
     "models",
     "predictions",
+    "publish",
 ]
 
 [tool.uv.workspace]
@@ -28,6 +29,7 @@ ingest = { workspace = true }
 models = { workspace = true }
 odds-history = { workspace = true }
 predictions = { workspace = true }
+publish = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -68,6 +70,7 @@ pythonpath = [
     "packages/models/src",
     "packages/models/tests",
     "packages/predictions/src",
+    "packages/publish/src",
     "packages/dispatcher/src",
     "packages/dispatcher/tests",
     "packages/backtest/src",
