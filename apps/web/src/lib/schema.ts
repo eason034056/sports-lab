@@ -75,8 +75,10 @@ const propFields = {
   market: marketSchema,
   prediction: z.number().finite(),
   line: z.number().finite().nullable(),
+  edge: z.number().finite().nullable().optional(),
+  gate_open: z.boolean().optional(),
   l10_hits: z.number().finite().int().nonnegative(),
-  l10_n: z.number().finite().int().positive(),
+  l10_n: z.number().finite().int().nonnegative(),
   as_of: isoTime,
 };
 
@@ -142,6 +144,24 @@ export const slateSchema = z
 
 export type Slate = z.infer<typeof slateSchema>;
 
+export const formRowSchema = z
+  .object({
+    player: z.string().min(1),
+    market: marketSchema,
+    as_of: isoTime,
+    line: z.number().finite().nullable(),
+    l10_hits: z.number().finite().int().nonnegative(),
+    l10_unders: z.number().finite().int().nonnegative(),
+    l10_pushes: z.number().finite().int().nonnegative(),
+    l10_n: z.number().finite().int().nonnegative(),
+    average: z.number().finite().nullable(),
+    delta: z.number().finite().nullable(),
+    form: z.string().min(1),
+  })
+  .strict();
+
+export type FormRow = z.infer<typeof formRowSchema>;
+
 export const gamePointSchema = z
   .object({
     sample: z.boolean().optional().default(false),
@@ -156,6 +176,7 @@ export const gamePointSchema = z
     home_name: z.string().min(1),
     tip_et: z.string().min(1),
     props: z.array(gamePropSchema),
+    form: z.array(formRowSchema).optional(),
   })
   .strict();
 

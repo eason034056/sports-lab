@@ -30,6 +30,7 @@ members = [
     "models",
     "odds-history",
     "predictions",
+    "publish",
     "sports-lab",
 ]
 
@@ -1548,6 +1549,25 @@ wheels = [
 ]
 
 [[package]]
+name = "publish"
+version = "0.1.0"
+source = { editable = "packages/publish" }
+dependencies = [
+    { name = "db" },
+    { name = "gamelog" },
+    { name = "ingest" },
+    { name = "jsonschema" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "db", editable = "packages/db" },
+    { name = "gamelog", editable = "packages/gamelog" },
+    { name = "ingest", editable = "packages/ingest" },
+    { name = "jsonschema", specifier = ">=4.23" },
+]
+
+[[package]]
 name = "pycparser"
 version = "3.12"
 source = { registry = "https://pypi.org/simple" }
@@ -1867,6 +1887,7 @@ dependencies = [
     { name = "ingest" },
     { name = "models" },
     { name = "predictions" },
+    { name = "publish" },
 ]
 
 [package.dev-dependencies]
@@ -1887,6 +1908,7 @@ requires-dist = [
     { name = "ingest", editable = "packages/ingest" },
     { name = "models", editable = "packages/models" },
     { name = "predictions", editable = "packages/predictions" },
+    { name = "publish", editable = "packages/publish" },
 ]
 
 [package.metadata.requires-dev]

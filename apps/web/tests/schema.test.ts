@@ -49,6 +49,36 @@ describe("public JSON schemas", () => {
     expect(() => slateSchema.parse(raw)).toThrow();
   });
 
+  it("parses a published game file that includes a form block", () => {
+    const raw = readFixture("game-point.json") as Record<string, unknown>;
+    const published = {
+      ...raw,
+      form: [
+        {
+          player: "Casey North",
+          market: "pts",
+          as_of: "2026-11-10T14:42:00.000Z",
+          line: 25.5,
+          l10_hits: 7,
+          l10_unders: 3,
+          l10_pushes: 0,
+          l10_n: 10,
+          average: 27.1,
+          delta: 1.6,
+          form: "7/10 · 70%",
+        },
+      ],
+      props: (raw.props as Record<string, unknown>[]).map((prop) => ({
+        ...prop,
+        edge: prop.line === null ? null : 3,
+        gate_open: false,
+      })),
+    };
+    const game = gamePointSchema.parse(published);
+    expect(game.form?.[0]?.line).toBe(25.5);
+    expect(game.props[0]?.gate_open).toBe(false);
+  });
+
   it("parses a game file whose props include per-book prices", () => {
     const game = gamePointSchema.parse(readFixture("game-point.json"));
     const posted = game.props[0];
