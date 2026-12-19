@@ -149,7 +149,8 @@ class LabeledRow:
     ``features`` is the feature map for ``market``. ``component_features``
     holds the same kind of map for each component market when ``market`` is a
     combo. ``components`` holds the box-score pieces of ``actual``. ``line``
-    is the median prop line and is used only when scoring.
+    is the median prop line when one was visible at ``as_of``. It is used
+    only when scoring hit rate, and it may be missing.
     """
 
     game_id: int
@@ -160,7 +161,7 @@ class LabeledRow:
     tip_utc: datetime
     as_of: datetime
     game_date_et: object
-    line: float
+    line: float | None
     actual: float
     minutes: float
     features: Mapping[str, float]

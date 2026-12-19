@@ -122,6 +122,57 @@ FROM injury_report_rows
 WHERE report_id = %(report_id)s
 """
 
+_ALL_GAMES_SQL = """
+SELECT game_id, season, tip_utc, game_date_et, home_team_id, away_team_id, available_at
+FROM games
+"""
+
+_ALL_STATS_SQL = """
+SELECT pgs.game_id,
+       pgs.player_id,
+       pgs.starter,
+       pgs."min" AS minutes,
+       pgs.pts,
+       pgs.reb,
+       pgs.ast,
+       pgs.fg3m,
+       pgs.stl,
+       pgs.blk,
+       pgs.available_at,
+       g.available_at AS game_available_at
+FROM player_game_stats pgs
+JOIN games g ON g.game_id = pgs.game_id
+"""
+
+_ALL_ODDS_SQL = """
+SELECT om.game_id,
+       om.player_id,
+       om.market,
+       om.snapshot_point,
+       om.tip_utc,
+       om.line,
+       om.book_count,
+       om.available_at,
+       g.tip_utc AS game_tip_utc,
+       g.season,
+       g.game_date_et,
+       g.home_team_id,
+       g.away_team_id,
+       g.available_at AS game_available_at
+FROM odds_median om
+JOIN games g ON g.game_id = om.game_id
+"""
+
+_ALL_REPORTS_SQL = """
+SELECT report_id, published_at_et, parse_status
+FROM injury_reports
+"""
+
+_ALL_INJURY_ROWS_SQL = """
+SELECT report_id, team_id, player_raw, player_id, status
+FROM injury_report_rows
+"""
+
 
 def build_features(
     conn: Any,
@@ -200,6 +251,44 @@ def build_roster_features(
     history = _History.load(conn, as_of_utc, point, chosen)
     rows = history.roster_rows(int(game_id), point, chosen, extra_player_ids or ())
     rows.sort(key=lambda row: (row.player_id, row.market))
+    return tuple(rows)
+
+
+def build_roster_features_for_cutoffs(
+    conn: Any,
+    cutoffs: Sequence[tuple[int, datetime, str]],
+    *,
+    markets: Sequence[str] | None = None,
+    extra_player_ids_by_game: Mapping[int, Sequence[int]] | None = None,
+) -> tuple[RosterFeatureRow, ...]:
+    """Return roster features for many ``(game_id, as_of, snapshot_point)`` cutoffs.
+
+    History tables are loaded once. Each cutoff still sees only games, box
+    scores, and injury reports knowable at that ``as_of``.
+    """
+    chosen = _require_markets(markets)
+    if not chosen or not cutoffs:
+        return ()
+    archive = _Archive.load(conn)
+    extras = extra_player_ids_by_game or {}
+    rows: list[RosterFeatureRow] = []
+    for game_id, as_of, snapshot_point in cutoffs:
+        as_of_utc = _require_utc(as_of)
+        point = _require_point(snapshot_point)
+        if point is None:
+            raise ValueError("snapshot_point is required")
+        history = archive.history_at(as_of_utc, point, chosen)
+        rows.extend(history.roster_rows(int(game_id), point, chosen, extras.get(int(game_id), ())))
+    rows.sort(
+        key=lambda row: (
+            row.tip_utc,
+            row.game_id,
+            row.as_of,
+            row.snapshot_point,
+            row.player_id,
+            row.market,
+        )
+    )
     return tuple(rows)
 
 
@@ -804,3 +893,158 @@ def _count_status(
         else:
             seen.add(("id", int(raw_id)))
     return float(len(seen))
+
+
+class _Archive:
+    """All feature source rows, filtered in memory for each cutoff."""
+
+    def __init__(
+        self,
+        games: list[Mapping[str, Any]],
+        stats: list[Mapping[str, Any]],
+        players: list[Mapping[str, Any]],
+        odds: list[Mapping[str, Any]],
+        reports: list[Mapping[str, Any]],
+        injury_rows: dict[int, list[Mapping[str, Any]]],
+    ) -> None:
+        self.games = games
+        self.stats = stats
+        self.players = players
+        self.odds = odds
+        self.reports = reports
+        self.injury_rows = injury_rows
+
+    @classmethod
+    def load(cls, conn: Any) -> _Archive:
+        games = [
+            _with_utc(row, "available_at", "tip_utc")
+            for row in conn.execute(_ALL_GAMES_SQL).fetchall()
+        ]
+        stats = [_with_utc(row, "available_at") for row in conn.execute(_ALL_STATS_SQL).fetchall()]
+        players = list(conn.execute(_PLAYERS_SQL).fetchall())
+        odds = [
+            _with_utc(row, "available_at", "game_tip_utc")
+            for row in conn.execute(_ALL_ODDS_SQL).fetchall()
+        ]
+        reports = [
+            _with_utc(row, "published_at_et") for row in conn.execute(_ALL_REPORTS_SQL).fetchall()
+        ]
+        injury_rows: dict[int, list[Mapping[str, Any]]] = {}
+        for row in conn.execute(_ALL_INJURY_ROWS_SQL).fetchall():
+            injury_rows.setdefault(int(row["report_id"]), []).append(row)
+        games.sort(key=lambda row: row["_available_at"])
+        stats.sort(key=lambda row: row["_available_at"])
+        odds.sort(key=lambda row: row["_available_at"])
+        reports.sort(key=lambda row: (row["_published_at_et"], int(row["report_id"])))
+        return cls(games, stats, players, odds, reports, injury_rows)
+
+    def history_at(
+        self,
+        as_of: datetime,
+        snapshot_point: str | None,
+        markets: Sequence[str],
+    ) -> _History:
+        game_rows = [row for row in self.games if row["_available_at"] <= as_of]
+        visible_games = {int(row["game_id"]) for row in game_rows}
+        stat_rows = [
+            row
+            for row in self.stats
+            if row["_available_at"] <= as_of and int(row["game_id"]) in visible_games
+        ]
+        market_set = set(markets)
+        odds_rows = [
+            row
+            for row in self.odds
+            if row["_available_at"] <= as_of
+            and int(row["game_id"]) in visible_games
+            and row["_game_tip_utc"] > as_of
+            and str(row["market"]) in market_set
+            and (snapshot_point is None or str(row["snapshot_point"]) == snapshot_point)
+        ]
+        report = _report_as_of(self.reports, as_of)
+        injury_status = None if report is None else str(report["parse_status"])
+        injury_rows: list[Mapping[str, Any]] = []
+        if injury_status == "ok":
+            injury_rows = list(self.injury_rows.get(int(report["report_id"]), ()))
+        return _history_from_rows(
+            as_of,
+            game_rows,
+            stat_rows,
+            self.players,
+            odds_rows,
+            injury_status,
+            injury_rows,
+        )
+
+
+def _report_as_of(
+    reports: Sequence[Mapping[str, Any]], as_of: datetime
+) -> Mapping[str, Any] | None:
+    eligible = [
+        row for row in reports if row.get("_published_at_et", _utc(row["published_at_et"])) <= as_of
+    ]
+    if not eligible:
+        return None
+    return max(
+        eligible,
+        key=lambda row: (
+            row.get("_published_at_et", _utc(row["published_at_et"])),
+            int(row["report_id"]),
+        ),
+    )
+
+
+def _with_utc(row: Mapping[str, Any], *fields: str) -> dict[str, Any]:
+    copied = dict(row)
+    for field in fields:
+        copied[f"_{field}"] = _utc(row[field])
+    return copied
+
+
+def _history_from_rows(
+    as_of: datetime,
+    game_rows: Sequence[Mapping[str, Any]],
+    stat_rows: Sequence[Mapping[str, Any]],
+    player_rows: Sequence[Mapping[str, Any]],
+    odds_rows: Sequence[Mapping[str, Any]],
+    injury_status: str | None,
+    injury_rows: Sequence[Mapping[str, Any]],
+) -> _History:
+    games = {
+        int(row["game_id"]): _Game(
+            int(row["game_id"]),
+            str(row["season"]),
+            _utc(row["tip_utc"]),
+            row["game_date_et"],
+            int(row["home_team_id"]),
+            int(row["away_team_id"]),
+        )
+        for row in game_rows
+    }
+    boxes_by_player: dict[int, list[_Box]] = {}
+    boxes_by_game: dict[int, list[_Box]] = {}
+    for raw in stat_rows:
+        box = _Box(raw)
+        boxes_by_player.setdefault(box.player_id, []).append(box)
+        boxes_by_game.setdefault(box.game_id, []).append(box)
+    for boxes in boxes_by_game.values():
+        boxes.sort(key=lambda box: box.player_id)
+    player_team = {
+        int(row["player_id"]): (None if row["team_id"] is None else int(row["team_id"]))
+        for row in player_rows
+    }
+    grouped: dict[tuple[int, int, str], list[Mapping[str, Any]]] = {}
+    for row in odds_rows:
+        key = (int(row["game_id"]), int(row["player_id"]), str(row["market"]))
+        grouped.setdefault(key, []).append(row)
+    quotes = [_Quote(max(group, key=_quote_sort_key)) for group in grouped.values()]
+    return _History(
+        as_of,
+        games,
+        boxes_by_player,
+        boxes_by_game,
+        player_team,
+        quotes,
+        injury_status,
+        list(injury_rows),
+    )

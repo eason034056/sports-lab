@@ -73,9 +73,7 @@ def test_selection_scores_hit_rate_only_on_line_seasons(conn: object) -> None:
     assert "2025-26" not in eval_seasons
     runs = list_experiment_runs(conn, experiment_id="line-seasons", market="pts")
     train_2023 = [
-        set(run["ewma"]["train_seasons"])
-        for run in runs
-        if run["ewma"]["eval_season"] == "2023-24"
+        set(run["ewma"]["train_seasons"]) for run in runs if run["ewma"]["eval_season"] == "2023-24"
     ]
     assert train_2023
     assert {"2020-21", "2021-22", "2022-23"} <= train_2023[0]

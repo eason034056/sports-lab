@@ -12,7 +12,11 @@ from slate import seed_market_cases, shift_season
 
 
 def _pack(rows, game_id: int, market: str) -> bytes:
-    chosen = [row for row in rows if row.game_id == game_id and row.market == market]
+    chosen = [
+        row
+        for row in rows
+        if row.game_id == game_id and row.market == market and row.snapshot_point == "12h"
+    ]
     assert len(chosen) == 1
     values = [chosen[0].features[name] for name in FEATURE_NAMES]
     return b"".join(struct.pack("<d", value) for value in values)
@@ -47,15 +51,17 @@ def test_labeled_rows_follow_the_builder_and_the_box_score(conn: object) -> None
     assert 102 not in by_player
     assert by_player[103] == {"reb", "ast", "fg3m", "stl", "blk", "ra"}
     star = [row for row in rows if row.game_id == 1 and row.player_id == 101]
-    pts = next(row for row in star if row.market == "pts")
-    pra = next(row for row in star if row.market == "pra")
+    pts = next(row for row in star if row.market == "pts" and row.snapshot_point == "12h")
+    pra = next(row for row in star if row.market == "pra" and row.snapshot_point == "12h")
     assert pts.actual == 10.0
     assert pra.actual == 16.0
     assert pra.components["pts"] == 10.0
     assert set(pra.component_features) == {"pts", "reb", "ast"}
     assert "line" not in pts.features
     assert pts.line == 8.5
-    assert all(row.game_id != 3 for row in rows)
+    game_3 = [row for row in rows if row.game_id == 3]
+    assert game_3
+    assert all(row.line is None for row in game_3)
     assert all(row.game_id != 4 for row in rows)
     as_of = pts.as_of
     direct = build_features(conn, as_of, snapshot_point="12h", markets=("pts",))

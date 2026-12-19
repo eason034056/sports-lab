@@ -28,7 +28,7 @@ def test_labeled_row_line_may_be_missing() -> None:
         components={"pts": 10.0},
     )
     assert row.line is None
-    assert ContractRow.__annotations__["line"] == float | None
+    assert ContractRow.__annotations__["line"] in {float | None, "float | None"}
 
 
 def test_training_seasons_without_lines_still_emit_labeled_rows(conn: object) -> None:
@@ -64,7 +64,9 @@ def test_line_is_attached_only_when_a_visible_median_exists(conn: object) -> Non
     )
     rows = build_labeled_rows(conn, markets=("pts",))
     early = [row for row in rows if row.season == "2022-23"]
-    later = [row for row in rows if row.season == "2023-24"]
+    later = [row for row in rows if row.season == "2023-24" and row.snapshot_point == "12h"]
+    later_other = [row for row in rows if row.season == "2023-24" and row.snapshot_point != "12h"]
     assert early and all(row.line is None for row in early)
     assert later and all(row.line == 19.5 for row in later)
+    assert later_other and all(row.line is None for row in later_other)
     assert all("line" not in row.features for row in rows)

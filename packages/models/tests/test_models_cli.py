@@ -23,7 +23,9 @@ def test_models_cli_missing_database_does_not_invent_predictions(
     assert not output.exists()
 
 
-def test_models_cli_writes_backtest_predictions(conn: object, migrated_database: str, tmp_path: Path) -> None:
+def test_models_cli_writes_backtest_predictions(
+    conn: object, migrated_database: str, tmp_path: Path
+) -> None:
     seed_history_slate(
         conn,
         seasons=(
@@ -54,6 +56,8 @@ def test_models_cli_writes_backtest_predictions(conn: object, migrated_database:
             "1",
             "--max-depth",
             "1",
+            "--variant",
+            "pooled.mean.direct.box_only",
         ]
     )
     assert code == 0
@@ -61,3 +65,10 @@ def test_models_cli_writes_backtest_predictions(conn: object, migrated_database:
     assert payload
     assert {row["snapshot_point"] for row in payload} == {"12h", "6h", "3h", "1h"}
     assert len({row["market"] for row in payload}) == 10
+    conn.execute("DELETE FROM experiment_ledger")
+    conn.execute("DELETE FROM odds_median")
+    conn.execute("DELETE FROM player_game_stats")
+    conn.execute("DELETE FROM games")
+    conn.execute("DELETE FROM players")
+    conn.execute("DELETE FROM teams")
+    conn.commit()

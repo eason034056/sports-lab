@@ -103,6 +103,8 @@ def run_walk_forward_selection(
     experiment_id: str,
     validation_end_season: str = "2024-25",
     holdout_season: str = "2025-26",
+    eval_seasons: Sequence[str] | None = None,
+    training_start_season: str = "2020-21",
     game_context: Mapping[int, Mapping[str, float]] | None = None,
     code_sha: str,
     bootstrap_seed: int = 0,
@@ -114,10 +116,18 @@ def run_walk_forward_selection(
     if not candidates:
         raise ValueError("candidates must not be empty")
     end_year = _season_year(validation_end_season)
-    usable = [row for row in rows if row.market == market and _season_year(row.season) <= end_year]
+    start_year = _season_year(training_start_season)
+    usable = [
+        row
+        for row in rows
+        if row.market == market and start_year <= _season_year(row.season) <= end_year
+    ]
     seasons = sorted({row.season for row in usable}, key=_season_year)
+    allowed_eval = None if eval_seasons is None else set(eval_seasons)
     folds: list[FoldScore] = []
     for season in seasons:
+        if allowed_eval is not None and season not in allowed_eval:
+            continue
         train = [row for row in usable if _season_year(row.season) < _season_year(season)]
         validation = _sort_rows([row for row in usable if row.season == season])
         if not train or not validation:
@@ -196,7 +206,12 @@ def run_holdout_evaluation(
     if count_holdout_runs(conn, experiment_id=experiment_id, market=market) > 0:
         raise HoldoutAlreadyEvaluatedError(experiment_id, market)
     end_year = _season_year(selection.validation_end_season)
-    train = [row for row in rows if row.market == market and _season_year(row.season) <= end_year]
+    start_year = _season_year("2020-21")
+    train = [
+        row
+        for row in rows
+        if row.market == market and start_year <= _season_year(row.season) <= end_year
+    ]
     holdout = _sort_rows(
         [row for row in rows if row.market == market and row.season == selection.holdout_season]
     )
