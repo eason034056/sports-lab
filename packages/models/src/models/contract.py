@@ -15,6 +15,7 @@ from datetime import datetime
 from types import MappingProxyType
 
 from db.constants import MARKETS
+from features.contract import FEATURE_NAMES, FeatureMap
 
 MODEL_FAMILIES: tuple[str, ...] = ("lightgbm", "xgboost", "catboost")
 MODEL_STATUSES: tuple[str, ...] = ("candidate", "live", "retired")
@@ -169,15 +170,21 @@ class LabeledRow:
     components: Mapping[str, float]
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "features", MappingProxyType(dict(self.features)))
+        object.__setattr__(self, "features", _freeze_features(self.features))
         object.__setattr__(
             self,
             "component_features",
             MappingProxyType(
-                {
-                    name: MappingProxyType(dict(values))
-                    for name, values in self.component_features.items()
-                }
+                {name: _freeze_features(values) for name, values in self.component_features.items()}
             ),
         )
         object.__setattr__(self, "components", MappingProxyType(dict(self.components)))
+
+
+def _freeze_features(values: Mapping[str, float]) -> Mapping[str, float]:
+    """Keep a compact map when every feature name is present."""
+    if isinstance(values, FeatureMap):
+        return values
+    if set(values) == set(FEATURE_NAMES):
+        return FeatureMap.from_mapping(values)
+    return MappingProxyType(dict(values))

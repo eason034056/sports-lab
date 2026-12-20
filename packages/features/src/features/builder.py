@@ -45,16 +45,21 @@ exact words out, doubtful, questionable, and probable set a flag.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from types import MappingProxyType
 from typing import Any
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from ingest.injury_parse import select_injury_report_as_of
 
-from features.contract import FEATURE_NAMES, MARKET_COMPONENTS, FeatureRow, RosterFeatureRow
+from features.contract import (
+    FEATURE_NAMES,
+    MARKET_COMPONENTS,
+    FeatureMap,
+    FeatureRow,
+    RosterFeatureRow,
+)
 from features.rolling import ewma, mean, sample_std
 
 _SNAPSHOT_RANK = {"1h": 3, "3h": 2, "6h": 1, "12h": 0}
@@ -254,6 +259,39 @@ def build_roster_features(
     return tuple(rows)
 
 
+def iter_roster_features_for_cutoffs(
+    conn: Any,
+    cutoffs: Sequence[tuple[int, datetime, str]],
+    *,
+    markets: Sequence[str] | None = None,
+    extra_player_ids_by_game: Mapping[int, Sequence[int]] | None = None,
+) -> Iterator[tuple[RosterFeatureRow, ...]]:
+    """Yield one cutoff's roster rows at a time.
+
+    History tables load once. The caller can drop each batch after it copies
+    the rows it needs, so a full historical build does not keep every roster
+    row.
+    """
+    chosen = _require_markets(markets)
+    if not chosen or not cutoffs:
+        return
+    archive = _Archive.load(conn)
+    extras = extra_player_ids_by_game or {}
+    prepared: list[tuple[datetime, int, str]] = []
+    for game_id, as_of, snapshot_point in cutoffs:
+        as_of_utc = _require_utc(as_of)
+        point = _require_point(snapshot_point)
+        if point is None:
+            raise ValueError("snapshot_point is required")
+        prepared.append((as_of_utc, int(game_id), point))
+    walk = _RosterWalk(archive)
+    for as_of_utc, game_id, point in sorted(prepared, key=lambda item: item[0]):
+        history = walk.at(as_of_utc)
+        rows = history.roster_rows(game_id, point, chosen, extras.get(game_id, ()))
+        rows.sort(key=lambda row: (row.player_id, row.market))
+        yield tuple(rows)
+
+
 def build_roster_features_for_cutoffs(
     conn: Any,
     cutoffs: Sequence[tuple[int, datetime, str]],
@@ -265,25 +303,17 @@ def build_roster_features_for_cutoffs(
 
     History tables are loaded once. Visible games, box scores, and injury
     reports then advance with ``as_of``. Each cutoff still sees only rows
-    knowable at that instant.
+    knowable at that instant. Callers that only need labeled rows should
+    consume ``iter_roster_features_for_cutoffs`` and drop each batch.
     """
-    chosen = _require_markets(markets)
-    if not chosen or not cutoffs:
-        return ()
-    archive = _Archive.load(conn)
-    extras = extra_player_ids_by_game or {}
-    prepared: list[tuple[datetime, int, str]] = []
-    for game_id, as_of, snapshot_point in cutoffs:
-        as_of_utc = _require_utc(as_of)
-        point = _require_point(snapshot_point)
-        if point is None:
-            raise ValueError("snapshot_point is required")
-        prepared.append((as_of_utc, int(game_id), point))
-    walk = _RosterWalk(archive)
     rows: list[RosterFeatureRow] = []
-    for as_of_utc, game_id, point in sorted(prepared, key=lambda item: item[0]):
-        history = walk.at(as_of_utc)
-        rows.extend(history.roster_rows(game_id, point, chosen, extras.get(game_id, ())))
+    for batch in iter_roster_features_for_cutoffs(
+        conn,
+        cutoffs,
+        markets=markets,
+        extra_player_ids_by_game=extra_player_ids_by_game,
+    ):
+        rows.extend(batch)
     rows.sort(
         key=lambda row: (
             row.tip_utc,
@@ -607,8 +637,7 @@ class _History:
         payload.update(self._team_block(team_id, game, components))
         payload.update(self._opp_block(opp_id, game, components))
         payload.update(self._injury_block(player_id, team_id, opp_id, game))
-        ordered = {name: payload[name] for name in FEATURE_NAMES}
-        return MappingProxyType(ordered)
+        return FeatureMap(tuple(payload[name] for name in FEATURE_NAMES))
 
     def roster_rows(
         self,
