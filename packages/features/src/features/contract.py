@@ -7,7 +7,8 @@ folding the price into the model.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from array import array
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -94,6 +95,47 @@ def assert_line_free(feature_names: Iterable[str]) -> None:
 
 
 assert_line_free(FEATURE_NAMES)
+
+_FEATURE_INDEX = {name: index for index, name in enumerate(FEATURE_NAMES)}
+
+
+class FeatureMap(Mapping[str, float]):
+    """Read-only feature values stored in ``FEATURE_NAMES`` order.
+
+    The values sit in one ``array('d')`` so a historical build can keep
+    labeled rows without a 39-key dict on every row. Lookup, iteration, and
+    ``dict(features)`` match the old mapping.
+    """
+
+    __slots__ = ("_values",)
+
+    def __init__(self, values: Sequence[float]) -> None:
+        if len(values) != len(FEATURE_NAMES):
+            raise ValueError("features must contain FEATURE_NAMES in order")
+        packed = array("d")
+        for value in values:
+            packed.append(float(value))
+        self._values = packed
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, float]) -> FeatureMap:
+        """Return ``values`` as a ``FeatureMap``, reusing one that already is."""
+        if isinstance(values, cls):
+            return values
+        return cls(tuple(values[name] for name in FEATURE_NAMES))
+
+    def __getitem__(self, name: str) -> float:
+        try:
+            index = _FEATURE_INDEX[name]
+        except KeyError:
+            raise KeyError(name) from None
+        return float(self._values[index])
+
+    def __iter__(self):
+        return iter(FEATURE_NAMES)
+
+    def __len__(self) -> int:
+        return len(FEATURE_NAMES)
 
 
 @dataclass(frozen=True, slots=True)

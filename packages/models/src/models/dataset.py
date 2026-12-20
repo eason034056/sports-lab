@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
-from features import MARKET_COMPONENTS, build_roster_features_for_cutoffs
+from features import MARKET_COMPONENTS, iter_roster_features_for_cutoffs
 
 from models.contract import EvalPoint, LabeledRow, require_market
 
@@ -62,65 +62,77 @@ def build_labeled_rows(
     stats = _load_stats(conn, game_ids)
     extras = _box_players(stats)
     cutoffs = tuple((point.game_id, point.as_of, point.snapshot_point) for point in resolved)
-    built = build_roster_features_for_cutoffs(
+    points_for: dict[tuple[int, datetime, str], list[EvalPoint]] = {}
+    for point in resolved:
+        points_for.setdefault((point.game_id, _utc(point.as_of), point.snapshot_point), []).append(
+            point
+        )
+    lines = _visible_lines(conn, resolved, chosen)
+    labeled: list[LabeledRow] = []
+    seen: set[tuple] = set()
+    for batch in iter_roster_features_for_cutoffs(
         conn,
         cutoffs,
         markets=needed,
         extra_player_ids_by_game=extras,
-    )
-    index = {
-        (row.game_id, row.player_id, row.market, row.snapshot_point, row.as_of): row
-        for row in built
-    }
-    lines = _visible_lines(conn, resolved, chosen)
-    labeled: list[LabeledRow] = []
-    seen: set[tuple] = set()
-    for point in resolved:
-        game = games[point.game_id]
-        if _season_year(str(game["season"])) < _season_year(TRAINING_START_SEASON):
+    ):
+        if not batch:
             continue
-        game_stats = [
-            (player_id, stat)
-            for (game_id, player_id), stat in stats.items()
-            if game_id == point.game_id
-        ]
-        for player_id, stat in game_stats:
-            minutes = float(stat["minutes"])
-            if skip_zero_minutes and minutes == 0.0:
+        index = {
+            (row.game_id, row.player_id, row.market, row.snapshot_point, row.as_of): row
+            for row in batch
+        }
+        sample = batch[0]
+        for point in points_for.get((sample.game_id, sample.as_of, sample.snapshot_point), ()):
+            game = games[point.game_id]
+            if _season_year(str(game["season"])) < _season_year(TRAINING_START_SEASON):
                 continue
-            for market in chosen:
-                key = (point.game_id, player_id, market, point.snapshot_point, point.as_of)
-                if key in seen:
+            game_stats = [
+                (player_id, stat)
+                for (game_id, player_id), stat in stats.items()
+                if game_id == point.game_id
+            ]
+            for player_id, stat in game_stats:
+                minutes = float(stat["minutes"])
+                if skip_zero_minutes and minutes == 0.0:
                     continue
-                feature_row = index.get(key)
-                if feature_row is None:
-                    continue
-                parts = _parts(stat, market)
-                if parts is None:
-                    continue
-                seen.add(key)
-                labeled.append(
-                    LabeledRow(
-                        game_id=point.game_id,
-                        player_id=player_id,
-                        market=market,
-                        snapshot_point=point.snapshot_point,
-                        season=str(game["season"]),
-                        tip_utc=game["tip_utc"],
-                        as_of=point.as_of,
-                        game_date_et=game["game_date_et"],
-                        line=lines.get(
-                            (point.game_id, player_id, market, point.snapshot_point, point.as_of)
-                        ),
-                        actual=float(sum(parts.values())),
-                        minutes=minutes,
-                        features={
-                            name: float(feature_row.features[name]) for name in feature_row.features
-                        },
-                        component_features=_component_features(index, key),
-                        components=parts,
+                for market in chosen:
+                    key = (point.game_id, player_id, market, point.snapshot_point, point.as_of)
+                    if key in seen:
+                        continue
+                    feature_row = index.get(key)
+                    if feature_row is None:
+                        continue
+                    parts = _parts(stat, market)
+                    if parts is None:
+                        continue
+                    seen.add(key)
+                    labeled.append(
+                        LabeledRow(
+                            game_id=point.game_id,
+                            player_id=player_id,
+                            market=market,
+                            snapshot_point=point.snapshot_point,
+                            season=str(game["season"]),
+                            tip_utc=game["tip_utc"],
+                            as_of=point.as_of,
+                            game_date_et=game["game_date_et"],
+                            line=lines.get(
+                                (
+                                    point.game_id,
+                                    player_id,
+                                    market,
+                                    point.snapshot_point,
+                                    point.as_of,
+                                )
+                            ),
+                            actual=float(sum(parts.values())),
+                            minutes=minutes,
+                            features=feature_row.features,
+                            component_features=_component_features(index, key),
+                            components=parts,
+                        )
                     )
-                )
     labeled.sort(
         key=lambda row: (
             row.season,
@@ -195,18 +207,17 @@ def _validate_points(conn, points: Sequence[EvalPoint]) -> tuple[EvalPoint, ...]
     return tuple(checked)
 
 
-def _component_features(index: dict[tuple, object], key: tuple) -> dict[str, dict[str, float]]:
+def _component_features(index: dict[tuple, object], key: tuple) -> dict[str, object]:
     game_id, player_id, market, snapshot, as_of = key
     names = MARKET_COMPONENTS[market]
     if len(names) <= 1:
         return {}
-    features: dict[str, dict[str, float]] = {}
+    features: dict[str, object] = {}
     for name in names:
         component = index.get((game_id, player_id, name, snapshot, as_of))
         if component is None:
             return {}
-        copied = {column: float(component.features[column]) for column in component.features}
-        features[name] = copied
+        features[name] = component.features
     return features
 
 
