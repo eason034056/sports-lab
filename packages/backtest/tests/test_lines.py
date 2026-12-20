@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -117,6 +117,71 @@ def test_malformed_snapshot_is_skipped_and_counted() -> None:
     assert loaded.n_skipped_malformed == 1
     assert len(loaded.medians) == 1
     assert loaded.medians[0].game_id == 11
+
+
+def _probe_snapshot(
+    *, timestamp: str, point: float, commence: str = "2024-11-13T00:10:00Z"
+) -> dict:
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payload["commence_time"] = commence
+    payload["body"]["timestamp"] = timestamp
+    payload["visible_time"] = timestamp
+    payload["body"]["data"]["commence_time"] = commence
+    for outcome in payload["body"]["data"]["bookmakers"][0]["markets"][0]["outcomes"]:
+        outcome["point"] = point
+    return payload
+
+
+def test_raw_median_drops_snapshot_after_stored_tip_when_tips_are_known() -> None:
+    """A 00:05Z snapshot is after tip 00:00Z and must not enter the raw median.
+
+    A pre-tip snapshot of the same event still builds the line. A clock equal
+    to the stored tip stays. Without a tip map, the caller-supplied path keeps
+    every parsed snapshot.
+    """
+    tip = datetime(2024, 11, 13, 0, 0, tzinfo=UTC)
+    pre = _probe_snapshot(timestamp="2024-11-12T23:50:00Z", point=40.5)
+    post = _probe_snapshot(timestamp="2024-11-13T00:05:00Z", point=25.5)
+    at_tip = _probe_snapshot(timestamp="2024-11-13T00:00:00Z", point=40.5)
+    tips = {11: tip}
+
+    mixed = medians_from_raw_payloads(
+        [pre, post],
+        game_ids={"evt1": 11},
+        player_ids={"Jayson Tatum": 101},
+        tip_utc_by_game=tips,
+    )
+    assert len(mixed.medians) == 1
+    clocks = {row.available_at for row in mixed.medians[0].observations}
+    assert clocks == {datetime(2024, 11, 12, 23, 50, tzinfo=UTC)}
+    assert mixed.medians[0].line == Decimal("40.5")
+
+    only_post = medians_from_raw_payloads(
+        [post],
+        game_ids={"evt1": 11},
+        player_ids={"Jayson Tatum": 101},
+        tip_utc_by_game=tips,
+    )
+    assert only_post.medians == ()
+
+    equal = medians_from_raw_payloads(
+        [at_tip],
+        game_ids={"evt1": 11},
+        player_ids={"Jayson Tatum": 101},
+        tip_utc_by_game=tips,
+    )
+    assert len(equal.medians) == 1
+    assert equal.medians[0].observations[0].available_at == tip
+
+    unknown_tip = medians_from_raw_payloads(
+        [post],
+        game_ids={"evt1": 11},
+        player_ids={"Jayson Tatum": 101},
+    )
+    assert len(unknown_tip.medians) == 1
+    assert unknown_tip.medians[0].observations[0].available_at == datetime(
+        2024, 11, 13, 0, 5, tzinfo=UTC
+    )
 
 
 def test_load_lines_from_db_drops_lines_at_or_after_tip(conn: object) -> None:

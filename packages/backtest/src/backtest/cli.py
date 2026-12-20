@@ -75,20 +75,23 @@ def _run_from_files(args: argparse.Namespace, output: Path) -> int:
         player_ids = _maps_from_args(args.player_id, args.player_map)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise SystemExit(f"map file error: {exc}") from exc
+    tip_utc_by_game = None
     if (not game_ids or not player_ids) and _has_db_settings():
         try:
-            db_games, db_players = _maps_from_database(payloads)
+            db_games, db_players, db_tips = _maps_from_database(payloads)
         except Exception as exc:
             print(f"database error: {exc}")
             return 1
         if not game_ids:
             game_ids = db_games
+            tip_utc_by_game = db_tips
         if not player_ids:
             player_ids = db_players
     loaded = medians_from_raw_payloads(
         payloads,
         game_ids=game_ids,
         player_ids=player_ids,
+        tip_utc_by_game=tip_utc_by_game,
     )
     if not loaded.medians or not predictions:
         print("live backtest was not run: no usable predictions or median lines")
@@ -181,7 +184,9 @@ def _maps_from_args(flag_items: list[str], map_path: str | None) -> dict[str, in
     return mapped
 
 
-def _maps_from_database(payloads: list[dict]) -> tuple[dict[str, int], dict[str, int]]:
+def _maps_from_database(
+    payloads: list[dict],
+) -> tuple[dict[str, int], dict[str, int], dict[int, datetime]]:
     import psycopg
     from psycopg.rows import dict_row
 
@@ -191,6 +196,7 @@ def _maps_from_database(payloads: list[dict]) -> tuple[dict[str, int], dict[str,
     )
     game_ids: dict[str, int] = {}
     player_ids: dict[str, int] = {}
+    tip_utc_by_game: dict[int, datetime] = {}
     try:
         resolver = PostgresResolver(conn)
         for payload in payloads:
@@ -208,13 +214,16 @@ def _maps_from_database(payloads: list[dict]) -> tuple[dict[str, int], dict[str,
             if game_id is None:
                 continue
             game_ids[parsed.event_id] = game_id
+            tip = resolver.game_tip_utc(game_id)
+            if tip is not None:
+                tip_utc_by_game[game_id] = tip
             for observation in parsed.observations:
                 player_id = resolver.resolve_player(name=observation.player_name, game_id=game_id)
                 if player_id is not None:
                     player_ids[observation.player_name] = player_id
     finally:
         conn.close()
-    return game_ids, player_ids
+    return game_ids, player_ids, tip_utc_by_game
 
 
 def _parse_map(items: list[str], *, value_type):

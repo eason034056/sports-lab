@@ -48,7 +48,15 @@ One alias: `Los Angeles Clippers` → `LA Clippers`. It is applied only in team-
 
 `available_at` and `observed_at` remain the snapshot clock (`body.timestamp`, else `visible_time`). The snapshot point remains the file or envelope label (`12h`, `6h`, `3h`, `1h`). Parse still rejects a snapshot whose clock is after `commence_time`.
 
-The stored tip is usually 10 minutes before `commence_time`. A snapshot between those two clocks would pass the parse check and, after the wider match, could have been stored as a pre-game row. After a game id is resolved, the importer now drops that id when `available_at` is after `games.tip_utc`. The snapshot is then unmapped and is not inserted into `odds_raw`.
+The stored tip is usually 10 minutes before `commence_time`. A snapshot between those two clocks would pass the parse check and, after the wider match, could have been stored as a pre-game row. After a game id is resolved, the importer now drops that id when `available_at` is after `games.tip_utc`. The snapshot is then unmapped and is not inserted into `odds_raw`. A clock equal to the stored tip stays.
+
+## Backtest file path
+
+QA found that the importer drop did not cover `--odds-dir` when the game map came from the database. `_maps_from_database` stored one `game_id` per `event_id`. `medians_from_raw_payloads` then attached every parsed snapshot for that event. A pre-tip snapshot could map the event, and a later snapshot of the same event taken after `games.tip_utc` still entered the raw median. `load_lines_from_db` already keeps `available_at < tip_utc`, but that filter does not run on the file path.
+
+When the game map comes from the database, the CLI now also loads `games.tip_utc` for each mapped id and passes that map into `medians_from_raw_payloads`. Each snapshot is checked on its own. If `available_at` is after the stored tip, that snapshot is skipped. A clock equal to the tip stays, matching `_pregame_game_id`. A pre-tip snapshot of the same event still builds the median.
+
+If the tip cannot be known, the caller keeps the previous behavior. That includes a caller-supplied `--game-map` or `--game-id` with no database. The database-mapped `--odds-dir` path does the per-snapshot drop. Stored tip times are not rewritten. The 15-minute tolerance and the Clippers alias are unchanged.
 
 ## Tests
 
@@ -63,28 +71,46 @@ Green, after the change: those 8 tests pass. Full suite on this branch: see Veri
 
 Covered cases: tip 10 minutes before commence matches; exact tip still matches; a tip 16 minutes early and a tip 20 minutes late do not match; two candidates inside the window stay unmatched; Los Angeles Clippers matches LA Clippers at home and away; Lakers and Celtics names are unchanged; swapped home/away does not match; a snapshot after the stored tip is not a pre-game row.
 
+## QA fix tests
+
+Red, before the file-path drop:
+
+- `test_raw_median_drops_snapshot_after_stored_tip_when_tips_are_known` failed with `TypeError: medians_from_raw_payloads() got an unexpected keyword argument 'tip_utc_by_game'`.
+- `test_cli_database_map_drops_post_tip_snapshot_from_raw_median` failed because the 1h line from the 00:05Z snapshot was present: `{(11, 101, 'pts', '12h'): 40.5, (11, 101, 'pts', '1h'): 25.5}`.
+
+The 15-minute boundary tests already passed on the inclusive `>` check: exactly 15 minutes before or after commence matches, and 15 minutes plus 1 second does not.
+
+Green, after the change: those tests pass. Full suite: see Verification.
+
+Covered QA cases: tip 00:00Z, commence 00:10Z, snapshot 23:50Z stays in the median, snapshot 00:05Z does not; a clock equal to tip stays; a caller-supplied map with no database still keeps the 00:05Z snapshot.
+
 ## Verification
 
 Local Postgres 16.16. `PGHOST=127.0.0.1`, `PGPORT=5432`, `PGUSER=sports`, `PGDATABASE=sports_lab`. The password stayed in the environment.
 
 | Command | Result |
 | --- | --- |
-| `uv run pytest` | 919 passed, 1 xfailed |
+| `uv run pytest` | 924 passed, 1 xfailed |
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | 235 files already formatted |
 | `uv run python scripts/check_no_data.py .` | Data guard check passed |
 
-Baseline on `9d7f802` was 911 passed, 1 xfailed. The eight new tests account for the increase.
+The previous head on this branch was 919 passed, 1 xfailed. The five new tests account for the increase.
 
 `match_game_id` on synthetic candidates: `-10` minute tip → `11`; exact tip → `12`; Clippers alias → `31`; two candidates → `None`.
 
 Importer against a scratch local database and a synthetic snapshot directory: `-10` minute Celtics/Knicks → `100`; exact tip → `300`; Clippers → `200`; two candidates → `None`; snapshot at 00:05 with tip 00:00 and commence 00:10 → `None`. Stored `games.tip_utc` for game 100 stayed `2024-11-13T00:00:00+00:00`. The scratch database was dropped. Production RDS and S3 were not used.
+
+Database-mapped file path on synthetic payloads: tip `2024-11-13T00:00:00+00:00`, commence `2024-11-13T00:10:00Z`, event mapped to game `11`. The 23:50Z snapshot produced a 12h median of `40.5` with clock `2024-11-12T23:50:00+00:00`. The 00:05Z snapshot produced no 1h median.
 
 ## Blast radius
 
 - `match_game_id` is defined and called in `importer.py`. Tests call it directly. `PostgresResolver.resolve_game` is the production path.
 - `_same_team` is used only by `match_game_id`.
 - `normalize_name` is unchanged. Callers: bookmaker classification in `books.py`, player matching in `importer.py`, coverage pair keys in `coverage.py`.
-- `packages/backtest/src/backtest/cli.py` calls `PostgresResolver.resolve_game`, so historical event maps pick up the new window and the Clippers alias. Backtest code was not edited. That map path does not apply the post-tip drop in `_resolve`; parse still rejects a clock after `commence_time`.
+- `packages/backtest/src/backtest/cli.py` calls `PostgresResolver.resolve_game`, so historical event maps pick up the new window and the Clippers alias. The database-mapped file path now drops each post-tip snapshot before the raw median.
+- `load_lines_from_db` is unchanged and still keeps `available_at < tip_utc`.
+- A caller-supplied game map with no database still keeps post-tip snapshots, because the stored tip is unknown.
+- The importer post-tip drop and the existing backtest CLI tests still pass.
 - Median builder, coverage reports, and stored tip times were not changed.
-- Nothing outside `packages/odds_history` was edited except this task summary.
+- This QA fix edits `packages/backtest` and this task summary. Nothing outside `packages/backtest`, `packages/odds_history`, and this summary was touched.

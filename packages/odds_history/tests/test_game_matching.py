@@ -101,6 +101,22 @@ def test_game_outside_the_tolerance_does_not_match() -> None:
     assert _match([too_late], home="BOS", away="NYK") is None
 
 
+def test_tip_exactly_fifteen_minutes_from_commence_matches() -> None:
+    """The 15-minute bound is inclusive in both directions."""
+    early = _game(15, COMMENCE - timedelta(minutes=15))
+    late = _game(16, COMMENCE + timedelta(minutes=15))
+    assert _match([early], home="Boston Celtics", away="New York Knicks") == 15
+    assert _match([late], home="Boston Celtics", away="New York Knicks") == 16
+
+
+def test_tip_fifteen_minutes_and_one_second_away_does_not_match() -> None:
+    """One second past the bound is outside the window."""
+    early = _game(17, COMMENCE - timedelta(minutes=15, seconds=1))
+    late = _game(18, COMMENCE + timedelta(minutes=15, seconds=1))
+    assert _match([early], home="BOS", away="NYK") is None
+    assert _match([late], home="BOS", away="NYK") is None
+
+
 def test_two_candidates_inside_the_window_stay_unmatched() -> None:
     """Two same-pair games inside the window are ambiguous, so neither is chosen."""
     early = _game(21, TIP_TEN_EARLY)
