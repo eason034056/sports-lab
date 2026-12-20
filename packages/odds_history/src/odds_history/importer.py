@@ -17,7 +17,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -32,6 +32,16 @@ OBSERVATIONS_TABLE = "odds_raw"
 
 _POINT = re.compile(r"^(?:t-)?(12|6|3|1)h$", re.IGNORECASE)
 _POINT_HOURS = {12, 6, 3, 1}
+
+# Stored tips usually equal commence_time or sit 10 minutes earlier. Fifteen
+# minutes covers that pair and the nearby -15..0 cluster, and stays short of
+# the rare +20 minute shifts.
+TIP_MATCH_TOLERANCE = timedelta(minutes=15)
+
+# Odds API files use the city name. The teams table stores the short form.
+_TEAM_NAME_ALIASES = {
+    "los angeles clippers": "la clippers",
+}
 
 
 class SnapshotParseError(ValueError):
@@ -270,7 +280,14 @@ def parse_line(value: object) -> Decimal | None:
 
 
 def _team_token(label: str) -> str:
-    return normalize_name(label)
+    token = normalize_name(label)
+    return _TEAM_NAME_ALIASES.get(token, token)
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _same_team(label: str, full_name: str, abbreviation: str) -> bool:
@@ -290,17 +307,18 @@ def match_game_id(
 ) -> int | None:
     """Match one game on tip time plus home and away. Two matches return None.
 
-    ``season`` is accepted so callers can pass the snapshot season. The tip and
-    the two team names decide the row. Swapped home and away do not match.
+    ``season`` is accepted so callers can pass the snapshot season. The stored
+    tip may differ from ``commence_time`` by up to ``TIP_MATCH_TOLERANCE``.
+    The two team names still decide the row. Swapped home and away do not match.
     """
     del season
     if commence_time is None:
         return None
-    tip = commence_time.astimezone(UTC)
+    commence = _as_utc(commence_time)
     found: list[int] = []
     for game in candidates:
-        game_tip = game.tip_utc if game.tip_utc.tzinfo else game.tip_utc.replace(tzinfo=UTC)
-        if game_tip.astimezone(UTC) != tip:
+        game_tip = _as_utc(game.tip_utc)
+        if abs(game_tip - commence) > TIP_MATCH_TOLERANCE:
             continue
         if not _same_team(home_team, game.home_full_name, game.home_abbreviation):
             continue
@@ -618,6 +636,29 @@ def _iter_s3(uri: str, client: Any) -> Iterator[tuple[str, dict[str, Any] | Pars
         yield key, payload
 
 
+def _pregame_game_id(
+    resolver: GamePlayerResolver,
+    game_id: int,
+    available_at: datetime,
+) -> int | None:
+    """Keep the match only when the snapshot clock is at or before the stored tip.
+
+    Parse already rejects a clock after ``commence_time``. The stored tip can
+    be earlier than that commence time, so a wider match window must still drop
+    a snapshot taken after tip. Resolvers that cannot name the tip leave the
+    parse-time check in place.
+    """
+    tip_lookup = getattr(resolver, "game_tip_utc", None)
+    if not callable(tip_lookup):
+        return game_id
+    game_tip = tip_lookup(game_id)
+    if game_tip is None:
+        return game_id
+    if _as_utc(available_at) > _as_utc(game_tip):
+        return None
+    return game_id
+
+
 def _resolve(snapshots: list[ParsedSnapshot], resolver: GamePlayerResolver) -> ImportBatch:
     resolved_snapshots: list[ParsedSnapshot] = []
     observations: list[PropLineObservation] = []
@@ -633,6 +674,8 @@ def _resolve(snapshots: list[ParsedSnapshot], resolver: GamePlayerResolver) -> I
             away_team=snapshot.away_team,
             season=snapshot.season,
         )
+        if game_id is not None:
+            game_id = _pregame_game_id(resolver, game_id, snapshot.available_at)
         if game_id is None:
             marker = (snapshot.season, snapshot.event_id)
             if marker not in seen_events:
@@ -800,6 +843,13 @@ class PostgresResolver:
             away_team=away_team,
             season=season,
         )
+
+    def game_tip_utc(self, game_id: int) -> datetime | None:
+        """Return ``games.tip_utc`` for a matched id, or None when the id is unknown."""
+        for game in self._load_games():
+            if game.game_id == game_id:
+                return _as_utc(game.tip_utc)
+        return None
 
     def resolve_player(self, *, name: str, game_id: int | None) -> int | None:
         """Look up ``player_id`` from the description. ``game_id`` is not filtered."""
