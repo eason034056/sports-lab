@@ -15,6 +15,7 @@ from models.contract import (
     VariantSpec,
 )
 from models.dataset import build_labeled_rows
+from models.history import generate_historical_predictions
 from models.ledger import (
     count_holdout_runs,
     get_experiment_run,
@@ -57,6 +58,7 @@ __all__ = [
     "SelectionResult",
     "VariantSpec",
     "build_labeled_rows",
+    "generate_historical_predictions",
     "choose_winner_index",
     "count_holdout_runs",
     "feature_columns",

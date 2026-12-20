@@ -3,8 +3,10 @@
 Each prediction is joined to the median for the same game, player, market,
 and snapshot. The close is ``closing_line`` of every pre-tip median for that
 game, player, and market. A prediction with no snapshot line is left out.
-The pipeline then scores the 40 combos and writes the gate files. It does
-not publish the site gate and does not change ``gate_open``.
+Only ``2025-26`` rows enter the gate. 2023-24 and 2024-25 select the model
+and are not mixed into the exam. The pipeline then scores the 40 combos and
+writes the gate files. It does not publish the site gate and does not
+change ``gate_open``.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from backtest.report import build_combo_results, write_gate_outputs
 from backtest.rows import ScoredRow
 
 LineKey = tuple[int, int, str, str]
+GATE_SEASON = "2025-26"
 
 
 def assemble_scored_rows(
@@ -37,6 +40,8 @@ def assemble_scored_rows(
         player_id = int(row["player_id"])
         market = str(row["market"])
         point = str(row["snapshot_point"])
+        if str(row["season"]) != GATE_SEASON:
+            continue
         key = (game_id, player_id, market, point)
         if key not in lines:
             continue

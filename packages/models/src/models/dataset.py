@@ -1,8 +1,12 @@
-"""Build labeled rows from ``features.build_features``.
+"""Build labeled rows from point-in-time roster features.
 
-Each cutoff is strictly before tip. The feature map is the point-in-time
-map from the feature builder. The realized total is joined afterwards from
-``player_game_stats`` and is not fed back into the features.
+Each cutoff is strictly before tip. The feature map does not include the
+prop line. The realized total is joined afterwards from ``player_game_stats``
+and is not fed back into the features.
+
+When ``points`` is omitted, every game from ``2020-21`` onward with a box
+score is scored at the four scheduled snapshot instants: tip minus 12, 6, 3,
+and 1 hours. A betting line is not required.
 
 Skip rules, applied after the feature row exists:
 
@@ -13,19 +17,23 @@ Skip rules, applied after the feature row exists:
   A null component is not treated as zero, so a combo with one null piece
   is dropped while a single-stat market with a present value is kept
 
-``actual`` is the sum of the market's components. ``line`` is copied from
-the feature row and is not inserted into ``features``.
+``actual`` is the sum of the market's components. ``line`` is the visible
+median for that snapshot when one exists, otherwise ``None``. The line is
+not inserted into ``features``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
-from features import MARKET_COMPONENTS, build_features
+from features import MARKET_COMPONENTS, build_roster_features_for_cutoffs
 
 from models.contract import EvalPoint, LabeledRow, require_market
+
+TRAINING_START_SEASON = "2020-21"
+SNAPSHOT_HOURS = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
 
 
 def build_labeled_rows(
@@ -37,61 +45,82 @@ def build_labeled_rows(
 ) -> tuple[LabeledRow, ...]:
     """Return labeled rows for ``markets`` at each cutoff.
 
-    When ``points`` is omitted, the cutoffs are the distinct
-    ``(game_id, snapshot_point, available_at)`` rows in ``odds_median``
-    whose ``available_at`` is strictly before ``games.tip_utc``. ``as_of``
-    for that call is ``available_at``.
+    When ``points`` is omitted, the cutoffs are the scheduled snapshot
+    instants for games that already have a box score. ``as_of`` is tip minus
+    the snapshot lead time, and it must be strictly before tip.
     """
     chosen = _require_markets(markets)
     if points is None:
-        resolved = _points_from_odds(conn, chosen)
+        resolved = _points_from_box_scores(conn)
     else:
         resolved = _validate_points(conn, points)
     if not resolved:
         return ()
     needed = _fetch_markets(chosen)
-    index = _feature_index(conn, resolved, needed)
     game_ids = sorted({point.game_id for point in resolved})
     games = _load_games(conn, game_ids)
     stats = _load_stats(conn, game_ids)
+    extras = _box_players(stats)
+    cutoffs = tuple((point.game_id, point.as_of, point.snapshot_point) for point in resolved)
+    built = build_roster_features_for_cutoffs(
+        conn,
+        cutoffs,
+        markets=needed,
+        extra_player_ids_by_game=extras,
+    )
+    index = {
+        (row.game_id, row.player_id, row.market, row.snapshot_point, row.as_of): row
+        for row in built
+    }
+    lines = _visible_lines(conn, resolved, chosen)
     labeled: list[LabeledRow] = []
     seen: set[tuple] = set()
-    for key, feature_row in index.items():
-        game_id, player_id, market, snapshot, as_of = key
-        if market not in chosen:
+    for point in resolved:
+        game = games[point.game_id]
+        if _season_year(str(game["season"])) < _season_year(TRAINING_START_SEASON):
             continue
-        identity = (game_id, player_id, market, snapshot, as_of)
-        if identity in seen:
-            continue
-        stat = stats.get((game_id, player_id))
-        if stat is None:
-            continue
-        minutes = float(stat["minutes"])
-        if skip_zero_minutes and minutes == 0.0:
-            continue
-        parts = _parts(stat, market)
-        if parts is None:
-            continue
-        seen.add(identity)
-        game = games[game_id]
-        labeled.append(
-            LabeledRow(
-                game_id=game_id,
-                player_id=player_id,
-                market=market,
-                snapshot_point=snapshot,
-                season=str(game["season"]),
-                tip_utc=game["tip_utc"],
-                as_of=as_of,
-                game_date_et=game["game_date_et"],
-                line=float(feature_row.line),
-                actual=float(sum(parts.values())),
-                minutes=minutes,
-                features={name: float(feature_row.features[name]) for name in feature_row.features},
-                component_features=_component_features(index, key),
-                components=parts,
-            )
-        )
+        game_stats = [
+            (player_id, stat)
+            for (game_id, player_id), stat in stats.items()
+            if game_id == point.game_id
+        ]
+        for player_id, stat in game_stats:
+            minutes = float(stat["minutes"])
+            if skip_zero_minutes and minutes == 0.0:
+                continue
+            for market in chosen:
+                key = (point.game_id, player_id, market, point.snapshot_point, point.as_of)
+                if key in seen:
+                    continue
+                feature_row = index.get(key)
+                if feature_row is None:
+                    continue
+                parts = _parts(stat, market)
+                if parts is None:
+                    continue
+                seen.add(key)
+                labeled.append(
+                    LabeledRow(
+                        game_id=point.game_id,
+                        player_id=player_id,
+                        market=market,
+                        snapshot_point=point.snapshot_point,
+                        season=str(game["season"]),
+                        tip_utc=game["tip_utc"],
+                        as_of=point.as_of,
+                        game_date_et=game["game_date_et"],
+                        line=lines.get(
+                            (point.game_id, player_id, market, point.snapshot_point, point.as_of)
+                        ),
+                        actual=float(sum(parts.values())),
+                        minutes=minutes,
+                        features={
+                            name: float(feature_row.features[name]) for name in feature_row.features
+                        },
+                        component_features=_component_features(index, key),
+                        components=parts,
+                    )
+                )
     labeled.sort(
         key=lambda row: (
             row.season,
@@ -128,22 +157,25 @@ def _fetch_markets(markets: Sequence[str]) -> tuple[str, ...]:
     return tuple(needed)
 
 
-def _points_from_odds(conn, markets: Sequence[str]) -> tuple[EvalPoint, ...]:
+def _points_from_box_scores(conn) -> tuple[EvalPoint, ...]:
     rows = conn.execute(
         """
-        SELECT DISTINCT om.game_id, om.snapshot_point, om.available_at AS as_of
-        FROM odds_median om
-        JOIN games g ON g.game_id = om.game_id
-        WHERE om.available_at < g.tip_utc
-          AND om.market = ANY(%(markets)s)
-        """,
-        {"markets": list(markets)},
+        SELECT DISTINCT g.game_id, g.tip_utc, g.available_at, g.season
+        FROM games g
+        JOIN player_game_stats pgs ON pgs.game_id = g.game_id
+        """
     ).fetchall()
-    points = []
+    points: list[EvalPoint] = []
     for row in rows:
-        points.append(
-            EvalPoint(int(row["game_id"]), str(row["snapshot_point"]), _utc(row["as_of"]))
-        )
+        if _season_year(str(row["season"])) < _season_year(TRAINING_START_SEASON):
+            continue
+        tip = _utc(row["tip_utc"])
+        available = _utc(row["available_at"])
+        for snapshot in SNAPSHOT_POINTS:
+            as_of = tip - timedelta(hours=SNAPSHOT_HOURS[snapshot])
+            if as_of >= tip or available > as_of:
+                continue
+            points.append(EvalPoint(int(row["game_id"]), snapshot, as_of))
     return tuple(points)
 
 
@@ -161,21 +193,6 @@ def _validate_points(conn, points: Sequence[EvalPoint]) -> tuple[EvalPoint, ...]
             raise ValueError("as_of must be strictly before tip")
         checked.append(EvalPoint(point.game_id, point.snapshot_point, as_of))
     return tuple(checked)
-
-
-def _feature_index(conn, points: Sequence[EvalPoint], markets: Sequence[str]):
-    grouped: dict[tuple[datetime, str], list[EvalPoint]] = {}
-    for point in points:
-        grouped.setdefault((point.as_of, point.snapshot_point), []).append(point)
-    index: dict[tuple, object] = {}
-    for (as_of, snapshot), group in grouped.items():
-        built = build_features(conn, as_of, snapshot_point=snapshot, markets=markets)
-        wanted = {point.game_id for point in group}
-        for row in built:
-            if row.game_id not in wanted or row.snapshot_point != snapshot:
-                continue
-            index[(row.game_id, row.player_id, row.market, snapshot, as_of)] = row
-    return index
 
 
 def _component_features(index: dict[tuple, object], key: tuple) -> dict[str, dict[str, float]]:
@@ -236,6 +253,64 @@ def _load_stats(conn, game_ids: Sequence[int]) -> dict[tuple[int, int], dict]:
         {"game_ids": list(game_ids)},
     ).fetchall()
     return {(int(row["game_id"]), int(row["player_id"])): row for row in rows}
+
+
+def _box_players(stats: dict[tuple[int, int], dict]) -> dict[int, tuple[int, ...]]:
+    grouped: dict[int, list[int]] = {}
+    for game_id, player_id in stats:
+        grouped.setdefault(game_id, []).append(player_id)
+    return {game_id: tuple(sorted(player_ids)) for game_id, player_ids in grouped.items()}
+
+
+def _visible_lines(
+    conn,
+    points: Sequence[EvalPoint],
+    markets: Sequence[str],
+) -> dict[tuple[int, int, str, str, datetime], float]:
+    game_ids = sorted({point.game_id for point in points})
+    if not game_ids:
+        return {}
+    rows = conn.execute(
+        """
+        SELECT game_id, player_id, market, snapshot_point, line, available_at, tip_utc
+        FROM odds_median
+        WHERE game_id = ANY(%(game_ids)s)
+          AND market = ANY(%(markets)s)
+        """,
+        {"game_ids": list(game_ids), "markets": list(markets)},
+    ).fetchall()
+    by_key: dict[tuple[int, int, str, str], list[dict]] = {}
+    for row in rows:
+        key = (
+            int(row["game_id"]),
+            int(row["player_id"]),
+            str(row["market"]),
+            str(row["snapshot_point"]),
+        )
+        by_key.setdefault(key, []).append(row)
+    found: dict[tuple[int, int, str, str, datetime], float] = {}
+    for point in points:
+        for (game_id, player_id, market, snapshot), group in by_key.items():
+            if game_id != point.game_id or snapshot != point.snapshot_point:
+                continue
+            visible = [
+                row
+                for row in group
+                if _utc(row["available_at"]) <= point.as_of
+                and _utc(row["available_at"]) < _utc(row["tip_utc"])
+            ]
+            if not visible:
+                continue
+            chosen = max(visible, key=lambda row: _utc(row["available_at"]))
+            found[(game_id, player_id, market, snapshot, point.as_of)] = float(chosen["line"])
+    return found
+
+
+def _season_year(season: str) -> int:
+    head, _, _tail = season.partition("-")
+    if len(head) != 4 or not head.isdigit():
+        raise ValueError(f"season must look like 2024-25, not {season}")
+    return int(head)
 
 
 def _utc(value: datetime) -> datetime:

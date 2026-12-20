@@ -104,7 +104,7 @@ def _train_mae(rows, candidate: CandidateSpec, season: str) -> float:
 def test_holdout_mutation_does_not_change_validation(conn: object) -> None:
     seed_regression_slate(conn)
     rows = build_labeled_rows(conn, markets=("pts",))
-    assert len(rows) == 48
+    assert len(rows) == 192
     assert {row.season for row in rows} == {"2022-23", "2023-24", "2024-25", "2025-26"}
     first = run_walk_forward_selection(
         conn,
@@ -446,9 +446,9 @@ def _ungranted_advisory_locks(conn) -> int:
 def _pack_rows(rows, season: str) -> bytes:
     chosen = [row for row in rows if row.season == season]
     blob = bytearray()
-    for row in sorted(chosen, key=lambda item: item.game_id):
+    for row in sorted(chosen, key=lambda item: (item.game_id, item.snapshot_point)):
         blob += struct.pack("<d", row.actual)
-        blob += struct.pack("<d", row.line)
+        blob += struct.pack("<d", float("nan") if row.line is None else row.line)
         for name in sorted(row.features):
             blob += struct.pack("<d", row.features[name])
     return bytes(blob)

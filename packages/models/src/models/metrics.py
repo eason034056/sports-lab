@@ -45,12 +45,16 @@ def score_predictions(
     for row, prediction in zip(rows, predictions, strict=True):
         pred = float(prediction)
         actual = float(row.actual)
-        line = float(row.line)
-        if not math.isfinite(pred) or not math.isfinite(actual) or not math.isfinite(line):
-            raise ValueError("predictions, actuals, and lines must be finite")
+        if not math.isfinite(pred) or not math.isfinite(actual):
+            raise ValueError("predictions and actuals must be finite")
         errors.append(abs(pred - actual))
         naive = float(row.features["player_target_mean_10"])
         naive_errors.append(abs(naive - actual))
+        if row.line is None:
+            continue
+        line = float(row.line)
+        if not math.isfinite(line):
+            raise ValueError("lines must be finite")
         if actual == line or pred == line:
             continue
         hit = (pred - line) * (actual - line) > 0

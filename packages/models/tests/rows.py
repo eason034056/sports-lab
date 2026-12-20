@@ -24,7 +24,7 @@ def labeled_row(
     snapshot_point: str = "12h",
     season: str = "2023-24",
     game_date_et: date | None = None,
-    line: float = 10.5,
+    line: float | None = 10.5,
     actual: float = 12.0,
     minutes: float = 30.0,
     features: Mapping[str, float] | None = None,
