@@ -31,12 +31,30 @@ A full synthetic cutoff build on the 7,200-game archive started, grew past 15 GB
 
 A separate throwaway database with 24 games and 24 box scores ran `predict-history` with one variant. It finished in 0.392 seconds and wrote 160 prediction rows. That is not a full historical run.
 
+## Follow-up: where the memory went
+
+The OOM was not the archive. Games, box scores, and players for 7,200 games fit in a few hundred megabytes. The batched builder returned every roster row, and `build_labeled_rows` indexed all of them. On this archive that is 28,800 cutoffs, 160 roster players, and 10 markets: 46,080,000 roster rows. Each row held a 39-key feature dict. Three games already kept 19,200 of those rows.
+
+`build_labeled_rows` now consumes one cutoff at a time and drops that batch after it copies the labeled players. Feature values sit in `FeatureMap`, one `array('d')` of 39 floats, instead of a dict. Combo rows reuse the component maps. The per-cutoff builder and the point-in-time rule are unchanged. The locked split is unchanged. The betting line stays out of `features`.
+
+The 12-cutoff sample was measured again on the same archive after this change: 2.783330327000158 seconds, 19,200 rows, peak RSS 366.37890625 MB. Those 19,200 batched rows still matched `build_roster_features`.
+
+The streamed full cutoff build finished: 28,800 cutoffs, 46,080,000 feature rows, 3174.8287167820004 seconds, peak RSS 507.53125 MB, peak live roster rows 1,600.
+
+`build_labeled_rows` on the same archive finished: 5,760,000 labeled rows, 3204.0624189269993 seconds, peak RSS 7834.51953125 MB.
+
+`python -m models predict-history` on that archive finished with variant `pooled.mean.direct.box_only`: exit 0, 960,000 prediction rows, 4112.79333165 seconds, peak RSS 8271.07421875 MB. The default CLI still scores all 16 variants; this run used one variant.
+
 ## Changes
 
 | Path | Role |
 | --- | --- |
-| `packages/features/src/features/builder.py` | Advance visible roster history with `as_of`; cache team totals |
+| `packages/features/src/features/builder.py` | Advance visible roster history with `as_of`; cache team totals; yield one cutoff at a time |
+| `packages/features/src/features/contract.py` | Compact `FeatureMap` for the 39 feature values |
 | `packages/features/tests/test_cutoff_batch_speed.py` | Equality, leakage, and no-rescan tests |
+| `packages/models/src/models/dataset.py` | Build labeled rows from one cutoff batch at a time |
+| `packages/models/src/models/contract.py` | Store complete labeled feature maps as `FeatureMap` |
+| `packages/models/tests/test_labeled_memory.py` | Labeled rows do not retain every roster row |
 | `docs/task-summaries/SPO-196-roster-cutoff-speed.md` | This note |
 
 ## RED
@@ -92,6 +110,34 @@ uv run pytest packages/features/tests/test_cutoff_batch_speed.py --tb=line -q
 3 passed in 0.28s
 ```
 
+## Follow-up RED
+
+Test commit `65a5668`, before the memory fix.
+
+```
+uv run pytest packages/models/tests/test_labeled_memory.py --tb=short
+1 failed in 0.72s
+```
+
+The labeled builder kept every roster row. Peak live `RosterFeatureRow` objects were 192 on 8 games, 4 snapshots, and 6 players.
+
+```
+assert 192 <= (6 * 2)
+```
+
+## Follow-up GREEN
+
+After streaming each cutoff and compacting feature maps:
+
+```
+uv run pytest packages/models/tests/test_labeled_memory.py packages/features/tests/test_cutoff_batch_speed.py --tb=line -q
+4 passed in 0.92s
+```
+
+## Follow-up mutation check
+
+`build_labeled_rows` was changed to `list(...)` every cutoff batch before labeling. The memory test failed again: `assert 192 <= (6 * 2)`. The streaming loop was restored, and the same 4 tests passed.
+
 ## Verification
 
 Postgres 16. Local role and database match `.github/workflows/ci.yml`.
@@ -104,10 +150,10 @@ uv run ruff check .
 # All checks passed!
 
 uv run ruff format --check .
-# 234 files already formatted
+# 236 files already formatted
 
 uv run pytest
-# 914 passed, 1 xfailed in 31.57s
+# 915 passed, 1 xfailed in 25.51s
 
 python3 scripts/check_no_data.py .
 # Data guard check passed
@@ -117,4 +163,4 @@ The xfail is the existing `packages/db/tests/test_qa_probe_pr5.py::test_core_tab
 
 ## Callers
 
-`models.dataset.build_labeled_rows` is the production caller of `build_roster_features_for_cutoffs`. Snapshot prediction writing still uses `build_roster_features` for one game. Both keep the same public results.
+`models.dataset.build_labeled_rows` consumes `iter_roster_features_for_cutoffs` and keeps labeled rows only. `build_roster_features_for_cutoffs` still returns the full tuple for callers that ask for every roster row. Snapshot prediction writing still uses `build_roster_features` for one game. Both keep the same public results.
