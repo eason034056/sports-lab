@@ -263,22 +263,27 @@ def build_roster_features_for_cutoffs(
 ) -> tuple[RosterFeatureRow, ...]:
     """Return roster features for many ``(game_id, as_of, snapshot_point)`` cutoffs.
 
-    History tables are loaded once. Each cutoff still sees only games, box
-    scores, and injury reports knowable at that ``as_of``.
+    History tables are loaded once. Visible games, box scores, and injury
+    reports then advance with ``as_of``. Each cutoff still sees only rows
+    knowable at that instant.
     """
     chosen = _require_markets(markets)
     if not chosen or not cutoffs:
         return ()
     archive = _Archive.load(conn)
     extras = extra_player_ids_by_game or {}
-    rows: list[RosterFeatureRow] = []
+    prepared: list[tuple[datetime, int, str]] = []
     for game_id, as_of, snapshot_point in cutoffs:
         as_of_utc = _require_utc(as_of)
         point = _require_point(snapshot_point)
         if point is None:
             raise ValueError("snapshot_point is required")
-        history = archive.history_at(as_of_utc, point, chosen)
-        rows.extend(history.roster_rows(int(game_id), point, chosen, extras.get(int(game_id), ())))
+        prepared.append((as_of_utc, int(game_id), point))
+    walk = _RosterWalk(archive)
+    rows: list[RosterFeatureRow] = []
+    for as_of_utc, game_id, point in sorted(prepared, key=lambda item: item[0]):
+        history = walk.at(as_of_utc)
+        rows.extend(history.roster_rows(game_id, point, chosen, extras.get(game_id, ())))
     rows.sort(
         key=lambda row: (
             row.tip_utc,
@@ -469,8 +474,19 @@ class _History:
         self.quotes = quotes
         self.injury_status = injury_status
         self.injury_rows = injury_rows
+        self.games_by_team = _index_games(games)
         self._played_cache: dict[tuple[int, int], list[tuple[_Game, _Box]]] = {}
         self._team_games_cache: dict[tuple[int, int], list[_Game]] = {}
+        self._team_total_cache: dict[tuple[int, int, tuple[str, ...]], float | None] = {}
+        self._team_block_cache: dict[tuple[int | None, int, tuple[str, ...]], dict[str, float]] = {}
+        self._opp_block_cache: dict[tuple[int | None, int, tuple[str, ...]], dict[str, float]] = {}
+
+    def clear_caches(self) -> None:
+        self._played_cache.clear()
+        self._team_games_cache.clear()
+        self._team_total_cache.clear()
+        self._team_block_cache.clear()
+        self._opp_block_cache.clear()
 
     @classmethod
     def load(
@@ -664,10 +680,9 @@ class _History:
             return cached
         games = [
             game
-            for game in self.games.values()
+            for game in self.games_by_team.get(team_id, ())
             if game.game_id != target.game_id
             and game.tip_utc < target.tip_utc
-            and team_id in (game.home_team_id, game.away_team_id)
             and self._team_has_row(game.game_id, team_id)
         ]
         games.sort(key=lambda game: (game.tip_utc, game.game_id))
@@ -686,6 +701,9 @@ class _History:
         team_id: int,
         components: tuple[str, ...],
     ) -> float | None:
+        key = (game_id, team_id, components)
+        if key in self._team_total_cache:
+            return self._team_total_cache[key]
         total = 0.0
         seen = False
         for box in self.boxes_by_game.get(game_id, ()):
@@ -696,9 +714,9 @@ class _History:
                 continue
             total += value
             seen = True
-        if not seen:
-            return None
-        return total
+        result = total if seen else None
+        self._team_total_cache[key] = result
+        return result
 
     def _team_block(
         self,
@@ -706,24 +724,32 @@ class _History:
         target: _Game,
         components: tuple[str, ...],
     ) -> dict[str, float]:
+        cache_key = (team_id, target.game_id, components)
+        cached = self._team_block_cache.get(cache_key)
+        if cached is not None:
+            return cached
         if team_id is None:
-            return {
+            empty = {
                 "team_pts_mean_5": 0.0,
                 "team_pts_ewma_5": 0.0,
                 "team_target_stat_mean_5": 0.0,
                 "team_games_played": 0.0,
             }
+            self._team_block_cache[cache_key] = empty
+            return empty
         games = self._team_games(team_id, target)
         points = _present(self._team_total(game.game_id, team_id, ("pts",)) for game in games)
         target_stat = _present(
             self._team_total(game.game_id, team_id, components) for game in games
         )
-        return {
+        block = {
             "team_pts_mean_5": mean(points, 5),
             "team_pts_ewma_5": ewma(points, 5),
             "team_target_stat_mean_5": mean(target_stat, 5),
             "team_games_played": float(len(games)),
         }
+        self._team_block_cache[cache_key] = block
+        return block
 
     def _opp_block(
         self,
@@ -731,6 +757,10 @@ class _History:
         target: _Game,
         components: tuple[str, ...],
     ) -> dict[str, float]:
+        cache_key = (opp_id, target.game_id, components)
+        cached = self._opp_block_cache.get(cache_key)
+        if cached is not None:
+            return cached
         empty = {
             "opp_pts_allowed_mean_5": 0.0,
             "opp_pts_allowed_ewma_5": 0.0,
@@ -738,6 +768,7 @@ class _History:
             "opp_games_played": 0.0,
         }
         if opp_id is None:
+            self._opp_block_cache[cache_key] = empty
             return empty
         games = self._team_games(opp_id, target)
         allowed_points: list[float] = []
@@ -750,12 +781,14 @@ class _History:
             stat = self._team_total(game.game_id, other, components)
             if stat is not None:
                 allowed_target.append(stat)
-        return {
+        block = {
             "opp_pts_allowed_mean_5": mean(allowed_points, 5),
             "opp_pts_allowed_ewma_5": ewma(allowed_points, 5),
             "opp_target_stat_allowed_mean_5": mean(allowed_target, 5),
             "opp_games_played": float(len(games)),
         }
+        self._opp_block_cache[cache_key] = block
+        return block
 
     def _injury_block(
         self,
@@ -893,6 +926,121 @@ def _count_status(
         else:
             seen.add(("id", int(raw_id)))
     return float(len(seen))
+
+
+def _index_games(games: Mapping[int, _Game]) -> dict[int, list[_Game]]:
+    indexed: dict[int, list[_Game]] = {}
+    for game in games.values():
+        indexed.setdefault(game.home_team_id, []).append(game)
+        indexed.setdefault(game.away_team_id, []).append(game)
+    return indexed
+
+
+class _RosterWalk:
+    """Advance visible roster history as ``as_of`` moves forward."""
+
+    def __init__(self, archive: _Archive) -> None:
+        self.archive = archive
+        self.player_team = {
+            int(row["player_id"]): (None if row["team_id"] is None else int(row["team_id"]))
+            for row in archive.players
+        }
+        self._reset()
+
+    def _reset(self) -> None:
+        self.game_index = 0
+        self.stat_index = 0
+        self.pending_stats: list[Mapping[str, Any]] = []
+        self.games: dict[int, _Game] = {}
+        self.boxes_by_player: dict[int, list[_Box]] = {}
+        self.boxes_by_game: dict[int, list[_Box]] = {}
+        self.games_by_team: dict[int, list[_Game]] = {}
+        self.history: _History | None = None
+        self.as_of: datetime | None = None
+
+    def at(self, as_of: datetime) -> _History:
+        if self.as_of is not None and as_of < self.as_of:
+            self._reset()
+        grew = self._ingest(as_of)
+        report = _report_as_of(self.archive.reports, as_of)
+        injury_status = None if report is None else str(report["parse_status"])
+        injury_rows: list[Mapping[str, Any]] = []
+        if injury_status == "ok" and report is not None:
+            injury_rows = list(self.archive.injury_rows.get(int(report["report_id"]), ()))
+        if self.history is None:
+            self.history = _History(
+                as_of,
+                self.games,
+                self.boxes_by_player,
+                self.boxes_by_game,
+                self.player_team,
+                [],
+                injury_status,
+                injury_rows,
+            )
+            self.history.games_by_team = self.games_by_team
+        else:
+            self.history.as_of = as_of
+            self.history.injury_status = injury_status
+            self.history.injury_rows = injury_rows
+            if grew:
+                self.history.clear_caches()
+        self.as_of = as_of
+        return self.history
+
+    def _ingest(self, as_of: datetime) -> bool:
+        grew = False
+        games = self.archive.games
+        while self.game_index < len(games):
+            row = games[self.game_index]
+            if row["_available_at"] > as_of:
+                break
+            self._add_game(row)
+            self.game_index += 1
+            grew = True
+        if grew:
+            self._flush_pending()
+        stats = self.archive.stats
+        while self.stat_index < len(stats):
+            row = stats[self.stat_index]
+            if row["_available_at"] > as_of:
+                break
+            self.stat_index += 1
+            if int(row["game_id"]) in self.games:
+                self._add_box(row)
+                grew = True
+            else:
+                self.pending_stats.append(row)
+        return grew
+
+    def _flush_pending(self) -> None:
+        kept: list[Mapping[str, Any]] = []
+        for row in self.pending_stats:
+            if int(row["game_id"]) in self.games:
+                self._add_box(row)
+            else:
+                kept.append(row)
+        self.pending_stats = kept
+
+    def _add_game(self, row: Mapping[str, Any]) -> None:
+        game = _Game(
+            int(row["game_id"]),
+            str(row["season"]),
+            _utc(row["tip_utc"]),
+            row["game_date_et"],
+            int(row["home_team_id"]),
+            int(row["away_team_id"]),
+        )
+        self.games[game.game_id] = game
+        self.games_by_team.setdefault(game.home_team_id, []).append(game)
+        self.games_by_team.setdefault(game.away_team_id, []).append(game)
+
+    def _add_box(self, row: Mapping[str, Any]) -> None:
+        box = _Box(row)
+        self.boxes_by_player.setdefault(box.player_id, []).append(box)
+        bucket = self.boxes_by_game.setdefault(box.game_id, [])
+        bucket.append(box)
+        bucket.sort(key=lambda item: item.player_id)
 
 
 class _Archive:
