@@ -20,6 +20,10 @@ ACCOUNT_ID = "031976263011"
 REGION = "us-east-1"
 DEPLOY_ROLE_ARN = f"arn:aws:iam::{ACCOUNT_ID}:role/GitHubDeployRole"
 GITHUB_SUB = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
+EXISTING_GITHUB_OIDC_ARN = (
+    f"arn:aws:iam::{ACCOUNT_ID}:oidc-provider/token.actions.githubusercontent.com"
+)
+GITHUB_OIDC_CONTEXT_FLAG = f'-c githubOidcProviderArn="{EXISTING_GITHUB_OIDC_ARN}"'
 STATEFUL_IDS = (
     "Postgres9DC8BB04",
     "RawBucket0C3EE094",
@@ -76,10 +80,10 @@ def _step_text(steps: list[dict[str, Any]]) -> str:
     return json.dumps(steps)
 
 
-def _synthesize() -> assertions.Template:
+def _synthesize(context: dict[str, str] | None = None) -> assertions.Template:
     from infra.stack import create_app
 
-    app = create_app()
+    app = create_app(context)
     stack = app.node.find_child("SportsLabProd")
     return assertions.Template.from_stack(stack)
 
@@ -195,16 +199,58 @@ def test_deploy_job_is_gated_to_master() -> None:
 
 
 def test_deploy_passes_the_trimmed_alert_email() -> None:
-    text = _read(DEPLOY_WORKFLOW)
     data = _load_yaml(DEPLOY_WORKFLOW)
     steps = data["jobs"]["deploy"]["steps"]
     guard = next(step for step in steps if step.get("id") == "alert_email")
     assert "tr -d" in guard["run"]
     assert "GITHUB_OUTPUT" in guard["run"]
     deploy = next(step for step in steps if step.get("name") == "Deploy SportsLabProd")
-    assert '-c alertEmail="$ALERT_EMAIL"' not in deploy["run"]
-    assert "steps.alert_email.outputs.email" in deploy["run"]
-    assert '-c alertEmail="$ALERT_EMAIL"' not in text
+    assert deploy.get("env", {}).get("ALERT_EMAIL") == "${{ steps.alert_email.outputs.email }}"
+    assert '-c alertEmail="$ALERT_EMAIL"' in deploy["run"]
+    assert "steps.alert_email.outputs.email" not in deploy["run"]
+
+
+def test_deploy_step_reuses_the_existing_github_oidc_provider() -> None:
+    data = _load_yaml(DEPLOY_WORKFLOW)
+    text = _read(DEPLOY_WORKFLOW)
+    steps = data["jobs"]["deploy"]["steps"]
+    deploy = next(step for step in steps if step.get("name") == "Deploy SportsLabProd")
+    assert GITHUB_OIDC_CONTEXT_FLAG in deploy["run"]
+    assert "list-open-id-connect-providers" not in text
+    assert deploy.get("env", {}).get("ALERT_EMAIL") == "${{ steps.alert_email.outputs.email }}"
+    assert '-c alertEmail="$ALERT_EMAIL"' in deploy["run"]
+    assert "${{ steps.alert_email.outputs.email }}" not in deploy["run"]
+
+
+def test_pre_launch_checklist_section_0_documents_existing_oidc_arn() -> None:
+    checklist = _read(ROOT / "docs" / "pre-launch-checklist.md")
+    section0 = checklist.split("## 0.", 1)[1].split("## 1.", 1)[0]
+    assert GITHUB_OIDC_CONTEXT_FLAG in section0
+
+
+def test_stack_reuses_the_account_github_oidc_provider() -> None:
+    template = _synthesize(
+        {
+            "alertEmail": "test@example.com",
+            "githubOidcProviderArn": EXISTING_GITHUB_OIDC_ARN,
+        }
+    )
+    res = _resources(template)
+    types = {value["Type"] for value in res.values()}
+    assert "Custom::AWSCDKOpenIdConnectProvider" not in types
+    assert _of_type(res, "AWS::IAM::OIDCProvider") == {}
+    _role_id, role = next(
+        (key, value)
+        for key, value in _of_type(res, "AWS::IAM::Role").items()
+        if "GitHubDeployRole" in key
+    )
+    trust = role["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]
+    assert trust["Principal"]["Federated"] == EXISTING_GITHUB_OIDC_ARN
+    assert (
+        trust["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] == GITHUB_SUB
+    )
+    for logical_id in STATEFUL_IDS:
+        assert logical_id in res
 
 
 def test_ci_node_job_builds_the_static_export() -> None:
@@ -269,4 +315,7 @@ def test_bootstrap_docs_and_task_summary() -> None:
         "RoleName",
     ):
         assert needle in summary
+    summary_201 = _read(ROOT / "docs" / "task-summaries" / "SPO-201-deploy-oidc-arn.md")
+    assert "SPO-201" in summary_201
+    assert EXISTING_GITHUB_OIDC_ARN in summary_201
     assert not (ROOT / "docs" / "progress.md").exists()
