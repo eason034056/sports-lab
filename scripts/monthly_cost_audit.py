@@ -103,8 +103,9 @@ class CostReport:
         return "\n".join(lines) + "\n"
 
 
-def estimate_monthly_cost() -> CostReport:
+def estimate_monthly_cost(cap_usd: float | None = None) -> CostReport:
     """Build the labeled estimate. This function does not call AWS."""
+    cap = MONTHLY_CAP_USD if cap_usd is None else cap_usd
     fargate = FARGATE_TASK_HOURS * (
         FARGATE_VCPU * FARGATE_ARM_VCPU_HOUR + FARGATE_MEMORY_GB * FARGATE_ARM_GB_HOUR
     )
@@ -141,7 +142,7 @@ def estimate_monthly_cost() -> CostReport:
             "CloudWatch logs",
             CLOUDWATCH_LOGS_ESTIMATE_USD,
             "estimated",
-            "Lambda default log group, short retention",
+            "default Lambda logs; 0 LogGroup resources; logs never expire unless retention is set",
         ),
         CostItem(
             "CloudWatch alarms",
@@ -161,8 +162,8 @@ def estimate_monthly_cost() -> CostReport:
     return CostReport(
         items=items,
         total_usd=total,
-        cap_usd=MONTHLY_CAP_USD,
-        within_cap=total <= MONTHLY_CAP_USD,
+        cap_usd=cap,
+        within_cap=total <= cap,
         account_id=ACCOUNT_ID,
         region=REGION,
         nat_gateways=0,
@@ -180,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="rejected: this script never queries live billing; use the printed AWS CLI command",
     )
+    parser.add_argument(
+        "--cap-usd",
+        type=float,
+        default=MONTHLY_CAP_USD,
+        help="monthly cap in USD; the default is the $110 production cap",
+    )
     return parser
 
 
@@ -192,7 +199,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Run the Cost Explorer command in docs/monthly-cost-audit.md.",
         )
         return 2
-    report = estimate_monthly_cost()
+    report = estimate_monthly_cost(cap_usd=args.cap_usd)
     print(report.render(), end="")
     return 0 if report.within_cap else 1
 

@@ -30,13 +30,15 @@ Hours use 730 per month. Prices are us-east-1 on-demand list prices.
 | S3, four buckets | $1.00 | low storage and requests |
 | CloudFront `PriceClass_100` | $2.00 | static site and JSON |
 | ECR | $0.50 | one arm64 repository |
-| CloudWatch logs | $2.00 | default Lambda logs |
+| CloudWatch logs | $2.00 | default Lambda logs; this stack creates 0 `AWS::Logs::LogGroup` resources; default logs never expire unless retention is set |
 | CloudWatch alarms | $0.00 | first 10 standard alarms free |
 | SNS email | $0.00 | first 1,000 emails free |
 | BallDontLie NBA GOAT | $39.99 | props and box scores need GOAT |
 | **Estimated total** | **$61.56** | under $110 |
 
 The script prints the same lines. Treat a later list-price change as a reason to rerun the script, not as a live invoice.
+
+This stack creates 0 `AWS::Logs::LogGroup` resources. Lambda writes to the default `/aws/lambda/...` group. Those default logs never expire unless retention is configured on the group.
 
 Odds API historical credits are a download cost, not a monthly AWS line. The 2026-12-12 delta fetch is a one-time credit spend after launch.
 

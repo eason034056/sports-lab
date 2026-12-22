@@ -81,6 +81,8 @@ Do not run the live Odds API fetch from CI.
 
 ## 4. Alert email delivery
 
+Daily ingest, prediction publish, and weekly retrain are CLI jobs with no EventBridge schedule. They do not yet emit `SportsLab/Pipelines` metrics. Their alarms stay OK on missing data until a failure metric is published.
+
 - [ ] Confirm the SNS alert email subscription for `sports-lab-alerts`.
 - [ ] Dry-run:
 

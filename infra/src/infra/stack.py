@@ -791,6 +791,17 @@ class SportsLabStack(Stack):
             display_name="sports-lab alerts",
         )
         topic.add_subscription(subscriptions.EmailSubscription(email))
+        # EventBridge SnsTopic targets replace the default topic policy. Keep
+        # CloudWatch alarms authorized to publish, scoped to this account.
+        topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="AllowCloudWatchAlarmsPublish",
+                actions=["sns:Publish"],
+                principals=[iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+                resources=[topic.topic_arn],
+                conditions={"StringEquals": {"aws:SourceAccount": Aws.ACCOUNT_ID}},
+            )
+        )
         return topic
 
     def _pipeline_alerts(

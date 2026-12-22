@@ -205,7 +205,9 @@ def test_alert_topic_policy_allows_events_and_cloudwatch_publish() -> None:
     policies = [
         resource
         for resource in of_type(res, "AWS::SNS::TopicPolicy").values()
-        if any(ref_id(topic) == topic_id for topic in _as_list(resource["Properties"].get("Topics")))
+        if any(
+            ref_id(topic) == topic_id for topic in _as_list(resource["Properties"].get("Topics"))
+        )
     ]
     assert len(policies) == 1
     publishers: set[str] = set()

@@ -2,7 +2,7 @@
 
 Production is one stack, `SportsLabProd`, in account `031976263011`, region `us-east-1`. CloudWatch pipeline alarms publish to SNS topic `sports-lab-alerts`. Budget emails still go to the address in `/sports-lab/alerts/email`.
 
-Daily ingest, prediction publish, and weekly retrain are CLI jobs. They are not EventBridge schedules. After a failed CLI run, put a failure metric so the matching alarm can fire:
+Daily ingest, prediction publish, and weekly retrain are CLI jobs. They are not EventBridge schedules. Those jobs do not yet emit `SportsLab/Pipelines` metrics, so the matching alarms stay OK until a metric is published. After a failed CLI run, put a failure metric so the matching alarm can fire:
 
 ```bash
 aws cloudwatch put-metric-data --region us-east-1 \
