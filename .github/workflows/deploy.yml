@@ -17,18 +17,21 @@ permissions:
 jobs:
   deploy:
     name: deploy
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     env:
       AWS_REGION: us-east-1
       ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
     steps:
       - name: Require a real alert email
+        id: alert_email
         run: |
           email="$(printf '%s' "${ALERT_EMAIL}" | tr -d '[:space:]')"
           if [ -z "${email}" ] || [ "${email}" = "alerts@example.com" ]; then
             echo "ALERT_EMAIL must be a real address before any AWS deploy"
             exit 1
           fi
+          echo "email=${email}" >> "${GITHUB_OUTPUT}"
 
       # actions/checkout v4
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -102,7 +105,7 @@ jobs:
             ${{ steps.repo.outputs.uri }}:${{ github.sha }}
 
       - name: Deploy SportsLabProd
-        run: npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail="$ALERT_EMAIL"
+        run: npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail="${{ steps.alert_email.outputs.email }}"
 
       - name: Resolve site bucket and distribution
         id: site

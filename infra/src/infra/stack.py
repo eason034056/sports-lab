@@ -54,7 +54,7 @@ from constructs import Construct
 
 REGION = "us-east-1"
 STACK_NAME = "SportsLabProd"
-GITHUB_REPOSITORY_SUBJECT = "repo:eason034056/sports-lab:ref:refs/heads/master"
+GITHUB_REPOSITORY_SUBJECT = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
 OIDC_PROVIDER_URL = "https://token.actions.githubusercontent.com"
 # Public GitHub OIDC certificate thumbprints published by AWS. Not credentials.
 GITHUB_OIDC_THUMBPRINTS = [
