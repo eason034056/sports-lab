@@ -1,9 +1,11 @@
 """Weekly retrain with a locked variant and an out-of-sample comparison.
 
-The candidate trains on labeled rows before the holdout window. The live
-model is scored on that same window. In-sample scores are not computed and
-are not written to the comparison report. A winning candidate stays
-``candidate`` until ``switch_live_model`` is called with explicit approval.
+The candidate trains on labeled rows before the holdout window. Both models
+are scored only on holdout days strictly after the live model's
+``trained_through`` and strictly after the candidate training cutoff.
+In-sample scores are not computed and are not written to the comparison
+report. A winning candidate stays ``candidate`` until ``switch_live_model``
+is called with explicit approval.
 """
 
 from __future__ import annotations
@@ -48,20 +50,20 @@ class ComparisonReport:
     market: str
     live_version: str
     candidate_version: str
-    window_start: date
-    window_end: date
-    candidate_holdout_mae: float
-    live_holdout_mae: float
+    window_start: date | None
+    window_end: date | None
+    candidate_holdout_mae: float | None
+    live_holdout_mae: float | None
     candidate_wins: bool
 
     def as_dict(self) -> dict[str, object]:
-        """Return the report fields. Every score is from the holdout window."""
+        """Return the report fields. Every score is from the scored window."""
         return {
             "market": self.market,
             "live_version": self.live_version,
             "candidate_version": self.candidate_version,
-            "window_start": self.window_start.isoformat(),
-            "window_end": self.window_end.isoformat(),
+            "window_start": None if self.window_start is None else self.window_start.isoformat(),
+            "window_end": None if self.window_end is None else self.window_end.isoformat(),
             "candidate_holdout_mae": self.candidate_holdout_mae,
             "live_holdout_mae": self.live_holdout_mae,
             "candidate_wins": self.candidate_wins,
@@ -109,12 +111,18 @@ def holdout_window(as_of: date, *, holdout_days: int = DEFAULT_HOLDOUT_DAYS) -> 
     return window_start, window_end
 
 
+def _stamp(value: date | None) -> str:
+    if value is None:
+        return ""
+    return value.isoformat()
+
+
 def comparison_email_text(report: ComparisonReport) -> str:
     """Return the approval email body. This function does not send mail."""
     return (
         f"Weekly retrain comparison for {report.market}\n"
-        f"Out-of-sample window: {report.window_start.isoformat()} through "
-        f"{report.window_end.isoformat()}\n"
+        f"Out-of-sample window: {_stamp(report.window_start)} through "
+        f"{_stamp(report.window_end)}\n"
         f"Candidate {report.candidate_version} holdout MAE: {report.candidate_holdout_mae}\n"
         f"Live {report.live_version} holdout MAE: {report.live_holdout_mae}\n"
         "The candidate is not live. A switch needs explicit approval.\n"
@@ -164,19 +172,48 @@ def run_weekly_retrain(
     )
     assert_line_free(model.feature_names)
     uri = save_model(model, store, f"{candidate_version}/bundle")
-    live_model = load_registered_model(conn, live_version, store)
-    candidate_mae = float(score_predictions(holdout, model.predict(holdout))["mae"])
-    live_mae = float(score_predictions(holdout, live_model.predict(holdout))["mae"])
-    report = ComparisonReport(
-        market=market,
-        live_version=live_version,
-        candidate_version=candidate_version,
-        window_start=window_start,
-        window_end=window_end,
-        candidate_holdout_mae=candidate_mae,
-        live_holdout_mae=live_mae,
-        candidate_wins=candidate_mae <= live_mae,
-    )
+    live_row = get_model_version(conn, live_version)
+    if live_row is None:
+        raise ValueError(f"unknown model version {live_version}")
+    live_through = live_row["trained_through"]
+    scored = [
+        row
+        for row in holdout
+        if row.game_date_et > live_through and row.game_date_et > model.trained_through
+    ]
+    metrics: dict[str, object]
+    if not scored:
+        report = ComparisonReport(
+            market=market,
+            live_version=live_version,
+            candidate_version=candidate_version,
+            window_start=None,
+            window_end=None,
+            candidate_holdout_mae=None,
+            live_holdout_mae=None,
+            candidate_wins=False,
+        )
+        metrics = {"n": 0}
+    else:
+        live_model = load_registered_model(conn, live_version, store)
+        candidate_mae = float(score_predictions(scored, model.predict(scored))["mae"])
+        live_mae = float(score_predictions(scored, live_model.predict(scored))["mae"])
+        scored_start = min(row.game_date_et for row in scored)
+        scored_end = max(row.game_date_et for row in scored)
+        report = ComparisonReport(
+            market=market,
+            live_version=live_version,
+            candidate_version=candidate_version,
+            window_start=scored_start,
+            window_end=scored_end,
+            candidate_holdout_mae=candidate_mae,
+            live_holdout_mae=live_mae,
+            candidate_wins=candidate_mae <= live_mae,
+        )
+        metrics = {
+            "candidate_holdout_mae": candidate_mae,
+            "live_holdout_mae": live_mae,
+        }
     register_model(
         conn,
         version=candidate_version,
@@ -185,10 +222,7 @@ def run_weekly_retrain(
         trained_through=model.trained_through,
         code_sha=model.code_sha,
         feature_hash=model.feature_hash,
-        metrics={
-            "candidate_holdout_mae": candidate_mae,
-            "live_holdout_mae": live_mae,
-        },
+        metrics=metrics,
         s3_uri=uri,
         status="candidate",
     )
