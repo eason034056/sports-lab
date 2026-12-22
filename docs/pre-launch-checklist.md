@@ -18,6 +18,12 @@ npx --yes aws-cdk@2.1150.0 bootstrap aws://031976263011/us-east-1
 npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail=<real-email>
 ```
 
+If account `031976263011` already has the GitHub OIDC provider, pass the existing ARN so CloudFormation does not try to create it again:
+
+```bash
+npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail=<real-email> -c githubOidcProviderArn="arn:aws:iam::031976263011:oidc-provider/token.actions.githubusercontent.com"
+```
+
 - [ ] Set the GitHub repository variable `ALERT_EMAIL` to that same real address. Leave `alerts@example.com` unused.
 
 ## 1. Production schema

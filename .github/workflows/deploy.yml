@@ -105,7 +105,9 @@ jobs:
             ${{ steps.repo.outputs.uri }}:${{ github.sha }}
 
       - name: Deploy SportsLabProd
-        run: npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail="${{ steps.alert_email.outputs.email }}"
+        env:
+          ALERT_EMAIL: ${{ steps.alert_email.outputs.email }}
+        run: npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail="$ALERT_EMAIL" -c githubOidcProviderArn="arn:aws:iam::031976263011:oidc-provider/token.actions.githubusercontent.com"
 
       - name: Resolve site bucket and distribution
         id: site
