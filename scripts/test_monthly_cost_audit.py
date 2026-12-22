@@ -55,3 +55,16 @@ def test_live_flag_is_rejected_without_explicit_aws_query() -> None:
 
     code = main(["--live"])
     assert code == 2
+
+
+def test_exceeding_the_monthly_cap_is_a_breach(capsys) -> None:
+    from monthly_cost_audit import estimate_monthly_cost, main
+
+    report = estimate_monthly_cost(cap_usd=1.0)
+    assert report.within_cap is False
+    assert report.cap_usd == 1.0
+    assert report.total_usd > 1.0
+    code = main(["--cap-usd", "1"])
+    captured = capsys.readouterr()
+    assert code != 0
+    assert "within cap: no" in captured.out.lower()

@@ -27,6 +27,8 @@ def test_runbook_covers_triage_rollback_and_reruns() -> None:
         "--start-date",
         "--end-date",
         "python -m odds_history import",
+        "do not yet emit",
+        "SportsLab/Pipelines",
     ):
         assert needle in text
 
@@ -50,6 +52,8 @@ def test_pre_launch_checklist_covers_required_gates() -> None:
         "2026-12-11",
         "2026-12-12",
         "cutoff",
+        "do not yet emit",
+        "SportsLab/Pipelines",
     ):
         assert needle in text
     assert "k6 load test is DEFERRED" in text or "k6 load test is deferred" in text.lower()
@@ -69,8 +73,11 @@ def test_cost_audit_doc_labels_estimates_and_live_commands() -> None:
         "NAT",
         "aws ce get-cost-and-usage",
         "no NAT gateway",
+        "never expire",
+        "AWS::Logs::LogGroup",
     ):
         assert needle in text
+    assert "short retention" not in text
 
 
 def test_task_summary_exists_and_progress_md_is_untouched() -> None:
@@ -78,4 +85,15 @@ def test_task_summary_exists_and_progress_md_is_untouched() -> None:
     assert "SPO-199" in text
     assert "2026-12-11" in text
     assert "2026-12-12" in text
+    assert "do not yet emit" in text
+    assert "SportsLab/Pipelines" in text
+    for needle in (
+        "Workflow",
+        "Prove-it-works",
+        "Blast-radius",
+        "uv run pytest",
+        "uv run ruff check .",
+        "cdk synth",
+    ):
+        assert needle in text
     assert not (ROOT / "docs/progress.md").exists()

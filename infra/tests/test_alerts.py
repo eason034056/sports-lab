@@ -171,26 +171,65 @@ def test_snapshot_recorder_stop_rule_publishes_to_the_alert_topic() -> None:
     assert len(matches) == 1
 
 
+def _statement_list(statement: Any) -> list[dict[str, Any]]:
+    """Normalize a policy Statement value to a list of statements."""
+    if isinstance(statement, list):
+        return [item for item in statement if isinstance(item, dict)]
+    if isinstance(statement, dict):
+        return [statement]
+    return []
+
+
+def _as_list(value: Any) -> list[Any]:
+    """Return value as a list."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _service_principals(statement: dict[str, Any]) -> set[str]:
+    """Return service principals named on a policy statement."""
+    principal = statement.get("Principal") or {}
+    if isinstance(principal, str):
+        return {principal}
+    services = principal.get("Service") if isinstance(principal, dict) else None
+    return {str(item) for item in _as_list(services)}
+
+
+def test_alert_topic_policy_allows_events_and_cloudwatch_publish() -> None:
+    """The alert topic policy lets EventBridge and CloudWatch publish."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    policies = [
+        resource
+        for resource in of_type(res, "AWS::SNS::TopicPolicy").values()
+        if any(ref_id(topic) == topic_id for topic in _as_list(resource["Properties"].get("Topics")))
+    ]
+    assert len(policies) == 1
+    publishers: set[str] = set()
+    for statement in _statement_list(policies[0]["Properties"]["PolicyDocument"]["Statement"]):
+        if statement.get("Effect", "Allow") != "Allow":
+            continue
+        actions = {str(action) for action in _as_list(statement.get("Action"))}
+        if "sns:Publish" not in actions and "SNS:Publish" not in actions:
+            continue
+        publishers.update(_service_principals(statement))
+    assert "events.amazonaws.com" in publishers
+    assert "cloudwatch.amazonaws.com" in publishers
+
+
 def test_alert_resources_do_not_replace_stateful_logical_ids() -> None:
     """RDS, buckets, VPC, and the monthly budget keep their existing logical ids."""
     res = resources(synthesize())
-    types = {logical_id: resource["Type"] for logical_id, resource in res.items()}
-    assert any(
-        logical_id.startswith("Postgres") and resource_type == "AWS::RDS::DBInstance"
-        for logical_id, resource_type in types.items()
-    )
-    assert any(
-        logical_id.startswith("Vpc") and resource_type == "AWS::EC2::VPC"
-        for logical_id, resource_type in types.items()
-    )
-    assert any(
-        logical_id.startswith("RawBucket") and resource_type == "AWS::S3::Bucket"
-        for logical_id, resource_type in types.items()
-    )
-    assert any(
-        logical_id.startswith("MonthlyCostBudget") and resource_type == "AWS::Budgets::Budget"
-        for logical_id, resource_type in types.items()
-    )
+    assert res["Postgres9DC8BB04"]["Type"] == "AWS::RDS::DBInstance"
+    assert res["RawBucket0C3EE094"]["Type"] == "AWS::S3::Bucket"
+    assert res["ModelsBucketA3610ED4"]["Type"] == "AWS::S3::Bucket"
+    assert res["PublicDataBucket2EEA6267"]["Type"] == "AWS::S3::Bucket"
+    assert res["SiteBucket397A1860"]["Type"] == "AWS::S3::Bucket"
+    assert res["Vpc8378EB38"]["Type"] == "AWS::EC2::VPC"
+    assert res["MonthlyCostBudget"]["Type"] == "AWS::Budgets::Budget"
     template = synthesize()
     template.resource_count_is("AWS::EC2::NatGateway", 0)
     template.resource_count_is("AWS::EC2::VPCEndpoint", 0)
