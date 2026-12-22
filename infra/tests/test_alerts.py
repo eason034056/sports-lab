@@ -1,0 +1,241 @@
+"""CloudWatch alarms and the alert SNS topic for pipeline failures.
+
+These checks synthesize SportsLabProd. They do not call AWS.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from aws_cdk import assertions
+
+ALERT_TOPIC_NAME = "sports-lab-alerts"
+PIPELINE_NAMESPACE = "SportsLab/Pipelines"
+DEFAULT_ALERT_EMAIL = "alerts@example.com"
+DISPATCHER_FUNCTION = "sports-lab-snapshot-dispatcher"
+
+
+def synthesize(context: dict[str, str] | None = None) -> assertions.Template:
+    """Synthesize the production stack and return its CloudFormation template."""
+    from infra.stack import create_app
+
+    app = create_app(context)
+    stack = app.node.find_child("SportsLabProd")
+    return assertions.Template.from_stack(stack)
+
+
+def resources(template: assertions.Template) -> dict[str, Any]:
+    """Return the template Resources map."""
+    return template.to_json()["Resources"]
+
+
+def of_type(res: dict[str, Any], type_name: str) -> dict[str, Any]:
+    """Return resources of one CloudFormation type, keyed by logical id."""
+    return {key: value for key, value in res.items() if value["Type"] == type_name}
+
+
+def ref_id(value: Any) -> str | None:
+    """Return the logical id from a Ref or Fn::GetAtt value."""
+    if isinstance(value, dict) and isinstance(value.get("Ref"), str):
+        return value["Ref"]
+    if isinstance(value, dict) and isinstance(value.get("Fn::GetAtt"), list):
+        target = value["Fn::GetAtt"]
+        if target and isinstance(target[0], str):
+            return target[0]
+    return None
+
+
+def alert_topic_id(res: dict[str, Any]) -> str:
+    """Return the logical id of the pipeline alert topic."""
+    topics = of_type(res, "AWS::SNS::Topic")
+    matches = [
+        logical_id
+        for logical_id, resource in topics.items()
+        if resource["Properties"].get("TopicName") == ALERT_TOPIC_NAME
+    ]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def alarm_actions_include_topic(alarm: dict[str, Any], topic_id: str) -> bool:
+    """Return whether an alarm publishes ALARM state to the alert topic."""
+    actions = alarm["Properties"].get("AlarmActions") or []
+    return any(ref_id(action) == topic_id for action in actions)
+
+
+def test_alert_topic_emails_the_alert_address() -> None:
+    """One SNS topic receives pipeline alarms and emails the configured address."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    subscriptions = list(of_type(res, "AWS::SNS::Subscription").values())
+    email_subs = [
+        item
+        for item in subscriptions
+        if item["Properties"].get("Protocol") == "email"
+        and ref_id(item["Properties"].get("TopicArn")) == topic_id
+    ]
+    assert len(email_subs) == 1
+    assert email_subs[0]["Properties"]["Endpoint"] == DEFAULT_ALERT_EMAIL
+
+
+def test_alert_email_override_reaches_the_sns_subscription() -> None:
+    """The alertEmail context value is the SNS email endpoint."""
+    res = resources(synthesize({"alertEmail": "ops@example.com"}))
+    topic_id = alert_topic_id(res)
+    endpoints = [
+        item["Properties"]["Endpoint"]
+        for item in of_type(res, "AWS::SNS::Subscription").values()
+        if item["Properties"].get("Protocol") == "email"
+        and ref_id(item["Properties"].get("TopicArn")) == topic_id
+    ]
+    assert endpoints == ["ops@example.com"]
+
+
+def test_dispatcher_lambda_alarms_cover_errors_and_throttles() -> None:
+    """Snapshot dispatcher failures alarm on Lambda Errors and Throttles."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    alarms = list(of_type(res, "AWS::CloudWatch::Alarm").values())
+    by_metric = {
+        (alarm["Properties"].get("Namespace"), alarm["Properties"].get("MetricName")): alarm
+        for alarm in alarms
+    }
+    for metric_name in ("Errors", "Throttles"):
+        alarm = by_metric[("AWS/Lambda", metric_name)]
+        dimensions = {
+            item["Name"]: item["Value"] for item in alarm["Properties"].get("Dimensions", [])
+        }
+        function_name = dimensions.get("FunctionName")
+        function_id = ref_id(function_name)
+        if function_id:
+            assert res[function_id]["Properties"]["FunctionName"] == DISPATCHER_FUNCTION
+        else:
+            assert function_name == DISPATCHER_FUNCTION
+        assert alarm_actions_include_topic(alarm, topic_id)
+        assert alarm["Properties"]["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
+        assert float(alarm["Properties"]["Threshold"]) == 1
+        assert alarm["Properties"].get("TreatMissingData") == "notBreaching"
+
+
+def test_dispatcher_schedule_failed_invocations_alarm() -> None:
+    """A failed EventBridge invoke of the dispatcher Lambda raises an alarm."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    alarms = [
+        alarm
+        for alarm in of_type(res, "AWS::CloudWatch::Alarm").values()
+        if alarm["Properties"].get("Namespace") == "AWS/Events"
+        and alarm["Properties"].get("MetricName") == "FailedInvocations"
+    ]
+    assert len(alarms) == 1
+    assert alarm_actions_include_topic(alarms[0], topic_id)
+
+
+def test_cli_pipeline_failure_alarms_use_custom_metrics() -> None:
+    """Daily ingest, prediction publish, and weekly retrain each have a failure alarm."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    expected = {
+        "DailyIngestFailures",
+        "PredictionPublishFailures",
+        "WeeklyRetrainFailures",
+        "SnapshotRecorderFailures",
+    }
+    found: set[str] = set()
+    for alarm in of_type(res, "AWS::CloudWatch::Alarm").values():
+        props = alarm["Properties"]
+        if props.get("Namespace") != PIPELINE_NAMESPACE:
+            continue
+        found.add(props["MetricName"])
+        assert alarm_actions_include_topic(alarm, topic_id)
+        assert props.get("TreatMissingData") == "notBreaching"
+    assert expected <= found
+
+
+def test_snapshot_recorder_stop_rule_publishes_to_the_alert_topic() -> None:
+    """A stopped snapshot Fargate task with a non-zero exit notifies the alert topic."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    cluster_id = next(iter(of_type(res, "AWS::ECS::Cluster")))
+    matches = []
+    for rule in of_type(res, "AWS::Events::Rule").values():
+        pattern = rule["Properties"].get("EventPattern") or {}
+        rendered = json.dumps(pattern)
+        if "aws.ecs" not in rendered or "ECS Task State Change" not in rendered:
+            continue
+        matches.append(rule)
+        assert cluster_id in rendered
+        targets = rule["Properties"].get("Targets") or []
+        assert any(ref_id(target.get("Arn")) == topic_id for target in targets)
+    assert len(matches) == 1
+
+
+def _statement_list(statement: Any) -> list[dict[str, Any]]:
+    """Normalize a policy Statement value to a list of statements."""
+    if isinstance(statement, list):
+        return [item for item in statement if isinstance(item, dict)]
+    if isinstance(statement, dict):
+        return [statement]
+    return []
+
+
+def _as_list(value: Any) -> list[Any]:
+    """Return value as a list."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _service_principals(statement: dict[str, Any]) -> set[str]:
+    """Return service principals named on a policy statement."""
+    principal = statement.get("Principal") or {}
+    if isinstance(principal, str):
+        return {principal}
+    services = principal.get("Service") if isinstance(principal, dict) else None
+    return {str(item) for item in _as_list(services)}
+
+
+def test_alert_topic_policy_allows_events_and_cloudwatch_publish() -> None:
+    """The alert topic policy lets EventBridge and CloudWatch publish."""
+    res = resources(synthesize())
+    topic_id = alert_topic_id(res)
+    policies = [
+        resource
+        for resource in of_type(res, "AWS::SNS::TopicPolicy").values()
+        if any(
+            ref_id(topic) == topic_id for topic in _as_list(resource["Properties"].get("Topics"))
+        )
+    ]
+    assert len(policies) == 1
+    publishers: set[str] = set()
+    for statement in _statement_list(policies[0]["Properties"]["PolicyDocument"]["Statement"]):
+        if statement.get("Effect", "Allow") != "Allow":
+            continue
+        actions = {str(action) for action in _as_list(statement.get("Action"))}
+        if "sns:Publish" not in actions and "SNS:Publish" not in actions:
+            continue
+        publishers.update(_service_principals(statement))
+    assert "events.amazonaws.com" in publishers
+    assert "cloudwatch.amazonaws.com" in publishers
+
+
+def test_alert_resources_do_not_replace_stateful_logical_ids() -> None:
+    """RDS, buckets, VPC, and the monthly budget keep their existing logical ids."""
+    res = resources(synthesize())
+    assert res["Postgres9DC8BB04"]["Type"] == "AWS::RDS::DBInstance"
+    assert res["RawBucket0C3EE094"]["Type"] == "AWS::S3::Bucket"
+    assert res["ModelsBucketA3610ED4"]["Type"] == "AWS::S3::Bucket"
+    assert res["PublicDataBucket2EEA6267"]["Type"] == "AWS::S3::Bucket"
+    assert res["SiteBucket397A1860"]["Type"] == "AWS::S3::Bucket"
+    assert res["Vpc8378EB38"]["Type"] == "AWS::EC2::VPC"
+    assert res["MonthlyCostBudget"]["Type"] == "AWS::Budgets::Budget"
+    template = synthesize()
+    template.resource_count_is("AWS::EC2::NatGateway", 0)
+    template.resource_count_is("AWS::EC2::VPCEndpoint", 0)
+    template.resource_count_is("AWS::Logs::LogGroup", 0)
+    template.resource_count_is("AWS::S3::Bucket", 4)
+    template.resource_count_is("AWS::RDS::DBInstance", 1)
+    template.resource_count_is("AWS::Budgets::Budget", 1)

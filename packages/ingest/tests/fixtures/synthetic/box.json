@@ -1,0 +1,27 @@
+{
+  "date": "2026-01-15",
+  "season": 2025,
+  "status": "Final",
+  "postseason": false,
+  "ist_stage": null,
+  "home_team": {
+    "id": 501,
+    "abbreviation": "NSQ",
+    "full_name": "North Squad",
+    "conference": "East",
+    "division": "Atlantic",
+    "city": "North",
+    "name": "Squad",
+    "players": []
+  },
+  "visitor_team": {
+    "id": 502,
+    "abbreviation": "SSQ",
+    "full_name": "South Squad",
+    "conference": "East",
+    "division": "Atlantic",
+    "city": "North",
+    "name": "Squad",
+    "players": []
+  }
+}

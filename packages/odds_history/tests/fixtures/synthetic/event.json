@@ -1,0 +1,8 @@
+{
+  "id": "evt",
+  "sport_key": "basketball_nba",
+  "sport_title": "NBA",
+  "commence_time": "2024-11-13T00:00:00Z",
+  "home_team": "Home Team",
+  "away_team": "Away Team"
+}

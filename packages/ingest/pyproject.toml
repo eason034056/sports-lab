@@ -1,0 +1,24 @@
+[project]
+name = "ingest"
+version = "0.1.0"
+description = "Daily NBA schedule, box score, lineup, and injury report ingest"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.35",
+    "db",
+    "gamelog",
+    "httpx>=0.27",
+    "pdfminer-six>=20231228",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ingest"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/ingest/synthetic/dry_run_opening_props.json" = "ingest/synthetic/dry_run_opening_props.json"
+"src/ingest/synthetic/dry_run_game.json" = "ingest/synthetic/dry_run_game.json"
+"src/ingest/synthetic/dry_run_stat.json" = "ingest/synthetic/dry_run_stat.json"

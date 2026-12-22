@@ -1,0 +1,17 @@
+[project]
+name = "gamelog"
+version = "0.1.0"
+description = "Nightly publisher for the 30 team player game-log JSON files"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.35",
+    "db",
+    "jsonschema>=4.23",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gamelog"]

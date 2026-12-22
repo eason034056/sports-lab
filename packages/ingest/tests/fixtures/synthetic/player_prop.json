@@ -1,0 +1,15 @@
+{
+  "id": 1,
+  "game_id": 7001,
+  "player_id": 9001,
+  "vendor": "draftkings",
+  "deeplinks": null,
+  "prop_type": "points",
+  "line_value": "25.5",
+  "market": {
+    "type": "over_under",
+    "over_odds": -110,
+    "under_odds": -110
+  },
+  "updated_at": "2026-01-15T05:00:00.000Z"
+}

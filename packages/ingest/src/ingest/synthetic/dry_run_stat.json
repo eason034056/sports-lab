@@ -1,0 +1,17 @@
+{
+  "min": "30",
+  "pts": 10,
+  "reb": 4,
+  "ast": 3,
+  "fg3m": 1,
+  "stl": 1,
+  "blk": 1,
+  "player": {
+    "id": 91001,
+    "first_name": "Casey",
+    "last_name": "Sample",
+    "position": "F",
+    "team_id": 501
+  },
+  "team": {"id": 501}
+}

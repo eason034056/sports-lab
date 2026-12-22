@@ -1,0 +1,41 @@
+{
+  "generated_at": "2026-01-15T04:00:00+00:00",
+  "games": [
+    {
+      "game_id": 7001,
+      "tip_utc": "2026-01-15T17:00:00+00:00",
+      "game_date_et": "2026-01-15",
+      "home_team": {
+        "team_id": 501,
+        "abbreviation": "NSQ",
+        "full_name": "North Squad"
+      },
+      "away_team": {
+        "team_id": 502,
+        "abbreviation": "SSQ",
+        "full_name": "South Squad"
+      },
+      "status": "Scheduled",
+      "postseason": false,
+      "stage": "regular"
+    },
+    {
+      "game_id": 7002,
+      "tip_utc": "2026-01-15T23:00:00+00:00",
+      "game_date_et": "2026-01-15",
+      "home_team": {
+        "team_id": 503,
+        "abbreviation": "ESQ",
+        "full_name": "East Squad"
+      },
+      "away_team": {
+        "team_id": 504,
+        "abbreviation": "WSQ",
+        "full_name": "West Squad"
+      },
+      "status": "Scheduled",
+      "postseason": false,
+      "stage": "regular"
+    }
+  ]
+}

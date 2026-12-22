@@ -1,0 +1,213 @@
+"""Turn active snapshot rows into slate and game snapshot documents."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from db.constants import SNAPSHOT_POINTS
+from gamelog.form import json_number
+from gamelog.teams import POSITIONS
+
+from publish.form import form_at_line
+from publish.query import load_active_predictions, load_books, load_form_games
+from publish.schema import validate_game_point, validate_slate
+
+ET = ZoneInfo("America/New_York")
+
+
+@dataclass(frozen=True)
+class Publication:
+    """The documents one publish writes, keyed by public path pieces."""
+
+    date_et: str
+    slates: dict[str, dict[str, Any]]
+    games: dict[tuple[str, str], dict[str, Any]]
+    latest: dict[str, Any]
+
+
+def build_publication(conn: Any, *, now: datetime) -> Publication:
+    """Build every slate and game file from the current active rows."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    rows = load_active_predictions(conn)
+    if not rows:
+        raise ValueError("no active prediction rows to publish")
+    by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_date[_date_et(row)].append(row)
+    slates: dict[str, dict[str, Any]] = {}
+    games: dict[tuple[str, str], dict[str, Any]] = {}
+    for date_et, date_rows in by_date.items():
+        slate, game_docs = _build_date(conn, date_et, date_rows, now=now)
+        slates[date_et] = slate
+        games.update(game_docs)
+    latest_date = _latest_date(now, slates)
+    latest = slates[latest_date]
+    for slate in slates.values():
+        validate_slate(slate)
+    for document in games.values():
+        validate_game_point(document)
+    return Publication(date_et=latest_date, slates=slates, games=games, latest=latest)
+
+
+def _build_date(
+    conn: Any,
+    date_et: str,
+    rows: list[dict[str, Any]],
+    *,
+    now: datetime,
+) -> tuple[dict[str, Any], dict[tuple[str, str], dict[str, Any]]]:
+    games_by_id: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        games_by_id[int(row["game_id"])] = row
+    slate_props: list[dict[str, Any]] = []
+    game_docs: dict[tuple[str, str], dict[str, Any]] = {}
+    form_cache: dict[tuple[int, str], dict[int, list[dict[str, Any]]]] = {}
+    for game_id, sample in games_by_id.items():
+        for point in SNAPSHOT_POINTS:
+            point_rows = [
+                row
+                for row in rows
+                if int(row["game_id"]) == game_id and row["snapshot_point"] == point
+            ]
+            if not point_rows:
+                continue
+            as_of = point_rows[0]["as_of"]
+            cache_key = (game_id, point)
+            if cache_key not in form_cache:
+                form_cache[cache_key] = load_form_games(
+                    conn,
+                    sorted({int(row["player_id"]) for row in point_rows}),
+                    tip=sample["tip_utc"],
+                    as_of=as_of,
+                )
+            props: list[dict[str, Any]] = []
+            form_block: list[dict[str, Any]] = []
+            for row in point_rows:
+                prop, form_row = _prop_and_form(
+                    conn,
+                    row,
+                    form_cache[cache_key].get(int(row["player_id"]), []),
+                    include_books=True,
+                    now=now,
+                )
+                props.append(prop)
+                form_block.append(form_row)
+                slate_prop = dict(prop)
+                slate_prop.pop("books")
+                slate_props.append(slate_prop)
+            document = {
+                "game_id": str(game_id),
+                "date_et": date_et,
+                "snapshot_point": point,
+                "as_of": _iso(as_of),
+                "freshness": {"kind": "fresh"},
+                "away_abbr": sample["away_abbr"],
+                "home_abbr": sample["home_abbr"],
+                "away_name": sample["away_name"],
+                "home_name": sample["home_name"],
+                "tip_et": _tip_et(sample["tip_utc"]),
+                "props": props,
+                "form": form_block,
+            }
+            game_docs[(str(game_id), point)] = document
+    slate = {
+        "date_et": date_et,
+        # Newest scheduled snapshot instant among the active rows on this slate.
+        "as_of": max(_iso(row["as_of"]) for row in rows),
+        "freshness": {"kind": "fresh"},
+        "games": [
+            {
+                "game_id": str(game_id),
+                "away_abbr": sample["away_abbr"],
+                "home_abbr": sample["home_abbr"],
+                "away_name": sample["away_name"],
+                "home_name": sample["home_name"],
+                "tip_et": _tip_et(sample["tip_utc"]),
+            }
+            for game_id, sample in games_by_id.items()
+        ],
+        "props": slate_props,
+    }
+    return slate, game_docs
+
+
+def _prop_and_form(
+    conn: Any,
+    row: dict[str, Any],
+    games: list[dict[str, Any]],
+    *,
+    include_books: bool,
+    now: datetime,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    line = None if row["line"] is None else float(row["line"])
+    edge = None if row["edge"] is None else float(row["edge"])
+    as_of = _iso(row["as_of"])
+    form_row = form_at_line(games, row["market"], line, as_of=as_of)
+    form_row["player"] = row["player"]
+    prop = {
+        "prop_id": f"{row['game_id']}-{row['player_id']}-{row['market']}-{row['snapshot_point']}",
+        "game_id": str(row["game_id"]),
+        "snapshot_point": row["snapshot_point"],
+        "player": row["player"],
+        "team": row["team"] or row["home_abbr"],
+        "position": _position(row["position"]),
+        "market": row["market"],
+        "prediction": json_number(float(row["prediction"])),
+        "line": None if line is None else json_number(line),
+        "edge": None if edge is None else json_number(edge),
+        "gate_open": bool(row["gate_open"]),
+        "l10_hits": form_row["l10_hits"],
+        "l10_n": form_row["l10_n"],
+        "as_of": as_of,
+    }
+    if include_books:
+        if line is None:
+            prop["books"] = []
+        else:
+            prop["books"] = load_books(
+                conn,
+                game_id=int(row["game_id"]),
+                player_id=int(row["player_id"]),
+                market=row["market"],
+                snapshot_point=row["snapshot_point"],
+                tip=row["tip_utc"],
+                now=now,
+            )
+    return prop, form_row
+
+
+def _position(value: object) -> str:
+    text = str(value or "G")
+    if text in POSITIONS:
+        return text
+    return "G"
+
+
+def _date_et(row: dict[str, Any]) -> str:
+    value = row["game_date_et"]
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat()
+
+
+def _tip_et(tip: datetime) -> str:
+    local = tip.astimezone(ET)
+    hour = local.strftime("%I").lstrip("0") or "12"
+    return f"{hour}:{local.strftime('%M %p')}"
+
+
+def _latest_date(now: datetime, slates: dict[str, dict[str, Any]]) -> str:
+    today = now.astimezone(ET).date().isoformat()
+    if today in slates:
+        return today
+    upcoming = sorted(date for date in slates if date >= today)
+    if upcoming:
+        return upcoming[0]
+    return sorted(slates)[-1]
