@@ -4,7 +4,7 @@
 
 Weekly retrain keeps the variants locked by the completed 2025-26 exam. LightGBM, median, pooled, direct, and box-only stay in place for most markets. `stl` stays `per_snapshot`. Combo markets `pr`, `pa`, `ra`, and `pra` stay `sum_components`. Variants are not retuned.
 
-Comparison of a candidate with the live model uses only a strict out-of-sample holdout of recent days. Those days are removed from the candidate training set. In-sample scores are not computed and are not written to the comparison report. The report names the holdout window.
+Comparison of a candidate with the live model uses only a strict out-of-sample holdout of recent days. Those days are removed from the candidate training set. Both models are scored only on holdout days strictly after the live model's `trained_through` and strictly after the candidate training cutoff. In-sample scores are not computed and are not written to the comparison report. The report names the actual scored window. If no such days remain, the candidate is not declared a winner, no approval email text is written, and the live model stays.
 
 A candidate wins only when its holdout MAE is not worse than the live model: candidate holdout MAE <= live holdout MAE. Otherwise the live model stays.
 
