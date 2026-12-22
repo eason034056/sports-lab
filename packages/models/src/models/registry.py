@@ -4,6 +4,9 @@ Promoting a version to ``live``, or inserting one already ``live``, retires
 any other live version of the same market in the same transaction. The
 transaction takes ``pg_advisory_xact_lock(hashtextextended('model_versions:'
 || market, 0))`` first, so two writers cannot both leave a market live.
+
+A version becomes ``live`` only when the caller passes ``approved=True``.
+Weekly retrain registers a ``candidate`` and does not promote it.
 """
 
 from __future__ import annotations
@@ -16,6 +19,18 @@ from psycopg.types.json import Jsonb
 
 from models.contract import MODEL_FAMILIES, MODEL_STATUSES, require_family, require_market
 from models.model import TrainedModel, load_model
+
+
+class ApprovalRequiredError(RuntimeError):
+    """A model cannot become live until the caller records explicit approval."""
+
+    def __init__(self, version: str | None = None) -> None:
+        self.version = version
+        if version:
+            super().__init__(f"model version {version} cannot go live without explicit approval")
+        else:
+            super().__init__("a model cannot go live without explicit approval")
+
 
 _COLUMNS = """
     version, market, family, trained_through, code_sha, feature_hash,
@@ -35,12 +50,15 @@ def register_model(
     metrics: Mapping,
     s3_uri: str,
     status: str = "candidate",
+    approved: bool = False,
 ) -> dict:
     """Insert one model version and return the stored row."""
     market = require_market(market)
     family = require_family(family)
     if status not in MODEL_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MODEL_STATUSES)}, not {status}")
+    if status == "live":
+        _require_approval(approved, version)
     if not version or not code_sha or not feature_hash or not s3_uri:
         raise ValueError("version, code_sha, feature_hash, and s3_uri are required")
     _require_finite_metrics(metrics)
@@ -104,14 +122,15 @@ def list_model_versions(
     return [_row_dict(row) for row in rows]
 
 
-def promote_model_version(conn, version: str) -> dict:
+def promote_model_version(conn, version: str, *, approved: bool = False) -> dict:
     """Make ``version`` live and retire the previous live version of its market.
 
-    Both updates share one transaction. The market advisory lock is taken
-    before the retire, so a second promotion of the same market waits and
-    then sees the committed live row. If the live update fails, the retire
-    is rolled back with it.
+    ``approved`` must be true. Both updates share one transaction. The market
+    advisory lock is taken before the retire, so a second promotion of the
+    same market waits and then sees the committed live row. If the live
+    update fails, the retire is rolled back with it.
     """
+    _require_approval(approved, version)
     with conn.transaction():
         found = conn.execute(
             "SELECT market FROM model_versions WHERE version = %(version)s",
@@ -217,8 +236,15 @@ def _require_finite_metrics(metrics: Mapping) -> None:
     _walk_finite(metrics, "metrics")
 
 
+def _require_approval(approved: bool, version: str | None = None) -> None:
+    if approved is not True:
+        raise ApprovalRequiredError(version)
+
+
 def _walk_finite(value: object, label: str) -> None:
     if isinstance(value, bool):
+        return
+    if label == "previous_live_version" and isinstance(value, str) and value:
         return
     if isinstance(value, int | float):
         if not math.isfinite(float(value)):

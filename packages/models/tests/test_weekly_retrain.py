@@ -311,15 +311,9 @@ def test_winning_candidate_writes_report_and_email_without_switching(
     from models import run_weekly_retrain
 
     store = LocalArtifactStore(tmp_path)
-    history = _rows_between(HISTORY_START, LIVE_THROUGH, invert=False)
-    later = _rows_between(
-        LIVE_THROUGH + timedelta(days=1),
-        WEEK1 - timedelta(days=1),
-        invert=False,
-        game_id_base=400,
-    )
-    rows = history + later
-    _seed_live(conn, store, history, market="pts", version="pts-live", trained_through=LIVE_THROUGH)
+    stale = _rows_between(HISTORY_START, LIVE_THROUGH, invert=True)
+    rows = _rows_between(HISTORY_START, WEEK1 - timedelta(days=1), invert=False)
+    _seed_live(conn, store, stale, market="pts", version="pts-live", trained_through=LIVE_THROUGH)
     result = run_weekly_retrain(
         conn,
         rows,
