@@ -133,6 +133,7 @@ version = "0.1.0"
 source = { editable = "packages/backtest" }
 dependencies = [
     { name = "db" },
+    { name = "features" },
     { name = "models" },
     { name = "odds-history" },
 ]
@@ -140,6 +141,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "db", editable = "packages/db" },
+    { name = "features", editable = "packages/features" },
     { name = "models", editable = "packages/models" },
     { name = "odds-history", editable = "packages/odds_history" },
 ]

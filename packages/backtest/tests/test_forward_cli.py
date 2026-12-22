@@ -67,11 +67,12 @@ def test_forward_cli_writes_report_from_database(
         assert pts["n"] == 1
         assert pts["hit_rate"] == 1.0
     finally:
-        conn.execute(
-            """
-            TRUNCATE prediction_snapshots, odds_median, player_game_stats,
-                     market_gate, games, model_versions, players, teams
-            CASCADE
-            """
-        )
+        conn.execute("DELETE FROM prediction_snapshots")
+        conn.execute("DELETE FROM odds_median")
+        conn.execute("DELETE FROM player_game_stats")
+        conn.execute("DELETE FROM market_gate")
+        conn.execute("DELETE FROM games")
+        conn.execute("DELETE FROM model_versions")
+        conn.execute("DELETE FROM players")
+        conn.execute("DELETE FROM teams")
         conn.commit()

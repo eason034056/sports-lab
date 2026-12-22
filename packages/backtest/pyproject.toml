@@ -5,6 +5,7 @@ description = "Walk-forward backtest, 40-combo go-live gate, and CLV report"
 requires-python = ">=3.12"
 dependencies = [
     "db",
+    "features",
     "models",
     "odds-history",
 ]

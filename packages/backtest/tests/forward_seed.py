@@ -133,14 +133,16 @@ def seed_prediction(
     as_of: datetime,
     market: str = "pts",
     status: str = "active",
+    model_version: str | None = None,
 ) -> None:
     edge = None if line is None else prediction - float(line)
+    version = model_version or ("forward-pra" if market == "pra" else "forward-model")
     conn.execute(
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
             model_version, prediction, line, edge, gate_open, status
-        ) VALUES (%s, %s, %s, %s, %s, %s, 'forward-model', %s, %s, %s, false, %s)
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false, %s)
         """,
         (
             game_id,
@@ -149,6 +151,7 @@ def seed_prediction(
             snapshot_point,
             tip,
             as_of,
+            version,
             prediction,
             line,
             edge,

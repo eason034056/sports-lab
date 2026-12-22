@@ -122,7 +122,7 @@ def test_forward_hit_rate_uses_gate_definitions(conn: object) -> None:
         datetime(2026, 11, 12, 0, 0, tzinfo=UTC),
         datetime(2026, 11, 13, 0, 0, tzinfo=UTC),
     ]
-    actuals = [29.0, 27.5, 20.0, 31.0]
+    actuals = [29.0, 27.5, 20.0, 20.0]
     predictions = [28.0, 28.0, 27.5, 28.0]
     for index, tip in enumerate(tips):
         game_id = 20 + index
@@ -288,7 +288,9 @@ def test_missing_result_is_reported_and_not_invented(conn: object, tmp_path: Pat
     assert _cell(report, "pts", "12h")["n"] == 0
     assert _cell(report, "pts", "12h")["hit_rate"] is None
     assert evidence["missing"]["n_missing_result"] >= 1
-    assert "result" in evidence["missing"]["detail"].lower() or evidence["missing"]["n_missing_result"]
+    assert (
+        "result" in evidence["missing"]["detail"].lower() or evidence["missing"]["n_missing_result"]
+    )
 
 
 def test_missing_prediction_is_counted(conn: object) -> None:
@@ -390,6 +392,17 @@ def test_naive_uses_only_boxes_available_at_snapshot(conn: object) -> None:
 
 def test_combo_market_actual_is_the_sum_of_components(conn: object) -> None:
     seed_identity(conn)
+    conn.execute(
+        """
+        INSERT INTO model_versions (
+            version, market, family, trained_through, code_sha, feature_hash,
+            metrics, s3_uri, status
+        ) VALUES (
+            'forward-pra', 'pra', 'lightgbm', DATE '2026-01-01', 'abc', 'def',
+            '{"mae": 1.0}'::jsonb, 's3://models/example', 'candidate'
+        )
+        """
+    )
     seed_game(conn, 10, datetime(2026, 11, 10, 0, 0, tzinfo=UTC))
     seed_box(conn, 10, pts=20.0, reb=5.0, ast=3.0)
     seed_game(conn, GAME_ID, TIP)
