@@ -35,6 +35,8 @@ from aws_cdk import (
 from aws_cdk import aws_budgets as budgets
 from aws_cdk import aws_cloudfront as cloudfront
 from aws_cdk import aws_cloudfront_origins as origins
+from aws_cdk import aws_cloudwatch as cloudwatch
+from aws_cdk import aws_cloudwatch_actions as cloudwatch_actions
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_ecr as ecr
 from aws_cdk import aws_ecs as ecs
@@ -45,6 +47,8 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_rds as rds
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_secretsmanager as secretsmanager
+from aws_cdk import aws_sns as sns
+from aws_cdk import aws_sns_subscriptions as subscriptions
 from aws_cdk import aws_ssm as ssm
 from constructs import Construct
 
@@ -65,6 +69,26 @@ BUDGET_LIMIT_USD = 110
 BUDGET_ALERT_THRESHOLDS_USD = (50, 65)
 VPC_AVAILABILITY_ZONES = ["us-east-1a", "us-east-1b"]
 CDK_QUALIFIER = "hnb659fds"
+ALERT_TOPIC_NAME = "sports-lab-alerts"
+PIPELINE_METRIC_NAMESPACE = "SportsLab/Pipelines"
+PIPELINE_FAILURE_METRICS = (
+    ("DailyIngestFailureAlarm", "DailyIngestFailures", "Daily ingest reported a failure."),
+    (
+        "SnapshotRecorderFailureAlarm",
+        "SnapshotRecorderFailures",
+        "Snapshot recorder reported a failure.",
+    ),
+    (
+        "PredictionPublishFailureAlarm",
+        "PredictionPublishFailures",
+        "Prediction publish reported a failure.",
+    ),
+    (
+        "WeeklyRetrainFailureAlarm",
+        "WeeklyRetrainFailures",
+        "Weekly retrain reported a failure.",
+    ),
+)
 
 
 def alert_email(scope: Construct) -> str:
@@ -137,11 +161,17 @@ class SportsLabStack(Stack):
         distribution = self._distribution(buckets["site"], buckets["public-data"])
         repository = self._repository()
         bdl_secret = self._bdl_secret()
-        self._snapshot_dispatcher(vpc, fargate_sg, buckets, repository, database, bdl_secret)
-        self._secrets_and_parameters(buckets, repository, distribution, email, bdl_secret)
+        alert_topic = self._alert_topic(email)
+        dispatcher, dispatch_rule, cluster = self._snapshot_dispatcher(
+            vpc, fargate_sg, buckets, repository, database, bdl_secret
+        )
+        self._pipeline_alerts(alert_topic, dispatcher, dispatch_rule, cluster)
+        self._secrets_and_parameters(
+            buckets, repository, distribution, email, bdl_secret, alert_topic
+        )
         deploy_role = self._github_deploy_role(buckets, repository, distribution)
         self._budget(email)
-        self._outputs(deploy_role, database, distribution, fargate_sg, vpc)
+        self._outputs(deploy_role, database, distribution, fargate_sg, vpc, alert_topic)
 
     def _network(self) -> ec2.Vpc:
         """Create a two-AZ VPC with public subnets, isolated subnets, and no NAT."""
@@ -338,6 +368,7 @@ class SportsLabStack(Stack):
         distribution: cloudfront.Distribution,
         email: str,
         bdl_secret: secretsmanager.CfnSecret,
+        alert_topic: sns.Topic,
     ) -> None:
         """Publish runtime config to SSM, including the BallDontLie secret ARN."""
         parameter_values: list[tuple[str, str, str]] = [
@@ -356,6 +387,7 @@ class SportsLabStack(Stack):
                 distribution.distribution_id,
             ),
             ("AlertEmail", "/sports-lab/alerts/email", email),
+            ("AlertTopicArnParameter", "/sports-lab/alerts/topic-arn", alert_topic.topic_arn),
             (
                 "OffSeasonStopMonths",
                 "/sports-lab/rds/off-season-stop-months",
@@ -519,6 +551,7 @@ class SportsLabStack(Stack):
         distribution: cloudfront.Distribution,
         fargate_sg: ec2.SecurityGroup,
         vpc: ec2.Vpc,
+        alert_topic: sns.Topic,
     ) -> None:
         """Publish resource identifiers. Values use stack tokens, not a fixed account id."""
         public_subnet_ids = Fn.join(",", [subnet.subnet_id for subnet in vpc.public_subnets])
@@ -529,6 +562,7 @@ class SportsLabStack(Stack):
             ("DistributionDomainName", distribution.distribution_domain_name),
             ("FargateSecurityGroupId", fargate_sg.security_group_id),
             ("PublicSubnetIds", public_subnet_ids),
+            ("AlertTopicArn", alert_topic.topic_arn),
         )
         for name, value in outputs:
             CfnOutput(self, name, value=value, export_name=f"SportsLabProd-{name}")
@@ -541,7 +575,7 @@ class SportsLabStack(Stack):
         repository: ecr.Repository,
         database: rds.DatabaseInstance,
         bdl_secret: secretsmanager.CfnSecret,
-    ) -> None:
+    ) -> tuple[lambda_.Function, events.Rule, ecs.Cluster]:
         """Schedule a VPC-free Lambda every 5 minutes and give it one Fargate task to start.
 
         The function has no VPC, so it does not need a NAT gateway to read S3
@@ -746,6 +780,111 @@ class SportsLabStack(Stack):
             value=function.function_name,
             export_name="SportsLabProd-SnapshotDispatcherFunctionName",
         )
+        return function, rule, cluster
+
+    def _alert_topic(self, email: str) -> sns.Topic:
+        """Create the pipeline alert topic and subscribe the alert email address."""
+        topic = sns.Topic(
+            self,
+            "AlertTopic",
+            topic_name=ALERT_TOPIC_NAME,
+            display_name="sports-lab alerts",
+        )
+        topic.add_subscription(subscriptions.EmailSubscription(email))
+        # EventBridge SnsTopic targets replace the default topic policy. Keep
+        # CloudWatch alarms authorized to publish, scoped to this account.
+        topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="AllowCloudWatchAlarmsPublish",
+                actions=["sns:Publish"],
+                principals=[iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+                resources=[topic.topic_arn],
+                conditions={"StringEquals": {"aws:SourceAccount": Aws.ACCOUNT_ID}},
+            )
+        )
+        return topic
+
+    def _pipeline_alerts(
+        self,
+        topic: sns.Topic,
+        dispatcher: lambda_.Function,
+        dispatch_rule: events.Rule,
+        cluster: ecs.Cluster,
+    ) -> None:
+        """Alarm on dispatcher, schedule, recorder, and CLI pipeline failures."""
+        action = cloudwatch_actions.SnsAction(topic)
+        self._alarm(
+            "DispatcherErrorAlarm",
+            dispatcher.metric_errors(period=Duration.minutes(5), statistic="Sum"),
+            "Snapshot dispatcher Lambda reported one or more errors.",
+            action,
+        )
+        self._alarm(
+            "DispatcherThrottleAlarm",
+            dispatcher.metric_throttles(period=Duration.minutes(5), statistic="Sum"),
+            "Snapshot dispatcher Lambda was throttled.",
+            action,
+        )
+        self._alarm(
+            "DispatcherScheduleFailureAlarm",
+            cloudwatch.Metric(
+                namespace="AWS/Events",
+                metric_name="FailedInvocations",
+                dimensions_map={"RuleName": dispatch_rule.rule_name},
+                statistic="Sum",
+                period=Duration.minutes(5),
+            ),
+            "EventBridge failed to invoke the snapshot dispatcher.",
+            action,
+        )
+        for construct_id, metric_name, description in PIPELINE_FAILURE_METRICS:
+            self._alarm(
+                construct_id,
+                cloudwatch.Metric(
+                    namespace=PIPELINE_METRIC_NAMESPACE,
+                    metric_name=metric_name,
+                    statistic="Sum",
+                    period=Duration.hours(1),
+                ),
+                description,
+                action,
+            )
+        failure_rule = events.Rule(
+            self,
+            "SnapshotTaskFailure",
+            description="Notify when a snapshot recorder task stops with a non-zero exit.",
+            event_pattern=events.EventPattern(
+                source=["aws.ecs"],
+                detail_type=["ECS Task State Change"],
+                detail={
+                    "clusterArn": [cluster.cluster_arn],
+                    "lastStatus": ["STOPPED"],
+                    "containers": {"exitCode": [{"anything-but": 0}]},
+                },
+            ),
+        )
+        failure_rule.add_target(targets.SnsTopic(topic))
+
+    def _alarm(
+        self,
+        construct_id: str,
+        metric: cloudwatch.Metric,
+        description: str,
+        action: cloudwatch_actions.SnsAction,
+    ) -> cloudwatch.Alarm:
+        """Create one alarm that emails through the alert topic and ignores missing data."""
+        alarm = cloudwatch.Alarm(
+            self,
+            construct_id,
+            metric=metric,
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+            alarm_description=description,
+        )
+        alarm.add_alarm_action(action)
+        return alarm
 
 
 def create_app(context: dict[str, str] | None = None) -> App:

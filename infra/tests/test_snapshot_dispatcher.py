@@ -54,8 +54,13 @@ def test_dispatcher_lambda_has_no_vpc_and_runs_every_five_minutes() -> None:
     assert env["ECS_CONTAINER_NAME"] == "snapshot"
     assert env["ECS_ASSIGN_PUBLIC_IP"] == "ENABLED"
     rules = _of_type(res, "AWS::Events::Rule")
-    assert len(rules) == 1
-    rule = next(iter(rules.values()))["Properties"]
+    scheduled = [
+        resource["Properties"]
+        for resource in rules.values()
+        if resource["Properties"].get("ScheduleExpression") == "rate(5 minutes)"
+    ]
+    assert len(scheduled) == 1
+    rule = scheduled[0]
     assert rule["ScheduleExpression"] == "rate(5 minutes)"
     assert rule.get("State", "ENABLED") == "ENABLED"
     template.resource_count_is("AWS::EC2::NatGateway", 0)
