@@ -68,6 +68,23 @@ IMMUTABLE_TTL = Duration.seconds(31_536_000)
 BUDGET_LIMIT_USD = 110
 BUDGET_ALERT_THRESHOLDS_USD = (50, 65)
 VPC_AVAILABILITY_ZONES = ["us-east-1a", "us-east-1b"]
+# Viewer-request rewrite for static export directories. default_root_object only
+# covers `/`. S3 OAC returns 403 for `/picks` and `/picks/` without this.
+SITE_INDEX_REWRITE_CODE = """
+function handler(event) {
+    var request = event.request;
+    var uri = request.uri;
+    if (uri.endsWith("/")) {
+        request.uri = uri + "index.html";
+        return request;
+    }
+    var lastSegment = uri.substring(uri.lastIndexOf("/") + 1);
+    if (lastSegment.indexOf(".") === -1) {
+        request.uri = uri + "/index.html";
+    }
+    return request;
+}
+"""
 CDK_QUALIFIER = "hnb659fds"
 ALERT_TOPIC_NAME = "sports-lab-alerts"
 PIPELINE_METRIC_NAMESPACE = "SportsLab/Pipelines"
@@ -125,14 +142,18 @@ def _cache_policy(
 def _https_behavior(
     origin: cloudfront.IOrigin,
     cache_policy: cloudfront.ICachePolicy,
+    function_associations: list[cloudfront.FunctionAssociation] | None = None,
 ) -> cloudfront.BehaviorOptions:
     """Serve one origin over HTTPS with compression turned on."""
-    return cloudfront.BehaviorOptions(
-        origin=origin,
-        compress=True,
-        cache_policy=cache_policy,
-        viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-    )
+    options: dict[str, object] = {
+        "origin": origin,
+        "compress": True,
+        "cache_policy": cache_policy,
+        "viewer_protocol_policy": cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+    }
+    if function_associations is not None:
+        options["function_associations"] = function_associations
+    return cloudfront.BehaviorOptions(**options)
 
 
 class SportsLabStack(Stack):
@@ -318,12 +339,26 @@ class SportsLabStack(Stack):
         )
         site_origin = origins.S3BucketOrigin.with_origin_access_control(site_bucket)
         data_origin = origins.S3BucketOrigin.with_origin_access_control(data_bucket)
+        index_rewrite = cloudfront.Function(
+            self,
+            "SiteIndexRewrite",
+            code=cloudfront.FunctionCode.from_inline(SITE_INDEX_REWRITE_CODE),
+            runtime=cloudfront.FunctionRuntime.JS_2_0,
+            auto_publish=True,
+            comment="Rewrite subdirectory URIs to index.html",
+        )
+        site_rewrite = [
+            cloudfront.FunctionAssociation(
+                function=index_rewrite,
+                event_type=cloudfront.FunctionEventType.VIEWER_REQUEST,
+            )
+        ]
         return cloudfront.Distribution(
             self,
             "Cdn",
             default_root_object="index.html",
             price_class=cloudfront.PriceClass.PRICE_CLASS_100,
-            default_behavior=_https_behavior(site_origin, site_cache),
+            default_behavior=_https_behavior(site_origin, site_cache, site_rewrite),
             additional_behaviors={
                 "/data/v1/public/latest/*": _https_behavior(data_origin, short_cache),
                 "/data/v1/public/slates/*": _https_behavior(data_origin, short_cache),
