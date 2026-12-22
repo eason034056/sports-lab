@@ -18,11 +18,20 @@ from pathlib import Path
 from odds_history.importer import PostgresResolver, SnapshotParseError, parse_snapshot
 
 from backtest.assemble import lines_from_medians, run_gate_pipeline
+from backtest.forward import refresh_forward_report
 from backtest.lines import load_lines_from_db, medians_from_raw_payloads
 
 
 def main(argv: list[str] | None = None) -> int:
     """Write a gate report from predictions and lines, or stop without inventing."""
+    args_list = list(argv) if argv is not None else None
+    if args_list is not None and args_list[:1] == ["forward"]:
+        return _forward_main(args_list[1:])
+    if args_list is None:
+        import sys
+
+        if sys.argv[1:2] == ["forward"]:
+            return _forward_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description="Build the 40-combo gate report")
     parser.add_argument(
         "--output-dir",
@@ -56,6 +65,57 @@ def main(argv: list[str] | None = None) -> int:
         print("live backtest was not run: no database settings")
         return 0
     return _run_from_database(args, output)
+
+
+def _forward_main(argv: list[str]) -> int:
+    """Refresh the 2026-27 forward-test report from recorded rows."""
+    parser = argparse.ArgumentParser(description="Refresh the 2026-27 forward-test report")
+    parser.add_argument(
+        "--output-dir",
+        default="backtest-output",
+        help="Directory for forward-test.json. Not committed.",
+    )
+    parser.add_argument(
+        "--as-of",
+        help="Timezone-aware timestamp. Defaults to now.",
+    )
+    args = parser.parse_args(argv)
+    if not _has_db_settings():
+        print("forward test was not run: no database settings")
+        return 0
+    as_of = datetime.now(UTC) if not args.as_of else _parse_as_of(args.as_of)
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+    except ImportError:
+        print("forward test was not run: psycopg is unavailable")
+        return 0
+    url = os.environ.get("DATABASE_URL") or ""
+    try:
+        conn = (
+            psycopg.connect(url, row_factory=dict_row)
+            if url
+            else psycopg.connect(row_factory=dict_row)
+        )
+    except Exception as exc:
+        print(f"database error: {exc}")
+        return 1
+    try:
+        with conn:
+            written = refresh_forward_report(conn, output_dir=Path(args.output_dir), as_of=as_of)
+            conn.commit()
+    except Exception as exc:
+        print(f"database error: {exc}")
+        return 1
+    print(f"wrote {written['report_path']}")
+    return 0
+
+
+def _parse_as_of(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise SystemExit("as-of must be timezone-aware")
+    return parsed.astimezone(UTC)
 
 
 def _has_db_settings() -> bool:
