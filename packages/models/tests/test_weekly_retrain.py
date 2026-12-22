@@ -33,6 +33,7 @@ SMALL = {
 }
 HISTORY_START = date(2026, 10, 1)
 WEEK1 = date(2026, 12, 1)
+APPROVAL = date(2026, 12, 5)
 WEEK2 = date(2026, 12, 8)
 LIVE_THROUGH = date(2026, 11, 20)
 REPORT_KEYS = {
@@ -479,3 +480,110 @@ def test_stl_and_combo_retrains_keep_locked_variants(conn: object, tmp_path: Pat
         assert loaded.variant.variant_id == _variant_for(market).variant_id
         assert _live_version(conn, market) == version
         assert result.switched is False
+
+
+def _mae(model, rows) -> float:
+    predicted = model.predict(rows)
+    return sum(abs(pred - row.actual) for pred, row in zip(predicted, rows, strict=True)) / len(
+        rows
+    )
+
+
+def test_delayed_approval_scores_only_days_after_live_trained_through(
+    conn: object, tmp_path: Path
+) -> None:
+    from models import run_weekly_retrain, switch_live_model
+
+    store = LocalArtifactStore(tmp_path)
+    rows = _rows_between(HISTORY_START, WEEK2 - timedelta(days=1))
+    _seed_live(conn, store, rows, market="pts", version="pts-live", trained_through=LIVE_THROUGH)
+    first = run_weekly_retrain(
+        conn,
+        rows,
+        market="pts",
+        as_of=WEEK1,
+        store=store,
+        code_sha="week-1",
+        hyperparams=SMALL,
+    )
+    switch_live_model(
+        conn,
+        first.candidate_version,
+        approved=True,
+        store=store,
+        rows=rows,
+        as_of=APPROVAL,
+        hyperparams=SMALL,
+        code_sha="serve-late",
+    )
+    live_after = _live_version(conn, "pts")
+    assert live_after is not None
+    serving = get_model_version(conn, live_after)
+    assert serving is not None
+    live_through = serving["trained_through"]
+    assert live_through == APPROVAL - timedelta(days=1)
+    second = run_weekly_retrain(
+        conn,
+        rows,
+        market="pts",
+        as_of=WEEK2,
+        store=store,
+        code_sha="week-2",
+        hyperparams=SMALL,
+    )
+    payload = _report_payload(second.report)
+    window_start = date.fromisoformat(str(payload["window_start"]))
+    window_end = date.fromisoformat(str(payload["window_end"]))
+    candidate = get_model_version(conn, second.candidate_version)
+    assert candidate is not None
+    assert window_start > live_through
+    assert window_start > candidate["trained_through"]
+    assert window_end == WEEK2 - timedelta(days=1)
+    scored = [row for row in rows if window_start <= row.game_date_et <= window_end]
+    leaked = [row for row in rows if WEEK2 - timedelta(days=7) <= row.game_date_et <= live_through]
+    assert scored
+    assert leaked
+    assert all(row.game_date_et > live_through for row in scored)
+    live = load_registered_model(conn, live_after, store)
+    challenger = load_registered_model(conn, second.candidate_version, store)
+    scored_live_mae = _mae(live, scored)
+    scored_candidate_mae = _mae(challenger, scored)
+    full_holdout = [
+        row
+        for row in rows
+        if WEEK2 - timedelta(days=7) <= row.game_date_et <= WEEK2 - timedelta(days=1)
+    ]
+    leaked_live_mae = _mae(live, full_holdout)
+    assert payload["live_holdout_mae"] == pytest.approx(scored_live_mae)
+    assert payload["candidate_holdout_mae"] == pytest.approx(scored_candidate_mae)
+    if leaked_live_mae != pytest.approx(scored_live_mae):
+        assert payload["live_holdout_mae"] != pytest.approx(leaked_live_mae)
+
+
+def test_no_out_of_sample_days_keeps_live_without_a_win(conn: object, tmp_path: Path) -> None:
+    from models import run_weekly_retrain
+
+    store = LocalArtifactStore(tmp_path)
+    rows = _rows_between(HISTORY_START, WEEK2 - timedelta(days=1))
+    live_through = WEEK2 - timedelta(days=1)
+    _seed_live(conn, store, rows, market="pts", version="pts-live", trained_through=live_through)
+    result = run_weekly_retrain(
+        conn,
+        rows,
+        market="pts",
+        as_of=WEEK2,
+        store=store,
+        code_sha="no-oos",
+        hyperparams=SMALL,
+    )
+    payload = _report_payload(result.report)
+    assert payload["candidate_wins"] is False
+    assert result.email_text is None
+    assert result.switched is False
+    assert _live_version(conn, "pts") == "pts-live"
+    assert get_model_version(conn, result.candidate_version)["status"] == "candidate"
+    assert payload["window_start"] in {None, ""}
+    assert payload["window_end"] in {None, ""}
+    blob = json.dumps(payload, default=str).lower()
+    for marker in IN_SAMPLE_MARKERS:
+        assert marker not in blob
