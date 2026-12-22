@@ -15,7 +15,7 @@ from aws_cdk import assertions
 
 RDS_SECRET_NAME = "sports-lab/rds/credentials"
 BDL_SECRET_NAME = "sports-lab/bdl-api-key"
-GITHUB_SUB = "repo:eason034056/sports-lab:ref:refs/heads/master"
+GITHUB_SUB = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
 LATEST_PATHS = ("/data/v1/public/latest/*", "/data/v1/public/slates/*")
 GAMES_PATH = "/data/v1/public/games/*"
 DATA_PATH = "/data/v1/*"

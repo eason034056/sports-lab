@@ -54,7 +54,7 @@ from constructs import Construct
 
 REGION = "us-east-1"
 STACK_NAME = "SportsLabProd"
-GITHUB_REPOSITORY_SUBJECT = "repo:eason034056/sports-lab:ref:refs/heads/master"
+GITHUB_REPOSITORY_SUBJECT = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
 OIDC_PROVIDER_URL = "https://token.actions.githubusercontent.com"
 # Public GitHub OIDC certificate thumbprints published by AWS. Not credentials.
 GITHUB_OIDC_THUMBPRINTS = [
@@ -171,7 +171,16 @@ class SportsLabStack(Stack):
         )
         deploy_role = self._github_deploy_role(buckets, repository, distribution)
         self._budget(email)
-        self._outputs(deploy_role, database, distribution, fargate_sg, vpc, alert_topic)
+        self._outputs(
+            deploy_role,
+            database,
+            distribution,
+            fargate_sg,
+            vpc,
+            alert_topic,
+            repository,
+            buckets,
+        )
 
     def _network(self) -> ec2.Vpc:
         """Create a two-AZ VPC with public subnets, isolated subnets, and no NAT."""
@@ -425,6 +434,7 @@ class SportsLabStack(Stack):
         role = iam.Role(
             self,
             "GitHubDeployRole",
+            role_name="GitHubDeployRole",
             description="Deploy sports-lab from GitHub Actions on the master branch.",
             assumed_by=iam.WebIdentityPrincipal(
                 self._oidc_provider_arn(),
@@ -509,6 +519,20 @@ class SportsLabStack(Stack):
                 resources=[distribution_arn],
             )
         )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadStackOutputs",
+                actions=["cloudformation:DescribeStacks"],
+                resources=[
+                    self.format_arn(
+                        service="cloudformation",
+                        resource="stack",
+                        resource_name=f"{STACK_NAME}/*",
+                        arn_format=ArnFormat.SLASH_RESOURCE_NAME,
+                    )
+                ],
+            )
+        )
         return role
 
     def _budget(self, email: str) -> None:
@@ -552,6 +576,8 @@ class SportsLabStack(Stack):
         fargate_sg: ec2.SecurityGroup,
         vpc: ec2.Vpc,
         alert_topic: sns.Topic,
+        repository: ecr.Repository,
+        buckets: dict[str, s3.Bucket],
     ) -> None:
         """Publish resource identifiers. Values use stack tokens, not a fixed account id."""
         public_subnet_ids = Fn.join(",", [subnet.subnet_id for subnet in vpc.public_subnets])
@@ -560,9 +586,12 @@ class SportsLabStack(Stack):
             ("RdsInstanceIdentifier", database.instance_identifier),
             ("RdsEndpointAddress", database.db_instance_endpoint_address),
             ("DistributionDomainName", distribution.distribution_domain_name),
+            ("CloudFrontDistributionId", distribution.distribution_id),
             ("FargateSecurityGroupId", fargate_sg.security_group_id),
             ("PublicSubnetIds", public_subnet_ids),
             ("AlertTopicArn", alert_topic.topic_arn),
+            ("EcrRepositoryUri", repository.repository_uri),
+            ("StaticSiteBucketName", buckets["site"].bucket_name),
         )
         for name, value in outputs:
             CfnOutput(self, name, value=value, export_name=f"SportsLabProd-{name}")

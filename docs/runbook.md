@@ -2,6 +2,17 @@
 
 Production is one stack, `SportsLabProd`, in account `031976263011`, region `us-east-1`. CloudWatch pipeline alarms publish to SNS topic `sports-lab-alerts`. Budget emails still go to the address in `/sports-lab/alerts/email`.
 
+## Initial bootstrap before master auto-deploy
+
+`GitHubDeployRole` is created by `SportsLabProd`. GitHub Actions cannot assume that role until the stack exists. Run this once from a workstation that can deploy to account `031976263011` in `us-east-1`, using a real alert address. Do not use `alerts@example.com`.
+
+```bash
+npx --yes aws-cdk@2.1150.0 bootstrap aws://031976263011/us-east-1
+npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail=<real-email>
+```
+
+Skip `cdk bootstrap` when the account already has the CDK qualifier `hnb659fds` bootstrap stack in `us-east-1`. The first stack update is `cdk deploy SportsLabProd -c alertEmail=<real-email>`. After the stack exists, set the GitHub repository variable `ALERT_EMAIL` to the same real address. `.github/workflows/deploy.yml` then runs on push to `master` and on `workflow_dispatch` from `master`.
+
 Daily ingest, prediction publish, and weekly retrain are CLI jobs. They are not EventBridge schedules. Those jobs do not yet emit `SportsLab/Pipelines` metrics, so the matching alarms stay OK until a metric is published. After a failed CLI run, put a failure metric so the matching alarm can fire:
 
 ```bash
