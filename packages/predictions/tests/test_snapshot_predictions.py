@@ -40,6 +40,7 @@ def _register(conn: object, bundles: object, market: str, generation: str = "v1"
         metrics={"mae": 1.0},
         s3_uri=uri,
         status="live",
+        approved=True,
     )
     return version
 

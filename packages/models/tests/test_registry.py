@@ -37,6 +37,8 @@ def _register(conn, version: str, *, market: str = "pts", status: str = "candida
         "status": status,
     }
     payload.update(extra)
+    if payload.get("status") == "live":
+        payload.setdefault("approved", True)
     return register_model(conn, **payload)
 
 
@@ -63,9 +65,9 @@ def test_promote_leaves_one_live_version_per_market(conn: object) -> None:
     _register(conn, "pts-a", market="pts")
     _register(conn, "pts-b", market="pts")
     _register(conn, "reb-a", market="reb")
-    promote_model_version(conn, "pts-a")
-    promote_model_version(conn, "reb-a")
-    promote_model_version(conn, "pts-b")
+    promote_model_version(conn, "pts-a", approved=True)
+    promote_model_version(conn, "reb-a", approved=True)
+    promote_model_version(conn, "pts-b", approved=True)
     rows = list_model_versions(conn)
     live = {(row["market"], row["version"]) for row in rows if row["status"] == "live"}
     assert live == {("pts", "pts-b"), ("reb", "reb-a")}
@@ -76,7 +78,7 @@ def test_promote_leaves_one_live_version_per_market(conn: object) -> None:
     assert get_model_version(conn, "pts-b")["status"] == "retired"
     assert list_model_versions(conn, market="pts", status="live") == []
     with pytest.raises(ValueError, match="unknown"):
-        promote_model_version(conn, "missing")
+        promote_model_version(conn, "missing", approved=True)
 
 
 def test_register_live_leaves_one_live_row_per_market(conn: object) -> None:
@@ -110,7 +112,7 @@ def test_concurrent_promotions_leave_one_live_row(migrated_database: str) -> Non
         try:
             with psycopg.connect(migrated_database, row_factory=dict_row) as connection:
                 barrier.wait(timeout=10)
-                promote_model_version(connection, version)
+                promote_model_version(connection, version, approved=True)
         except Exception as exc:
             errors.append(exc)
 
@@ -156,7 +158,7 @@ def test_concurrent_promotions_leave_one_live_row(migrated_database: str) -> Non
 def test_failed_promotion_does_not_retire_the_live_row(conn: object) -> None:
     _register(conn, "pts-live", market="pts")
     _register(conn, "v-block", market="pts")
-    promote_model_version(conn, "pts-live")
+    promote_model_version(conn, "pts-live", approved=True)
     conn.execute(  # type: ignore[attr-defined]
         """
         CREATE FUNCTION reject_named_live() RETURNS trigger
@@ -180,7 +182,7 @@ def test_failed_promotion_does_not_retire_the_live_row(conn: object) -> None:
         """
     )
     with pytest.raises(psycopg.Error):
-        promote_model_version(conn, "v-block")
+        promote_model_version(conn, "v-block", approved=True)
     assert get_model_version(conn, "pts-live")["status"] == "live"
     assert get_model_version(conn, "v-block")["status"] == "candidate"
     assert len(list_model_versions(conn, market="pts", status="live")) == 1
