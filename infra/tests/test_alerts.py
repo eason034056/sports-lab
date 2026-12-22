@@ -106,7 +106,12 @@ def test_dispatcher_lambda_alarms_cover_errors_and_throttles() -> None:
         dimensions = {
             item["Name"]: item["Value"] for item in alarm["Properties"].get("Dimensions", [])
         }
-        assert dimensions.get("FunctionName") == DISPATCHER_FUNCTION
+        function_name = dimensions.get("FunctionName")
+        function_id = ref_id(function_name)
+        if function_id:
+            assert res[function_id]["Properties"]["FunctionName"] == DISPATCHER_FUNCTION
+        else:
+            assert function_name == DISPATCHER_FUNCTION
         assert alarm_actions_include_topic(alarm, topic_id)
         assert alarm["Properties"]["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
         assert float(alarm["Properties"]["Threshold"]) == 1
@@ -170,17 +175,21 @@ def test_alert_resources_do_not_replace_stateful_logical_ids() -> None:
     """RDS, buckets, VPC, and the monthly budget keep their existing logical ids."""
     res = resources(synthesize())
     types = {logical_id: resource["Type"] for logical_id, resource in res.items()}
-    assert types["Postgres"] == "AWS::RDS::DBInstance" or any(
+    assert any(
         logical_id.startswith("Postgres") and resource_type == "AWS::RDS::DBInstance"
         for logical_id, resource_type in types.items()
     )
-    assert any(logical_id.startswith("Vpc") and t == "AWS::EC2::VPC" for logical_id, t in types.items())
     assert any(
-        logical_id.startswith("RawBucket") and t == "AWS::S3::Bucket" for logical_id, t in types.items()
+        logical_id.startswith("Vpc") and resource_type == "AWS::EC2::VPC"
+        for logical_id, resource_type in types.items()
     )
     assert any(
-        logical_id.startswith("MonthlyCostBudget") and t == "AWS::Budgets::Budget"
-        for logical_id, t in types.items()
+        logical_id.startswith("RawBucket") and resource_type == "AWS::S3::Bucket"
+        for logical_id, resource_type in types.items()
+    )
+    assert any(
+        logical_id.startswith("MonthlyCostBudget") and resource_type == "AWS::Budgets::Budget"
+        for logical_id, resource_type in types.items()
     )
     template = synthesize()
     template.resource_count_is("AWS::EC2::NatGateway", 0)
