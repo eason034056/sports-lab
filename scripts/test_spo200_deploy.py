@@ -19,6 +19,7 @@ PLACEHOLDER_EMAIL = "alerts@example.com"
 ACCOUNT_ID = "031976263011"
 REGION = "us-east-1"
 DEPLOY_ROLE_ARN = f"arn:aws:iam::{ACCOUNT_ID}:role/GitHubDeployRole"
+GITHUB_SUB = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
 STATEFUL_IDS = (
     "Postgres9DC8BB04",
     "RawBucket0C3EE094",
@@ -188,6 +189,24 @@ def test_deploy_workflow_oidc_guard_image_stack_and_frontend() -> None:
     assert guard_at < deploy_at
 
 
+def test_deploy_job_is_gated_to_master() -> None:
+    data = _load_yaml(DEPLOY_WORKFLOW)
+    assert data["jobs"]["deploy"]["if"] == "github.ref == 'refs/heads/master'"
+
+
+def test_deploy_passes_the_trimmed_alert_email() -> None:
+    text = _read(DEPLOY_WORKFLOW)
+    data = _load_yaml(DEPLOY_WORKFLOW)
+    steps = data["jobs"]["deploy"]["steps"]
+    guard = next(step for step in steps if step.get("id") == "alert_email")
+    assert "tr -d" in guard["run"]
+    assert "GITHUB_OUTPUT" in guard["run"]
+    deploy = next(step for step in steps if step.get("name") == "Deploy SportsLabProd")
+    assert '-c alertEmail="$ALERT_EMAIL"' not in deploy["run"]
+    assert "steps.alert_email.outputs.email" in deploy["run"]
+    assert '-c alertEmail="$ALERT_EMAIL"' not in text
+
+
 def test_ci_node_job_builds_the_static_export() -> None:
     data = _load_yaml(CI_WORKFLOW)
     node = data["jobs"]["node"]
@@ -210,6 +229,10 @@ def test_stack_publishes_deploy_outputs_and_lets_the_role_read_them() -> None:
         if "GitHubDeployRole" in key
     )
     assert role["Properties"].get("RoleName") == "GitHubDeployRole"
+    trust = role["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]
+    assert (
+        trust["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] == GITHUB_SUB
+    )
     statements: list[dict[str, Any]] = []
     for policy in _of_type(res, "AWS::IAM::Policy").values():
         roles = policy["Properties"].get("Roles") or []
@@ -241,6 +264,9 @@ def test_bootstrap_docs_and_task_summary() -> None:
         "uv run pytest",
         "uv run ruff check .",
         "cdk synth",
+        GITHUB_SUB,
+        "create-only",
+        "RoleName",
     ):
         assert needle in summary
     assert not (ROOT / "docs" / "progress.md").exists()

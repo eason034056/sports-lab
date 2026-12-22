@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from aws_cdk import Stack, assertions
 
-GITHUB_SUB = "repo:eason034056/sports-lab:ref:refs/heads/master"
+GITHUB_SUB = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
 OIDC_URL = "https://token.actions.githubusercontent.com"
 DEFAULT_ALERT_EMAIL = "alerts@example.com"
 IMPORTED_OIDC_ARN = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
