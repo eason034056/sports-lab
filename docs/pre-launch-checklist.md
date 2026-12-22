@@ -2,6 +2,24 @@
 
 Account `031976263011`, region `us-east-1`. Check each box in order. The **k6 load test is DEFERRED** until public launch and does not block this checklist.
 
+## 0. Initial bootstrap before master auto-deploy
+
+`GitHubDeployRole` is created by `SportsLabProd`. Complete this once before the first `master` auto-deploy.
+
+- [ ] If needed, run `cdk bootstrap` in account `031976263011`, region `us-east-1`:
+
+```bash
+npx --yes aws-cdk@2.1150.0 bootstrap aws://031976263011/us-east-1
+```
+
+- [ ] Deploy the stack with `cdk deploy SportsLabProd` and a real alert address:
+
+```bash
+npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c alertEmail=<real-email>
+```
+
+- [ ] Set the GitHub repository variable `ALERT_EMAIL` to that same real address. Leave `alerts@example.com` unused.
+
 ## 1. Production schema
 
 - [ ] Read the RDS endpoint from stack output `RdsEndpointAddress`.

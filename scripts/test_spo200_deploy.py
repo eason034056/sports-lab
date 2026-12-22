@@ -170,7 +170,7 @@ def test_deploy_workflow_oidc_guard_image_stack_and_frontend() -> None:
     assert "amazon-ecr-login" in rendered or "amazon-ecr-login" in text
     assert "setup-qemu" in text
     assert "setup-buildx" in text
-    assert "cdk deploy SportsLabProd --require-approval never" in text
+    assert "deploy SportsLabProd --require-approval never" in text
     assert "alertEmail=" in text
     assert "2.1150.0" in text
     assert "pnpm -r build" in text
@@ -178,13 +178,13 @@ def test_deploy_workflow_oidc_guard_image_stack_and_frontend() -> None:
     assert "--delete" in text
     assert "create-invalidation" in text
     assert "/*" in text
-    assert "PipelineRepositoryUri" in text
-    assert "SiteBucketName" in text
-    assert "DistributionId" in text
+    assert "EcrRepositoryUri" in text
+    assert "StaticSiteBucketName" in text
+    assert "CloudFrontDistributionId" in text
     creds_at = text.index("configure-aws-credentials")
     guard_at = text.index(PLACEHOLDER_EMAIL)
     assert guard_at < creds_at
-    deploy_at = text.index("cdk deploy SportsLabProd")
+    deploy_at = text.index("deploy SportsLabProd --require-approval never")
     assert guard_at < deploy_at
 
 
@@ -200,7 +200,7 @@ def test_ci_node_job_builds_the_static_export() -> None:
 def test_stack_publishes_deploy_outputs_and_lets_the_role_read_them() -> None:
     template = _synthesize()
     outputs = template.to_json()["Outputs"]
-    for name in ("PipelineRepositoryUri", "SiteBucketName", "DistributionId"):
+    for name in ("EcrRepositoryUri", "StaticSiteBucketName", "CloudFrontDistributionId"):
         assert name in outputs
         assert outputs[name]["Export"]["Name"] == f"SportsLabProd-{name}"
     res = _resources(template)

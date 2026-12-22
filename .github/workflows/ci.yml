@@ -85,6 +85,9 @@ jobs:
       - name: Run tests
         run: pnpm -r test
 
+      - name: Build static export
+        run: pnpm -r build
+
   data-guard:
     name: data-guard
     runs-on: ubuntu-latest
