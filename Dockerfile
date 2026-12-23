@@ -13,7 +13,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY pyproject.toml uv.lock ./
 COPY packages ./packages
 
-RUN uv sync --frozen --no-dev --package dispatcher \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && uv sync --frozen --no-dev --package dispatcher \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin snapshot \
     && chown -R snapshot:snapshot /app
 

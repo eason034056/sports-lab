@@ -26,8 +26,8 @@ SECRETS_MANAGER_SECRET_MONTH = 0.40
 SECRET_COUNT = 2
 FARGATE_ARM_VCPU_HOUR = 0.03238
 FARGATE_ARM_GB_HOUR = 0.00356
-FARGATE_VCPU = 0.25
-FARGATE_MEMORY_GB = 0.5
+FARGATE_VCPU = 0.5
+FARGATE_MEMORY_GB = 1.0
 FARGATE_TASK_HOURS = 80
 LAMBDA_ESTIMATE_USD = 0.50
 S3_ESTIMATE_USD = 1.00
@@ -132,7 +132,7 @@ def estimate_monthly_cost(cap_usd: float | None = None) -> CostReport:
             "Fargate snapshot recorder",
             round(fargate, 2),
             "estimated",
-            "ARM 0.25 vCPU / 0.5 GB, 80 task-hours",
+            "ARM 0.5 vCPU / 1 GB, 80 task-hours",
         ),
         CostItem("Lambda dispatcher", LAMBDA_ESTIMATE_USD, "estimated", "5 minute schedule"),
         CostItem("S3 four buckets", S3_ESTIMATE_USD, "estimated", "raw, models, public-data, site"),

@@ -4,7 +4,9 @@ The dispatcher starts this command with ``SNAPSHOT_BATCH`` set and does not
 replace the command. Each item is one ``(game_id, tip_utc, point)`` that
 the dispatcher already claimed. An empty or unpublished prop board is a
 completed point. One game's fetch or write error is recorded as ``failed``
-and the rest of the batch still runs.
+and the rest of the batch still runs. After at least one claimed point
+completes, the task refreshes the latest NBA injury PDF, scores those
+points with the live model when one is promoted, and publishes public JSON.
 """
 
 from __future__ import annotations
@@ -206,16 +208,23 @@ def run_from_environment(
             opened_client = BdlClient(resolve_api_key(env, secrets_client=secrets_client))
             client = opened_client
         bucket = env.get("SCHEDULE_BUCKET", "").strip()
-        if s3 is None and bucket:
+        models_bucket = env.get("MODELS_BUCKET", "").strip()
+        public_bucket = env.get("PUBLIC_DATA_BUCKET", "").strip()
+        if s3 is None and (bucket or models_bucket or public_bucket):
             s3 = _s3_client()
+        clock = now or datetime.now(UTC)
         outcomes = run_claimed_snapshots(
             conn,
             client,
             jobs,
-            now=now or datetime.now(UTC),
+            now=clock,
             s3=s3,
             bucket=bucket,
         )
+        if any(item.status == "completed" for item in outcomes):
+            from dispatcher.pregame import run_pregame_steps
+
+            run_pregame_steps(conn, env, outcomes, now=clock, s3=s3)
     finally:
         if opened_client is not None:
             opened_client.close()
