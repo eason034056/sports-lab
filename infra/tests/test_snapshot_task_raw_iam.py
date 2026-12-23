@@ -198,7 +198,13 @@ def test_snapshot_task_role_lists_only_needed_raw_prefixes() -> None:
     res = _resources(_template())
     bucket_id = _raw_bucket_id(res)
     statements = _statements_for_role(res, _snapshot_task_role_id(res))
-    list_statements = _list_bucket_statements(statements)
+    list_statements = [
+        statement
+        for statement in _list_bucket_statements(statements)
+        if any(
+            _is_bucket_arn(resource, bucket_id) for resource in _as_list(statement.get("Resource"))
+        )
+    ]
     assert list_statements
     covered: set[str] = set()
     for statement in list_statements:
@@ -265,7 +271,9 @@ def test_snapshot_task_role_raw_access_stays_least_privilege() -> None:
                     ODDS_RAW_OBJECT_PREFIX,
                     ODDS_DELTA_OBJECT_PREFIX,
                 }
-        if "s3:ListBucket" in actions:
+        if "s3:ListBucket" in actions and any(
+            _is_bucket_arn(resource, bucket_id) for resource in _as_list(statement.get("Resource"))
+        ):
             assert statement.get("Condition")
             prefixes = _list_prefixes(statement)
             assert prefixes

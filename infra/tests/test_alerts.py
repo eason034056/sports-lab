@@ -128,8 +128,9 @@ def test_dispatcher_schedule_failed_invocations_alarm() -> None:
         if alarm["Properties"].get("Namespace") == "AWS/Events"
         and alarm["Properties"].get("MetricName") == "FailedInvocations"
     ]
-    assert len(alarms) == 1
-    assert alarm_actions_include_topic(alarms[0], topic_id)
+    assert len(alarms) == 2
+    for alarm in alarms:
+        assert alarm_actions_include_topic(alarm, topic_id)
 
 
 def test_cli_pipeline_failure_alarms_use_custom_metrics() -> None:
@@ -235,7 +236,7 @@ def test_alert_resources_do_not_replace_stateful_logical_ids() -> None:
     template = synthesize()
     template.resource_count_is("AWS::EC2::NatGateway", 0)
     template.resource_count_is("AWS::EC2::VPCEndpoint", 0)
-    template.resource_count_is("AWS::Logs::LogGroup", 0)
+    template.resource_count_is("AWS::Logs::LogGroup", 1)
     template.resource_count_is("AWS::S3::Bucket", 4)
     template.resource_count_is("AWS::RDS::DBInstance", 1)
     template.resource_count_is("AWS::Budgets::Budget", 1)
