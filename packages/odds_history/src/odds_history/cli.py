@@ -317,8 +317,12 @@ def _cmd_import(args, env: Mapping[str, str]) -> int:
     except SourceNotFoundError as exc:
         print(f"ERROR: source not found: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    print(f"snapshots: {len(result.batch.snapshots)}")
-    print(f"observations: {len(result.batch.observations)}")
+    snapshots = len(result.batch.snapshots) if result.batch.snapshots else result.snapshot_count
+    observations = (
+        len(result.batch.observations) if result.batch.observations else result.observation_count
+    )
+    print(f"snapshots: {snapshots}")
+    print(f"observations: {observations}")
     print(f"inserted: {result.insert.inserted}")
     print(f"already stored: {result.insert.already_stored}")
     print(f"unmapped events: {len(result.batch.unmapped_events)}")
