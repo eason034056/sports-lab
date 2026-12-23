@@ -1,16 +1,20 @@
 """Fetch one official NBA injury-report PDF and archive it.
 
-The league publishes a file at
-``https://ak-static.cms.nba.com/referee/injury/Injury-Report_YYYY-MM-DD_HHMMAM.pdf``
-(or ``PM``). ``HH`` is the Eastern hour on a 12-hour clock, from 01 to 12,
-and ``MM`` is the minute. Slots are every 15 minutes.
+The league publishes files at ``https://ak-static.cms.nba.com/referee/injury/``.
+Through ``2025-12-21`` the name is ``Injury-Report_YYYY-MM-DD_HHAM.pdf`` or
+``HHPM.pdf``, and slots are hourly. Starting ``2025-12-22`` the name is
+``Injury-Report_YYYY-MM-DD_HH_MMAM.pdf`` or ``HH_MMPM.pdf``, and slots are
+every 15 minutes. ``HH`` is the Eastern hour on a 12-hour clock, from 01 to
+12. ``MM`` is the minute.
 
 Given a timestamp ``T``, this module requests only the slot at or before
 ``T``. A 403 or 404 means that slot was not published. The walk then steps
 backward in UTC, up to 24 hours, and formats each instant in
 ``America/New_York``. Stepping in UTC keeps the spring-forward gap from
 raising and keeps the repeated fall-back hour from requesting the same URL
-twice. The first published file is stored. Later slots are not requested.
+twice. A lookback that crosses ``2025-12-22`` uses 15-minute slots on the
+new side and hourly slots on the old side. The first published file is
+stored. Later slots are not requested.
 
 Raw bytes go to the raw bucket at
 ``nba/injury-reports/YYYY/MM/DD/<filename>``, using the Eastern calendar
@@ -28,7 +32,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -39,8 +43,10 @@ from ingest.schedule import path_inside_repository
 
 ET = ZoneInfo("America/New_York")
 BASE_URL = "https://ak-static.cms.nba.com/referee/injury/"
+FILENAME_TRANSITION = date(2025, 12, 22)
 SLOT_MINUTES = 15
 SLOT = timedelta(minutes=SLOT_MINUTES)
+LEGACY_SLOT = timedelta(hours=1)
 LOOKBACK = timedelta(hours=24)
 MIN_REQUEST_INTERVAL = 1.0
 ARCHIVED_PARSE_STATUS = "ok"
@@ -94,11 +100,18 @@ def _as_et(instant: datetime) -> datetime:
     return _as_utc(instant).astimezone(ET)
 
 
-def _clock_label(et: datetime) -> str:
-    """Format an Eastern time as ``HHMMAM`` or ``HHMMPM``.
+def _uses_current_filename(et: datetime) -> bool:
+    """True when ``et`` falls on or after the underscored-minute filename date."""
+    return et.date() >= FILENAME_TRANSITION
 
-    Hour 0 and hour 12 are both written as 12. ``%p`` is not used, because
-    that token follows the process locale.
+
+def _clock_label(et: datetime) -> str:
+    """Format an Eastern time as the filename clock for that calendar date.
+
+    Through the day before ``FILENAME_TRANSITION`` the label is ``HHAM`` or
+    ``HHPM``. From that date on it is ``HH_MMAM`` or ``HH_MMPM``. Hour 0 and
+    hour 12 are both written as 12. ``%p`` is not used, because that token
+    follows the process locale.
     """
     hour = et.hour
     if hour == 0:
@@ -109,11 +122,13 @@ def _clock_label(et: datetime) -> str:
         hour12, suffix = 12, "PM"
     else:
         hour12, suffix = hour - 12, "PM"
-    return f"{hour12:02d}{et.minute:02d}{suffix}"
+    if _uses_current_filename(et):
+        return f"{hour12:02d}_{et.minute:02d}{suffix}"
+    return f"{hour12:02d}{suffix}"
 
 
 def injury_report_filename(instant: datetime) -> str:
-    """Return ``Injury-Report_YYYY-MM-DD_HHMMAM.pdf`` for ``instant`` in Eastern time."""
+    """Return the official NBA filename for ``instant`` in Eastern time."""
     et = _as_et(instant)
     return f"Injury-Report_{et:%Y-%m-%d}_{_clock_label(et)}.pdf"
 
@@ -130,19 +145,42 @@ def injury_report_s3_key(instant: datetime) -> str:
 
 
 def _floor_slot(utc: datetime) -> datetime:
-    """Drop seconds and move back to the previous 15-minute UTC boundary."""
+    """Drop seconds and move back to the published slot at or before ``utc``.
+
+    Dates before ``FILENAME_TRANSITION`` floor to the hour. Later dates floor
+    to 15 minutes. Eastern offsets are whole hours, so flooring the UTC
+    minute matches the Eastern clock.
+    """
     trimmed = utc.replace(second=0, microsecond=0)
-    minute = (trimmed.minute // SLOT_MINUTES) * SLOT_MINUTES
-    return trimmed.replace(minute=minute)
+    if _uses_current_filename(trimmed.astimezone(ET)):
+        minute = (trimmed.minute // SLOT_MINUTES) * SLOT_MINUTES
+        return trimmed.replace(minute=minute)
+    return trimmed.replace(minute=0)
+
+
+def _previous_slot(cursor: datetime) -> datetime:
+    """Return the next older published slot.
+
+    A 15-minute step that lands on a date before ``FILENAME_TRANSITION`` is
+    floored to that hour, so the walk does not request unpublished quarter
+    hours from the legacy era.
+    """
+    if _uses_current_filename(cursor.astimezone(ET)):
+        previous = cursor - SLOT
+        if not _uses_current_filename(previous.astimezone(ET)):
+            return previous.replace(minute=0, second=0, microsecond=0)
+        return previous
+    return cursor - LEGACY_SLOT
 
 
 def candidate_slots(target: datetime) -> list[datetime]:
     """Return UTC instants from ``target`` back through 24 hours, newest first.
 
-    The first instant is ``target`` floored to 15 minutes. Each later instant
-    is 15 minutes earlier. A URL that was already produced (the repeated
-    Eastern hour after a fall-back) is left out, so the same file is not
-    requested twice. Nothing older than 24 hours is included.
+    The first instant is ``target`` floored to the slot width for that
+    Eastern date. Each later instant is the previous published slot. A URL
+    that was already produced (the repeated Eastern hour after a fall-back)
+    is left out, so the same file is not requested twice. Nothing older than
+    24 hours is included.
     """
     start = _floor_slot(_as_utc(target))
     earliest = start - LOOKBACK
@@ -154,7 +192,7 @@ def candidate_slots(target: datetime) -> list[datetime]:
         if url not in seen:
             seen.add(url)
             slots.append(cursor)
-        cursor -= SLOT
+        cursor = _previous_slot(cursor)
     return slots
 
 

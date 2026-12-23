@@ -537,7 +537,7 @@ class _DatabaseFailure(Exception):
 class _OneSlotClient:
     """HTTP view of one injury-report URL.
 
-    ``fetch_injury_report`` walks every 15-minute slot in a 24-hour window.
+    ``fetch_injury_report`` walks every published slot in a 24-hour window.
     The backfill walks that window itself and remembers each URL, so this
     client performs a real GET only for ``url``. An older slot answers as
     unpublished and does not sleep or open a socket. The fetcher then stores

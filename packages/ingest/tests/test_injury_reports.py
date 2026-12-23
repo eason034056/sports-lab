@@ -103,16 +103,16 @@ def _fetch(
 def test_filename_uses_eastern_12_hour_clock() -> None:
     """HH is 01-12, MM is always two digits, and 12AM/12PM do not roll to 00."""
     cases = {
-        datetime(2026, 1, 15, 0, 0, tzinfo=ET): "Injury-Report_2026-01-15_1200AM.pdf",
-        datetime(2026, 1, 15, 0, 15, tzinfo=ET): "Injury-Report_2026-01-15_1215AM.pdf",
-        datetime(2026, 1, 15, 1, 0, tzinfo=ET): "Injury-Report_2026-01-15_0100AM.pdf",
-        datetime(2026, 1, 15, 9, 5, tzinfo=ET): "Injury-Report_2026-01-15_0905AM.pdf",
-        datetime(2026, 1, 15, 11, 45, tzinfo=ET): "Injury-Report_2026-01-15_1145AM.pdf",
-        datetime(2026, 1, 15, 12, 0, tzinfo=ET): "Injury-Report_2026-01-15_1200PM.pdf",
-        datetime(2026, 1, 15, 12, 15, tzinfo=ET): "Injury-Report_2026-01-15_1215PM.pdf",
-        datetime(2026, 1, 15, 12, 30, tzinfo=ET): "Injury-Report_2026-01-15_1230PM.pdf",
-        datetime(2026, 1, 15, 13, 0, tzinfo=ET): "Injury-Report_2026-01-15_0100PM.pdf",
-        datetime(2026, 1, 15, 23, 45, tzinfo=ET): "Injury-Report_2026-01-15_1145PM.pdf",
+        datetime(2026, 1, 15, 0, 0, tzinfo=ET): "Injury-Report_2026-01-15_12_00AM.pdf",
+        datetime(2026, 1, 15, 0, 15, tzinfo=ET): "Injury-Report_2026-01-15_12_15AM.pdf",
+        datetime(2026, 1, 15, 1, 0, tzinfo=ET): "Injury-Report_2026-01-15_01_00AM.pdf",
+        datetime(2026, 1, 15, 9, 5, tzinfo=ET): "Injury-Report_2026-01-15_09_05AM.pdf",
+        datetime(2026, 1, 15, 11, 45, tzinfo=ET): "Injury-Report_2026-01-15_11_45AM.pdf",
+        datetime(2026, 1, 15, 12, 0, tzinfo=ET): "Injury-Report_2026-01-15_12_00PM.pdf",
+        datetime(2026, 1, 15, 12, 15, tzinfo=ET): "Injury-Report_2026-01-15_12_15PM.pdf",
+        datetime(2026, 1, 15, 12, 30, tzinfo=ET): "Injury-Report_2026-01-15_12_30PM.pdf",
+        datetime(2026, 1, 15, 13, 0, tzinfo=ET): "Injury-Report_2026-01-15_01_00PM.pdf",
+        datetime(2026, 1, 15, 23, 45, tzinfo=ET): "Injury-Report_2026-01-15_11_45PM.pdf",
     }
     for instant, name in cases.items():
         assert injury_report_filename(instant) == name
@@ -124,9 +124,9 @@ def test_s3_key_uses_the_eastern_calendar_date() -> None:
     noon = datetime(2026, 1, 15, 17, 0, tzinfo=UTC)
     late = datetime(2026, 1, 15, 4, 45, tzinfo=UTC)
     assert injury_report_s3_key(noon) == (
-        "nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_1200PM.pdf"
+        "nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_12_00PM.pdf"
     )
-    assert injury_report_filename(late) == "Injury-Report_2026-01-14_1145PM.pdf"
+    assert injury_report_filename(late) == "Injury-Report_2026-01-14_11_45PM.pdf"
     assert injury_report_s3_key(late).startswith("nba/injury-reports/2026/01/14/")
 
 
@@ -149,23 +149,25 @@ def test_slots_floor_to_the_current_quarter_hour_and_stop_at_24h() -> None:
     assert earliest - SLOT not in slots
     assert len(slots) == 97
     assert all(slots[index] > slots[index + 1] for index in range(len(slots) - 1))
-    assert injury_report_filename(slots[0]) == "Injury-Report_2026-06-15_0200PM.pdf"
+    assert injury_report_filename(slots[0]) == "Injury-Report_2026-06-15_02_00PM.pdf"
 
 
 def test_spring_forward_skips_the_missing_hour_without_a_gap_in_real_slots() -> None:
     """2026-03-08 02:00 ET does not exist. The UTC walk goes from 03:00 EDT back to 01:45 EST."""
     target = datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
     names = [_stamp(injury_report_url(slot)) for slot in candidate_slots(target)]
-    assert names[0] == "Injury-Report_2026-03-08_0330AM.pdf"
-    gap = names.index("Injury-Report_2026-03-08_0300AM.pdf")
-    assert names[gap + 1] == "Injury-Report_2026-03-08_0145AM.pdf"
-    march_8_hours = [name.split("_")[-1][:2] for name in names if "2026-03-08_" in name]
+    assert names[0] == "Injury-Report_2026-03-08_03_30AM.pdf"
+    gap = names.index("Injury-Report_2026-03-08_03_00AM.pdf")
+    assert names[gap + 1] == "Injury-Report_2026-03-08_01_45AM.pdf"
+    march_8_hours = [
+        name.split("_")[2] for name in names if name.startswith("Injury-Report_2026-03-08_")
+    ]
     assert "02" not in march_8_hours
-    assert names[-1] == "Injury-Report_2026-03-07_0230AM.pdf"
+    assert names[-1] == "Injury-Report_2026-03-07_02_30AM.pdf"
     gap_time = datetime(2026, 3, 8, 2, 30, tzinfo=ET)
-    assert injury_report_filename(gap_time) == "Injury-Report_2026-03-08_0330AM.pdf"
+    assert injury_report_filename(gap_time) == "Injury-Report_2026-03-08_03_30AM.pdf"
     assert injury_report_filename(candidate_slots(gap_time)[0]) == (
-        "Injury-Report_2026-03-08_0330AM.pdf"
+        "Injury-Report_2026-03-08_03_30AM.pdf"
     )
 
 
@@ -175,16 +177,16 @@ def test_fall_back_repeats_the_wall_clock_once_and_does_not_loop() -> None:
     slots = candidate_slots(target)
     names = [_stamp(injury_report_url(slot)) for slot in slots]
     assert slots[0] == target
-    assert names[0] == "Injury-Report_2026-11-01_0130AM.pdf"
+    assert names[0] == "Injury-Report_2026-11-01_01_30AM.pdf"
     for name in (
-        "Injury-Report_2026-11-01_0130AM.pdf",
-        "Injury-Report_2026-11-01_0115AM.pdf",
-        "Injury-Report_2026-11-01_0100AM.pdf",
-        "Injury-Report_2026-11-01_0145AM.pdf",
+        "Injury-Report_2026-11-01_01_30AM.pdf",
+        "Injury-Report_2026-11-01_01_15AM.pdf",
+        "Injury-Report_2026-11-01_01_00AM.pdf",
+        "Injury-Report_2026-11-01_01_45AM.pdf",
     ):
         assert names.count(name) == 1
-    first_0100 = names.index("Injury-Report_2026-11-01_0100AM.pdf")
-    first_0145 = names.index("Injury-Report_2026-11-01_0145AM.pdf")
+    first_0100 = names.index("Injury-Report_2026-11-01_01_00AM.pdf")
+    first_0145 = names.index("Injury-Report_2026-11-01_01_45AM.pdf")
     assert first_0100 < first_0145
     assert len(names) == len(set(names))
     assert all(slot >= target - DAY for slot in slots)
@@ -197,10 +199,10 @@ def test_exact_slot_is_archived_and_upserted(conn: object) -> None:
     target = datetime(2026, 1, 15, 17, 0, tzinfo=UTC)
     result, s3, requested, sleeps = _fetch(conn, _pdf_handler(PDF), target)
     assert result.status == "ok"
-    assert result.url == BASE + "Injury-Report_2026-01-15_1200PM.pdf"
+    assert result.url == BASE + "Injury-Report_2026-01-15_12_00PM.pdf"
     assert result.published_at_et == target
     assert result.sha256 == hashlib.sha256(PDF).hexdigest()
-    assert result.s3_key == ("nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_1200PM.pdf")
+    assert result.s3_key == ("nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_12_00PM.pdf")
     assert result.parse_status == "ok"
     assert sleeps == []
     assert [url for url, _moment in requested] == [result.url]
@@ -231,7 +233,7 @@ def test_exact_slot_is_archived_and_upserted(conn: object) -> None:
 def test_fallback_stops_at_the_first_published_slot(conn: object) -> None:
     """403 is missing. The next earlier slot is fetched once. The rest of the day is not scanned."""
     target = datetime(2026, 6, 15, 18, 0, tzinfo=UTC)
-    wanted = BASE + "Injury-Report_2026-06-15_0130PM.pdf"
+    wanted = BASE + "Injury-Report_2026-06-15_01_30PM.pdf"
 
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == wanted:
@@ -241,15 +243,15 @@ def test_fallback_stops_at_the_first_published_slot(conn: object) -> None:
     result, s3, requested, sleeps = _fetch(conn, handler, target)
     urls = [url for url, _moment in requested]
     assert urls == [
-        BASE + "Injury-Report_2026-06-15_0200PM.pdf",
-        BASE + "Injury-Report_2026-06-15_0145PM.pdf",
+        BASE + "Injury-Report_2026-06-15_02_00PM.pdf",
+        BASE + "Injury-Report_2026-06-15_01_45PM.pdf",
         wanted,
     ]
-    assert urls.count(BASE + "Injury-Report_2026-06-15_0200PM.pdf") == 1
+    assert urls.count(BASE + "Injury-Report_2026-06-15_02_00PM.pdf") == 1
     assert result.status == "ok"
     assert result.url == wanted
     assert result.published_at_et == datetime(2026, 6, 15, 17, 30, tzinfo=UTC)
-    assert result.s3_key.endswith("Injury-Report_2026-06-15_0130PM.pdf")
+    assert result.s3_key.endswith("Injury-Report_2026-06-15_01_30PM.pdf")
     assert len(s3.calls) == 1
     assert sleeps
     assert all(pause >= 1.0 for pause in sleeps)
@@ -265,7 +267,7 @@ def test_server_error_does_not_skip_ahead_to_an_older_file(conn: object) -> None
     target = datetime(2026, 6, 15, 18, 0, tzinfo=UTC)
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if str(request.url).endswith("0200PM.pdf"):
+        if str(request.url).endswith("02_00PM.pdf"):
             return httpx.Response(500)
         return httpx.Response(200, content=PDF)
 
@@ -279,14 +281,14 @@ def test_server_error_does_not_skip_ahead_to_an_older_file(conn: object) -> None
 def test_not_found_is_missing_and_the_window_ends_at_24h(conn: object) -> None:
     """404 and 403 both mean unpublished. The slot 24h back is tried; the one before it is not."""
     target = datetime(2026, 6, 15, 18, 0, tzinfo=UTC)
-    earliest = BASE + "Injury-Report_2026-06-14_0200PM.pdf"
-    too_old = BASE + "Injury-Report_2026-06-14_0145PM.pdf"
+    earliest = BASE + "Injury-Report_2026-06-14_02_00PM.pdf"
+    too_old = BASE + "Injury-Report_2026-06-14_01_45PM.pdf"
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == earliest:
             return httpx.Response(200, content=PDF)
-        if url.endswith("0145PM.pdf") and "2026-06-15" in url:
+        if url.endswith("01_45PM.pdf") and "2026-06-15" in url:
             return httpx.Response(404)
         return httpx.Response(403)
 
@@ -350,7 +352,7 @@ def test_existing_local_file_is_not_used_as_a_cache(conn: object, tmp_path: Path
     target = datetime(2026, 1, 15, 17, 0, tzinfo=UTC)
     out = tmp_path / "injury"
     out.mkdir()
-    stale = out / "Injury-Report_2026-01-15_1200PM.pdf"
+    stale = out / "Injury-Report_2026-01-15_12_00PM.pdf"
     stale.write_bytes(b"stale-local-bytes")
     result, _s3, requested, _sleeps = _fetch(conn, _pdf_handler(PDF), target, local_dir=out)
     assert len(requested) == 1
@@ -415,7 +417,7 @@ def test_cli_fetches_without_a_bdl_key_and_refuses_a_repo_path(
         commit=False,
     )
     assert code == 0
-    assert (out / "Injury-Report_2026-01-15_1200PM.pdf").read_bytes() == PDF
+    assert (out / "Injury-Report_2026-01-15_12_00PM.pdf").read_bytes() == PDF
     assert s3.calls[0]["Bucket"] == "raw-bucket"
     stored = conn.execute("SELECT count(*) AS n FROM injury_reports").fetchone()  # type: ignore[attr-defined]
     assert stored["n"] == 1

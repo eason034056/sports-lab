@@ -78,6 +78,11 @@ def _s3_key(day: date, filename: str) -> str:
     return f"nba/injury-reports/{day:%Y}/{day:%m}/{day:%d}/{filename}"
 
 
+def _clock(name: str) -> str:
+    """Return the HH / HH_MM clock token from an injury-report filename."""
+    return name.removesuffix(".pdf").split("_", 2)[-1]
+
+
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -160,29 +165,48 @@ def test_legacy_slots_are_hourly_and_cover_the_24h_window() -> None:
     assert names[0] == "Injury-Report_2025-12-21_05PM.pdf"
     assert names[-1] == "Injury-Report_2025-12-20_05PM.pdf"
     assert all(name.endswith(("AM.pdf", "PM.pdf")) for name in names)
-    assert all("_" not in name.rsplit("_", 1)[-1] for name in names)
+    assert all("_" not in _clock(name) for name in names)
     quarter_hour_slots = candidate_slots(_et(date(2026, 6, 15), 14, 0))
     assert len(slots) * 4 - 3 == len(quarter_hour_slots)
 
 
 def test_current_slots_are_every_15_minutes() -> None:
-    """On and after 2025-12-22, candidate_slots keeps the 15-minute grid."""
-    for day in (date(2025, 12, 22), date(2026, 12, 22)):
-        target = _et(day, 17, 7)
-        slots = candidate_slots(target)
-        start = _et(day, 17, 0).astimezone(UTC)
-        earliest = start - DAY
-        assert slots[0] == start
-        assert slots[-1] == earliest
-        assert earliest - QUARTER not in slots
-        assert len(slots) == 97
-        assert all(slot.astimezone(ET).minute % 15 == 0 for slot in slots)
-        names = [injury_report_filename(slot) for slot in slots]
-        assert names[0] == f"Injury-Report_{day.isoformat()}_05_00PM.pdf"
-        previous = day - timedelta(days=1)
-        if previous >= TRANSITION:
-            assert names[-1] == f"Injury-Report_{previous.isoformat()}_05_00PM.pdf"
-        assert all("_" in name.rsplit("_", 1)[-1] for name in names)
+    """When the whole 24h window is on or after 2025-12-22, slots stay on the 15-minute grid."""
+    day = date(2026, 12, 22)
+    target = _et(day, 17, 7)
+    slots = candidate_slots(target)
+    start = _et(day, 17, 0).astimezone(UTC)
+    earliest = start - DAY
+    assert slots[0] == start
+    assert slots[-1] == earliest
+    assert earliest - QUARTER not in slots
+    assert len(slots) == 97
+    assert all(slot.astimezone(ET).minute % 15 == 0 for slot in slots)
+    names = [injury_report_filename(slot) for slot in slots]
+    assert names[0] == "Injury-Report_2026-12-22_05_00PM.pdf"
+    assert names[-1] == "Injury-Report_2026-12-21_05_00PM.pdf"
+    assert all("_" in _clock(name) for name in names)
+
+
+def test_transition_day_lookback_mixes_quarter_hour_and_hourly_slots() -> None:
+    """2025-12-22 still uses 15-minute slots, and the prior day stays hourly."""
+    target = _et(date(2025, 12, 22), 17, 7)
+    slots = candidate_slots(target)
+    start = _et(date(2025, 12, 22), 17, 0).astimezone(UTC)
+    earliest = start - DAY
+    assert slots[0] == start
+    assert slots[-1] == earliest
+    names = [injury_report_filename(slot) for slot in slots]
+    assert names[0] == "Injury-Report_2025-12-22_05_00PM.pdf"
+    assert names[-1] == "Injury-Report_2025-12-21_05PM.pdf"
+    current = [slot for slot in slots if slot.astimezone(ET).date() >= TRANSITION]
+    legacy = [slot for slot in slots if slot.astimezone(ET).date() < TRANSITION]
+    assert len(current) == 69
+    assert len(legacy) == 7
+    assert all(slot.astimezone(ET).minute % 15 == 0 for slot in current)
+    assert all(slot.astimezone(ET).minute == 0 for slot in legacy)
+    assert all("_" in _clock(injury_report_filename(slot)) for slot in current)
+    assert all("_" not in _clock(injury_report_filename(slot)) for slot in legacy)
 
 
 def test_lookback_across_the_transition_switches_slot_width_and_filename() -> None:
@@ -227,8 +251,8 @@ def test_backfill_urls_follow_the_same_filename_eras() -> None:
         assert legacy_url.startswith(BASE + "Injury-Report_")
         assert current_url.startswith(BASE + "Injury-Report_")
         assert legacy_url.endswith(("AM.pdf", "PM.pdf"))
-        assert "_" not in legacy_url.rsplit("_", 1)[-1]
-        assert "_" in current_url.rsplit("_", 1)[-1]
+        assert "_" not in _clock(legacy_url.rsplit("/", 1)[-1])
+        assert "_" in _clock(current_url.rsplit("/", 1)[-1])
         assert "0500" not in legacy_url
         assert "0500" not in current_url
 
