@@ -355,6 +355,41 @@ def test_daily_job_is_excluded_from_the_lambda_asset() -> None:
     assert found_dispatcher
 
 
+def test_daily_morning_schedule_failed_invocations_alarm() -> None:
+    """A failed EventBridge invoke of the daily morning rule raises an alarm."""
+    res = _resources(_template())
+    daily_rules = [
+        (logical_id, resource)
+        for logical_id, resource in _of_type(res, "AWS::Events::Rule").items()
+        if resource["Properties"].get("ScheduleExpression") == DAILY_CRON
+    ]
+    assert len(daily_rules) == 1
+    daily_id, _rule = daily_rules[0]
+    assert daily_id.startswith("DailyMorningPipelineSchedule")
+    alarms = [
+        alarm
+        for alarm in _of_type(res, "AWS::CloudWatch::Alarm").values()
+        if alarm["Properties"].get("Namespace") == "AWS/Events"
+        and alarm["Properties"].get("MetricName") == "FailedInvocations"
+        and daily_id in json.dumps(alarm["Properties"].get("Dimensions"))
+    ]
+    assert len(alarms) == 1
+    alarm = alarms[0]
+    topic_ids = [
+        logical_id
+        for logical_id, resource in _of_type(res, "AWS::SNS::Topic").items()
+        if resource["Properties"].get("TopicName") == "sports-lab-alerts"
+    ]
+    assert len(topic_ids) == 1
+    actions = alarm["Properties"].get("AlarmActions") or []
+    assert any(_ref_id(action) == topic_ids[0] for action in actions)
+    assert alarm["Properties"]["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
+    assert float(alarm["Properties"]["Threshold"]) == 1
+    assert alarm["Properties"].get("TreatMissingData") == "notBreaching"
+    assert alarm["Properties"].get("Period") == 300
+    assert alarm["Properties"].get("Statistic") == "Sum"
+
+
 def test_snapshot_task_failure_rule_still_covers_the_cluster() -> None:
     """A stopped non-zero task on the snapshot cluster still notifies SNS."""
     res = _resources(_template())
