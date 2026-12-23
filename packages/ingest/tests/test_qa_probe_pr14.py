@@ -39,8 +39,8 @@ ONE = build_injury_pdf(
         )
     ]
 )
-FALLBACK_EARLY = datetime(2021, 11, 7, 5, 30, tzinfo=UTC)
-FALLBACK_LATE = datetime(2021, 11, 7, 6, 30, tzinfo=UTC)
+FALLBACK_EARLY = datetime(2021, 11, 7, 5, 0, tzinfo=UTC)
+FALLBACK_LATE = datetime(2021, 11, 7, 6, 0, tzinfo=UTC)
 TARGET_EARLY = datetime(2021, 11, 7, 5, 40, tzinfo=UTC)
 TARGET_LATE = datetime(2021, 11, 7, 6, 40, tzinfo=UTC)
 
@@ -249,7 +249,7 @@ def test_parse_database_error_rolls_back_to_savepoint(conn: object, tmp_path: Pa
 
 
 def test_resume_keeps_fallback_published_at(conn: object, tmp_path: Path) -> None:
-    """A resumed 06:40 UTC snapshot reuses the PDF stored at 05:30 UTC."""
+    """A resumed 06:40 UTC snapshot reuses the PDF stored at 05:00 UTC."""
     _seed_roster(conn)
     _insert_game(conn, 1, "2021-22", TARGET_EARLY + timedelta(hours=1))
     shared = injury_report_url(FALLBACK_EARLY)
@@ -304,7 +304,7 @@ def test_resume_keeps_fallback_published_at(conn: object, tmp_path: Path) -> Non
 
 
 def test_later_fallback_reuses_row_after_earlier_404(conn: object, tmp_path: Path) -> None:
-    """A 404 at 05:40 UTC does not hide the 06:30 UTC row from 06:40 UTC."""
+    """A 404 at 05:40 UTC does not hide the 06:00 UTC row from 06:40 UTC."""
     _seed_roster(conn)
     _insert_game(conn, 1, "2021-22", TARGET_EARLY + timedelta(hours=1))
     _insert_game(conn, 2, "2021-22", TARGET_LATE + timedelta(hours=1))
