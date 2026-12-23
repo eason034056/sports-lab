@@ -624,3 +624,7 @@ def _add_publish_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, help="write schedule.json to this path")
     parser.add_argument("--s3-bucket", help="publish schedule.json to this bucket")
     parser.add_argument("--s3-key", default="schedule.json")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

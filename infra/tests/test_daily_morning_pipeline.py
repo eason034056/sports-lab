@@ -395,7 +395,7 @@ def _fargate_security_group_id(res: dict[str, Any]) -> str:
     matches = [
         logical_id
         for logical_id, resource in _of_type(res, "AWS::EC2::SecurityGroup").items()
-        if "Fargate" in str(resource["Properties"].get("GroupDescription", ""))
+        if str(resource["Properties"].get("GroupDescription", "")).startswith("Fargate pipeline")
     ]
     assert len(matches) == 1
     return matches[0]

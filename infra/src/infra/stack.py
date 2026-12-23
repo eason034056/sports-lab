@@ -44,6 +44,7 @@ from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_rds as rds
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_secretsmanager as secretsmanager
@@ -770,6 +771,43 @@ class SportsLabStack(Stack):
                 resources=[bdl_secret.ref],
             )
         )
+        models = buckets["models"]
+        public_data = buckets["public-data"]
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadModelObjects",
+                actions=["s3:GetObject"],
+                resources=[models.arn_for_objects("*")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ListModelsBucket",
+                actions=["s3:ListBucket"],
+                resources=[models.bucket_arn],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadWritePublicDataObjects",
+                actions=["s3:GetObject", "s3:PutObject"],
+                resources=[public_data.arn_for_objects("*")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ListPublicDataBucket",
+                actions=["s3:ListBucket"],
+                resources=[public_data.bucket_arn],
+            )
+        )
+        snapshot_logs = logs.LogGroup(
+            self,
+            "SnapshotLogGroup",
+            log_group_name="/ecs/sports-lab-snapshot",
+            retention=logs.RetentionDays.TWO_WEEKS,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
         task_definition = ecs.FargateTaskDefinition(
             self,
             "SnapshotTaskDefinition",
@@ -788,10 +826,16 @@ class SportsLabStack(Stack):
             container_name="snapshot",
             image=ecs.ContainerImage.from_ecr_repository(repository, "latest"),
             command=["python", "-m", "dispatcher.snapshot_task"],
+            logging=ecs.LogDrivers.aws_logs(
+                stream_prefix="snapshot",
+                log_group=snapshot_logs,
+            ),
             environment={
                 "BDL_API_KEY_SECRET": "sports-lab/bdl-api-key",
                 "RDS_SECRET_ID": "sports-lab/rds/credentials",
                 "SCHEDULE_BUCKET": raw.bucket_name,
+                "MODELS_BUCKET": models.bucket_name,
+                "PUBLIC_DATA_BUCKET": public_data.bucket_name,
             },
         )
         dispatcher_role = iam.Role(
@@ -863,6 +907,7 @@ class SportsLabStack(Stack):
                     "**/rds_sync.py",
                     "**/live_lines.py",
                     "**/snapshot_task.py",
+                    "**/daily_job.py",
                     "**/__pycache__/**",
                     "**/*.pyc",
                 ],
@@ -889,6 +934,27 @@ class SportsLabStack(Stack):
             description="Dispatch due snapshot points every 5 minutes.",
         )
         rule.add_target(targets.LambdaFunction(function))
+        daily_rule = events.Rule(
+            self,
+            "DailyMorningPipelineSchedule",
+            schedule=events.Schedule.cron(minute="0", hour="13"),
+            description="Run the daily morning pipeline at 13:00 UTC.",
+        )
+        daily_rule.add_target(
+            targets.EcsTask(
+                cluster=cluster,
+                task_definition=task_definition,
+                subnet_selection=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PUBLIC),
+                security_groups=[fargate_sg],
+                assign_public_ip=True,
+                container_overrides=[
+                    targets.ContainerOverride(
+                        container_name="snapshot",
+                        command=["python", "-m", "dispatcher.daily_job"],
+                    )
+                ],
+            )
+        )
         CfnOutput(
             self,
             "SnapshotDispatcherFunctionName",

@@ -148,7 +148,6 @@ def test_cost_traps_are_absent(template: assertions.Template) -> None:
         "AWS::EC2::EIP",
         "AWS::EC2::Instance",
         "AWS::EC2::VPCEndpoint",
-        "AWS::Logs::LogGroup",
         "AWS::KMS::Key",
         "AWS::RDS::DBCluster",
         "AWS::RDS::DBInstanceReadReplica",

@@ -235,7 +235,7 @@ def test_alert_resources_do_not_replace_stateful_logical_ids() -> None:
     template = synthesize()
     template.resource_count_is("AWS::EC2::NatGateway", 0)
     template.resource_count_is("AWS::EC2::VPCEndpoint", 0)
-    template.resource_count_is("AWS::Logs::LogGroup", 0)
+    template.resource_count_is("AWS::Logs::LogGroup", 1)
     template.resource_count_is("AWS::S3::Bucket", 4)
     template.resource_count_is("AWS::RDS::DBInstance", 1)
     template.resource_count_is("AWS::Budgets::Budget", 1)
