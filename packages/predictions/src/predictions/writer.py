@@ -17,14 +17,24 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
-from dispatcher.points import target_at
 from features import MARKET_COMPONENTS, assert_line_free, build_roster_features
 from models import load_registered_model
+
+_POINT_HOURS = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
+
+
+def target_at(point: str, tip: datetime) -> datetime:
+    """Return the scheduled snapshot instant, tip minus 12, 6, 3, or 1 hours."""
+    try:
+        hours = _POINT_HOURS[point]
+    except KeyError:
+        raise ValueError(f"unknown snapshot point {point}") from None
+    return tip - timedelta(hours=hours)
 
 
 class NoLiveModelError(RuntimeError):

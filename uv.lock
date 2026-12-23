@@ -620,9 +620,12 @@ source = { editable = "packages/dispatcher" }
 dependencies = [
     { name = "boto3" },
     { name = "db" },
+    { name = "features" },
     { name = "gamelog" },
     { name = "ingest" },
+    { name = "models" },
     { name = "odds-history" },
+    { name = "predictions" },
     { name = "publish" },
 ]
 
@@ -630,9 +633,12 @@ dependencies = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.35" },
     { name = "db", editable = "packages/db" },
+    { name = "features", editable = "packages/features" },
     { name = "gamelog", editable = "packages/gamelog" },
     { name = "ingest", editable = "packages/ingest" },
+    { name = "models", editable = "packages/models" },
     { name = "odds-history", editable = "packages/odds_history" },
+    { name = "predictions", editable = "packages/predictions" },
     { name = "publish", editable = "packages/publish" },
 ]
 
@@ -1481,7 +1487,6 @@ version = "0.1.0"
 source = { editable = "packages/predictions" }
 dependencies = [
     { name = "db" },
-    { name = "dispatcher" },
     { name = "features" },
     { name = "models" },
 ]
@@ -1489,7 +1494,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "db", editable = "packages/db" },
-    { name = "dispatcher", editable = "packages/dispatcher" },
     { name = "features", editable = "packages/features" },
     { name = "models", editable = "packages/models" },
 ]

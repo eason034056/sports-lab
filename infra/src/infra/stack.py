@@ -812,8 +812,8 @@ class SportsLabStack(Stack):
             self,
             "SnapshotTaskDefinition",
             family="sports-lab-snapshot",
-            cpu=256,
-            memory_limit_mib=512,
+            cpu=512,
+            memory_limit_mib=1024,
             execution_role=execution_role,
             task_role=task_role,
             runtime_platform=ecs.RuntimePlatform(
@@ -908,6 +908,7 @@ class SportsLabStack(Stack):
                     "**/live_lines.py",
                     "**/snapshot_task.py",
                     "**/daily_job.py",
+                    "**/pregame.py",
                     "**/__pycache__/**",
                     "**/*.pyc",
                 ],

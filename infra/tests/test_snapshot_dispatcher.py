@@ -82,8 +82,8 @@ def test_dispatcher_roles_are_service_roles_and_one_fargate_task() -> None:
     task = next(iter(tasks.values()))["Properties"]
     assert task["RequiresCompatibilities"] == ["FARGATE"]
     assert task["NetworkMode"] == "awsvpc"
-    assert task["Cpu"] == "256"
-    assert task["Memory"] == "512"
+    assert task["Cpu"] == "512"
+    assert task["Memory"] == "1024"
     assert task["RuntimePlatform"]["CpuArchitecture"] == "ARM64"
     names = [item["Name"] for item in task["ContainerDefinitions"]]
     assert names == ["snapshot"]
