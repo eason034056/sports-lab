@@ -1,8 +1,9 @@
 """Fetch one official NBA injury-report PDF and archive it.
 
 The league publishes files at ``https://ak-static.cms.nba.com/referee/injury/``.
-Through ``2025-12-21`` the name is ``Injury-Report_YYYY-MM-DD_HHAM.pdf`` or
-``HHPM.pdf``, and slots are hourly. Starting ``2025-12-22`` the name is
+Through ``2025-12-22 08:59`` Eastern the name is
+``Injury-Report_YYYY-MM-DD_HHAM.pdf`` or ``HHPM.pdf``, and slots are hourly.
+Starting ``2025-12-22 09:00`` Eastern the name is
 ``Injury-Report_YYYY-MM-DD_HH_MMAM.pdf`` or ``HH_MMPM.pdf``, and slots are
 every 15 minutes. ``HH`` is the Eastern hour on a 12-hour clock, from 01 to
 12. ``MM`` is the minute.
@@ -12,9 +13,9 @@ Given a timestamp ``T``, this module requests only the slot at or before
 backward in UTC, up to 24 hours, and formats each instant in
 ``America/New_York``. Stepping in UTC keeps the spring-forward gap from
 raising and keeps the repeated fall-back hour from requesting the same URL
-twice. A lookback that crosses ``2025-12-22`` uses 15-minute slots on the
-new side and hourly slots on the old side. The first published file is
-stored. Later slots are not requested.
+twice. A lookback that crosses ``2025-12-22 09:00`` Eastern uses 15-minute
+slots on the new side and hourly slots on the old side. The first published
+file is stored. Later slots are not requested.
 
 Raw bytes go to the raw bucket at
 ``nba/injury-reports/YYYY/MM/DD/<filename>``, using the Eastern calendar
@@ -32,7 +33,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -43,7 +44,7 @@ from ingest.schedule import path_inside_repository
 
 ET = ZoneInfo("America/New_York")
 BASE_URL = "https://ak-static.cms.nba.com/referee/injury/"
-FILENAME_TRANSITION = date(2025, 12, 22)
+FILENAME_TRANSITION = datetime(2025, 12, 22, 9, 0, tzinfo=ET)
 SLOT_MINUTES = 15
 SLOT = timedelta(minutes=SLOT_MINUTES)
 LEGACY_SLOT = timedelta(hours=1)
@@ -101,17 +102,17 @@ def _as_et(instant: datetime) -> datetime:
 
 
 def _uses_current_filename(et: datetime) -> bool:
-    """True when ``et`` falls on or after the underscored-minute filename date."""
-    return et.date() >= FILENAME_TRANSITION
+    """True when ``et`` is at or after the underscored-minute filename cutoff."""
+    return et >= FILENAME_TRANSITION
 
 
 def _clock_label(et: datetime) -> str:
     """Format an Eastern time as the filename clock for that calendar date.
 
-    Through the day before ``FILENAME_TRANSITION`` the label is ``HHAM`` or
-    ``HHPM``. From that date on it is ``HH_MMAM`` or ``HH_MMPM``. Hour 0 and
-    hour 12 are both written as 12. ``%p`` is not used, because that token
-    follows the process locale.
+    Before ``FILENAME_TRANSITION`` the label is ``HHAM`` or ``HHPM``. From
+    that instant on it is ``HH_MMAM`` or ``HH_MMPM``. Hour 0 and hour 12 are
+    both written as 12. ``%p`` is not used, because that token follows the
+    process locale.
     """
     hour = et.hour
     if hour == 0:
@@ -147,8 +148,8 @@ def injury_report_s3_key(instant: datetime) -> str:
 def _floor_slot(utc: datetime) -> datetime:
     """Drop seconds and move back to the published slot at or before ``utc``.
 
-    Dates before ``FILENAME_TRANSITION`` floor to the hour. Later dates floor
-    to 15 minutes. Eastern offsets are whole hours, so flooring the UTC
+    Instants before ``FILENAME_TRANSITION`` floor to the hour. Later instants
+    floor to 15 minutes. Eastern offsets are whole hours, so flooring the UTC
     minute matches the Eastern clock.
     """
     trimmed = utc.replace(second=0, microsecond=0)
@@ -161,9 +162,9 @@ def _floor_slot(utc: datetime) -> datetime:
 def _previous_slot(cursor: datetime) -> datetime:
     """Return the next older published slot.
 
-    A 15-minute step that lands on a date before ``FILENAME_TRANSITION`` is
-    floored to that hour, so the walk does not request unpublished quarter
-    hours from the legacy era.
+    A 15-minute step that lands before ``FILENAME_TRANSITION`` is floored to
+    that hour, so the walk does not request unpublished quarter hours from
+    the legacy era.
     """
     if _uses_current_filename(cursor.astimezone(ET)):
         previous = cursor - SLOT
