@@ -620,16 +620,20 @@ source = { editable = "packages/dispatcher" }
 dependencies = [
     { name = "boto3" },
     { name = "db" },
+    { name = "gamelog" },
     { name = "ingest" },
     { name = "odds-history" },
+    { name = "publish" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "boto3", specifier = ">=1.35" },
     { name = "db", editable = "packages/db" },
+    { name = "gamelog", editable = "packages/gamelog" },
     { name = "ingest", editable = "packages/ingest" },
     { name = "odds-history", editable = "packages/odds_history" },
+    { name = "publish", editable = "packages/publish" },
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c aler
 
 Skip `cdk bootstrap` when the account already has the CDK qualifier `hnb659fds` bootstrap stack in `us-east-1`. The first stack update is `cdk deploy SportsLabProd -c alertEmail=<real-email>`. After the stack exists, set the GitHub repository variable `ALERT_EMAIL` to the same real address. `.github/workflows/deploy.yml` then runs on push to `master` and on `workflow_dispatch` from `master`.
 
-Daily ingest, prediction publish, and weekly retrain are CLI jobs. They are not EventBridge schedules. Those jobs do not yet emit `SportsLab/Pipelines` metrics, so the matching alarms stay OK until a metric is published. After a failed CLI run, put a failure metric so the matching alarm can fire:
+Daily ingest and prediction publish run in the Fargate task started by EventBridge rule `DailyMorningPipelineSchedule` at 13:00 UTC (`python -m dispatcher.daily_job`). Weekly retrain is still a CLI job. Those jobs do not yet emit `SportsLab/Pipelines` metrics, so the matching alarms stay OK until a metric is published. After a failed run, put a failure metric so the matching alarm can fire:
 
 ```bash
 aws cloudwatch put-metric-data --region us-east-1 \
@@ -39,10 +39,11 @@ aws sns list-subscriptions-by-topic --region us-east-1 \
   --topic-arn "$(aws ssm get-parameter --region us-east-1 --name /sports-lab/alerts/topic-arn --query Parameter.Value --output text)"
 ```
 
-3. Read logs. The dispatcher uses the default Lambda log group. The snapshot task uses the default ECS log stream for family `sports-lab-snapshot`. This stack does not create `AWS::Logs::LogGroup` resources.
+3. Read logs. The dispatcher uses the default Lambda log group `/aws/lambda/sports-lab-snapshot-dispatcher`. The snapshot task writes to CloudWatch log group `/ecs/sports-lab-snapshot` with 14-day retention.
 
 ```bash
 aws logs tail /aws/lambda/sports-lab-snapshot-dispatcher --region us-east-1 --since 2h
+aws logs tail /ecs/sports-lab-snapshot --region us-east-1 --since 2h
 aws ecs list-tasks --region us-east-1 --cluster sports-lab --desired-status STOPPED
 ```
 

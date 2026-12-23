@@ -65,7 +65,7 @@ def test_dispatcher_lambda_has_no_vpc_and_runs_every_five_minutes() -> None:
     assert rule.get("State", "ENABLED") == "ENABLED"
     template.resource_count_is("AWS::EC2::NatGateway", 0)
     template.resource_count_is("AWS::EC2::VPCEndpoint", 0)
-    template.resource_count_is("AWS::Logs::LogGroup", 0)
+    template.resource_count_is("AWS::Logs::LogGroup", 1)
     template.resource_count_is("AWS::S3::Bucket", 4)
 
 
@@ -110,14 +110,30 @@ def test_run_task_resource_is_the_task_definition_and_cluster_is_a_condition() -
     run_task = [
         statement for statement in statements if "ecs:RunTask" in _as_list(statement.get("Action"))
     ]
-    assert len(run_task) == 1
-    statement = run_task[0]
-    resources = _as_list(statement["Resource"])
-    assert len(resources) == 1
-    assert _ref_id(resources[0]) == task_id
-    assert cluster_id not in json.dumps(resources)
-    condition = statement["Condition"]["ArnEquals"]["ecs:cluster"]
-    assert _ref_id(condition) == cluster_id
+    assert run_task
+    dispatcher_role = next(
+        logical_id
+        for logical_id, resource in _of_type(res, "AWS::IAM::Role").items()
+        if logical_id.startswith("SnapshotDispatcherRole")
+    )
+    dispatcher_statements: list[dict[str, Any]] = []
+    for policy in _of_type(res, "AWS::IAM::Policy").values():
+        role_ids = [_ref_id(role) for role in policy["Properties"].get("Roles", [])]
+        if dispatcher_role in role_ids:
+            dispatcher_statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
+    dispatcher_run_task = [
+        statement
+        for statement in dispatcher_statements
+        if "ecs:RunTask" in _as_list(statement.get("Action"))
+    ]
+    assert len(dispatcher_run_task) == 1
+    for statement in run_task:
+        resources = _as_list(statement["Resource"])
+        assert len(resources) == 1
+        assert _ref_id(resources[0]) == task_id
+        assert cluster_id not in json.dumps(resources)
+        condition = statement["Condition"]["ArnEquals"]["ecs:cluster"]
+        assert _ref_id(condition) == cluster_id
 
 
 def test_snapshot_task_runs_the_line_recorder_and_can_read_the_bdl_secret() -> None:
