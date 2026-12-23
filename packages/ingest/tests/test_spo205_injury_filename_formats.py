@@ -1,8 +1,8 @@
-"""SPO-205: NBA injury PDF filenames and slots change on 2025-12-22.
+"""SPO-205: NBA injury PDF filenames and slots change at 2025-12-22 09:00 ET.
 
-Through 2025-12-21 the league published hourly files named
-``Injury-Report_YYYY-MM-DD_HHAM.pdf`` / ``HHPM.pdf``. Starting 2025-12-22
-the files are every 15 minutes and named
+Through 2025-12-22 08:59 ET the league published hourly files named
+``Injury-Report_YYYY-MM-DD_HHAM.pdf`` / ``HHPM.pdf``. Starting
+2025-12-22 09:00 ET the files are every 15 minutes and named
 ``Injury-Report_YYYY-MM-DD_HH_MMAM.pdf`` / ``HH_MMPM.pdf``.
 """
 
@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 
 from ingest.injury_parse import parse_archived_injury_report, parse_injury_pdf
 from ingest.injury_reports import (
+    _floor_slot,
+    _previous_slot,
     candidate_slots,
     injury_report_filename,
     injury_report_s3_key,
@@ -24,7 +26,8 @@ from injury_pdf import PdfRow, build_injury_pdf
 
 ET = ZoneInfo("America/New_York")
 BASE = "https://ak-static.cms.nba.com/referee/injury/"
-TRANSITION = date(2025, 12, 22)
+TRANSITION_DAY = date(2025, 12, 22)
+TRANSITION_ET = datetime(2025, 12, 22, 9, 0, tzinfo=ET)
 DAY = timedelta(hours=24)
 QUARTER = timedelta(minutes=15)
 HOUR = timedelta(hours=1)
@@ -36,9 +39,20 @@ LEGACY_DATES = (
     date(2025, 12, 21),
 )
 CURRENT_DATES = (
-    date(2025, 12, 22),
     date(2026, 1, 15),
     date(2026, 12, 22),
+)
+TRANSITION_MORNING_CLOCKS = (
+    (0, 0, "12AM"),
+    (1, 0, "01AM"),
+    (8, 0, "08AM"),
+)
+TRANSITION_AFTERNOON_CLOCKS = (
+    (9, 0, "09_00AM"),
+    (9, 15, "09_15AM"),
+    (11, 0, "11_00AM"),
+    (17, 0, "05_00PM"),
+    (17, 15, "05_15PM"),
 )
 LEGACY_CLOCKS = (
     (11, 0, "11AM"),
@@ -113,9 +127,9 @@ def _insert_report(
 
 
 def test_legacy_filename_url_and_s3_key_omit_minutes() -> None:
-    """Dates before 2025-12-22 use hourly HHAM/HHPM names with no underscore."""
+    """Times before 2025-12-22 09:00 ET use hourly HHAM/HHPM names with no underscore."""
     for day in LEGACY_DATES:
-        assert day < TRANSITION
+        assert day < TRANSITION_DAY
         for hour, minute, stamp in LEGACY_CLOCKS:
             instant = _et(day, hour, minute)
             name = _legacy_name(day, stamp)
@@ -128,9 +142,9 @@ def test_legacy_filename_url_and_s3_key_omit_minutes() -> None:
 
 
 def test_current_filename_url_and_s3_key_use_underscored_minutes() -> None:
-    """Dates on and after 2025-12-22 use HH_MMAM/HH_MMPM names."""
+    """Times on and after 2025-12-22 09:00 ET use HH_MMAM/HH_MMPM names."""
     for day in CURRENT_DATES:
-        assert day >= TRANSITION
+        assert day > TRANSITION_DAY
         for hour, minute, stamp in CURRENT_CLOCKS:
             instant = _et(day, hour, minute)
             name = _current_name(day, stamp)
@@ -138,6 +152,43 @@ def test_current_filename_url_and_s3_key_use_underscored_minutes() -> None:
             assert injury_report_url(instant) == BASE + name
             assert injury_report_s3_key(instant) == _s3_key(day, name)
             assert "_" in stamp
+
+
+def test_transition_morning_keeps_hourly_names_until_0900_et() -> None:
+    """2025-12-22 00:00-08:59 ET still uses hourly names; 09:00 ET starts 15-minute names."""
+    day = TRANSITION_DAY
+    for hour, minute, stamp in TRANSITION_MORNING_CLOCKS:
+        instant = _et(day, hour, minute)
+        assert instant < TRANSITION_ET
+        name = _legacy_name(day, stamp)
+        assert injury_report_filename(instant) == name
+        assert injury_report_url(instant) == BASE + name
+        assert injury_report_s3_key(instant) == _s3_key(day, name)
+        assert "_" not in stamp
+    for hour, minute, stamp in TRANSITION_AFTERNOON_CLOCKS:
+        instant = _et(day, hour, minute)
+        assert instant >= TRANSITION_ET
+        name = _current_name(day, stamp)
+        assert injury_report_filename(instant) == name
+        assert injury_report_url(instant) == BASE + name
+        assert injury_report_s3_key(instant) == _s3_key(day, name)
+        assert "_" in stamp
+    assert injury_report_filename(_et(day, 8, 0)) == "Injury-Report_2025-12-22_08AM.pdf"
+    assert injury_report_filename(_et(day, 8, 45)) == "Injury-Report_2025-12-22_08AM.pdf"
+    assert injury_report_filename(_et(day, 9, 0)) == "Injury-Report_2025-12-22_09_00AM.pdf"
+
+
+def test_floor_slot_and_previous_slot_switch_at_0900_et() -> None:
+    """08:45 ET floors to 08:00; 09:00 steps back to the hourly 08:00 slot."""
+    morning = _et(TRANSITION_DAY, 8, 45).astimezone(UTC)
+    cutoff = _et(TRANSITION_DAY, 9, 0).astimezone(UTC)
+    later = _et(TRANSITION_DAY, 9, 15).astimezone(UTC)
+    assert _floor_slot(morning) == _et(TRANSITION_DAY, 8, 0).astimezone(UTC)
+    assert _floor_slot(cutoff) == cutoff
+    assert _previous_slot(cutoff) == _et(TRANSITION_DAY, 8, 0).astimezone(UTC)
+    assert _previous_slot(later) == cutoff
+    assert injury_report_filename(_floor_slot(morning)) == "Injury-Report_2025-12-22_08AM.pdf"
+    assert injury_report_filename(cutoff) == "Injury-Report_2025-12-22_09_00AM.pdf"
 
 
 def test_legacy_off_hour_instant_still_uses_the_hourly_filename() -> None:
@@ -171,7 +222,7 @@ def test_legacy_slots_are_hourly_and_cover_the_24h_window() -> None:
 
 
 def test_current_slots_are_every_15_minutes() -> None:
-    """When the whole 24h window is on or after 2025-12-22, slots stay on the 15-minute grid."""
+    """When the whole 24h window is after 2025-12-22 09:00 ET, slots stay on the 15-minute grid."""
     day = date(2026, 12, 22)
     target = _et(day, 17, 7)
     slots = candidate_slots(target)
@@ -189,7 +240,7 @@ def test_current_slots_are_every_15_minutes() -> None:
 
 
 def test_transition_day_lookback_mixes_quarter_hour_and_hourly_slots() -> None:
-    """2025-12-22 still uses 15-minute slots, and the prior day stays hourly."""
+    """2025-12-22 afternoon uses 15-minute slots from 09:00 ET, and earlier hours stay hourly."""
     target = _et(date(2025, 12, 22), 17, 7)
     slots = candidate_slots(target)
     start = _et(date(2025, 12, 22), 17, 0).astimezone(UTC)
@@ -199,38 +250,57 @@ def test_transition_day_lookback_mixes_quarter_hour_and_hourly_slots() -> None:
     names = [injury_report_filename(slot) for slot in slots]
     assert names[0] == "Injury-Report_2025-12-22_05_00PM.pdf"
     assert names[-1] == "Injury-Report_2025-12-21_05PM.pdf"
-    current = [slot for slot in slots if slot.astimezone(ET).date() >= TRANSITION]
-    legacy = [slot for slot in slots if slot.astimezone(ET).date() < TRANSITION]
-    assert len(current) == 69
-    assert len(legacy) == 7
+    current = [slot for slot in slots if slot.astimezone(ET) >= TRANSITION_ET]
+    legacy = [slot for slot in slots if slot.astimezone(ET) < TRANSITION_ET]
+    assert len(current) == 33
+    assert len(legacy) == 16
     assert all(slot.astimezone(ET).minute % 15 == 0 for slot in current)
     assert all(slot.astimezone(ET).minute == 0 for slot in legacy)
     assert all("_" in _clock(injury_report_filename(slot)) for slot in current)
     assert all("_" not in _clock(injury_report_filename(slot)) for slot in legacy)
+    assert "Injury-Report_2025-12-22_09_00AM.pdf" in names
+    assert "Injury-Report_2025-12-22_08AM.pdf" in names
+    assert "Injury-Report_2025-12-22_08_45AM.pdf" not in names
+    assert "Injury-Report_2025-12-22_09AM.pdf" not in names
 
 
 def test_lookback_across_the_transition_switches_slot_width_and_filename() -> None:
-    """A 2025-12-22 morning target still walks 2025-12-21 with hourly legacy names."""
-    target = _et(date(2025, 12, 22), 1, 10)
+    """A 09:10 ET target walks 09:00 as 15-minute, then 08:00 as hourly."""
+    target = _et(date(2025, 12, 22), 9, 10)
     slots = candidate_slots(target)
     names = [injury_report_filename(slot) for slot in slots]
-    assert names[0] == "Injury-Report_2025-12-22_01_00AM.pdf"
-    assert "Injury-Report_2025-12-22_12_45AM.pdf" in names
-    assert "Injury-Report_2025-12-22_12_00AM.pdf" in names
-    assert "Injury-Report_2025-12-21_11PM.pdf" in names
-    assert "Injury-Report_2025-12-21_11_45PM.pdf" not in names
-    assert "Injury-Report_2025-12-21_1145PM.pdf" not in names
-    current = [slot for slot in slots if slot.astimezone(ET).date() >= TRANSITION]
-    legacy = [slot for slot in slots if slot.astimezone(ET).date() < TRANSITION]
-    assert current
+    assert names[0] == "Injury-Report_2025-12-22_09_00AM.pdf"
+    assert names[1] == "Injury-Report_2025-12-22_08AM.pdf"
+    assert "Injury-Report_2025-12-22_08_45AM.pdf" not in names
+    assert "Injury-Report_2025-12-22_09AM.pdf" not in names
+    assert "Injury-Report_2025-12-22_12AM.pdf" in names
+    assert "Injury-Report_2025-12-22_12_00AM.pdf" not in names
+    assert "Injury-Report_2025-12-22_01_00AM.pdf" not in names
+    current = [slot for slot in slots if slot.astimezone(ET) >= TRANSITION_ET]
+    legacy = [slot for slot in slots if slot.astimezone(ET) < TRANSITION_ET]
+    assert current == [_et(TRANSITION_DAY, 9, 0).astimezone(UTC)]
     assert legacy
     assert all(slot.astimezone(ET).minute % 15 == 0 for slot in current)
     assert all(slot.astimezone(ET).minute == 0 for slot in legacy)
     urls = [injury_report_url(slot) for slot in slots]
     assert urls == [BASE + name for name in names]
     keys = [injury_report_s3_key(slot) for slot in slots]
-    assert keys[0] == "nba/injury-reports/2025/12/22/Injury-Report_2025-12-22_01_00AM.pdf"
-    assert "nba/injury-reports/2025/12/21/Injury-Report_2025-12-21_11PM.pdf" in keys
+    assert keys[0] == "nba/injury-reports/2025/12/22/Injury-Report_2025-12-22_09_00AM.pdf"
+    assert keys[1] == "nba/injury-reports/2025/12/22/Injury-Report_2025-12-22_08AM.pdf"
+
+
+def test_morning_target_on_transition_day_stays_hourly() -> None:
+    """A 01:10 ET target on 2025-12-22 still uses hourly slots and names."""
+    target = _et(date(2025, 12, 22), 1, 10)
+    slots = candidate_slots(target)
+    names = [injury_report_filename(slot) for slot in slots]
+    assert names[0] == "Injury-Report_2025-12-22_01AM.pdf"
+    assert "Injury-Report_2025-12-22_12AM.pdf" in names
+    assert "Injury-Report_2025-12-22_01_00AM.pdf" not in names
+    assert "Injury-Report_2025-12-22_12_00AM.pdf" not in names
+    assert "Injury-Report_2025-12-22_12_45AM.pdf" not in names
+    assert all(slot.astimezone(ET).minute == 0 for slot in slots)
+    assert all("_" not in _clock(name) for name in names)
 
 
 def test_backfill_urls_follow_the_same_filename_eras() -> None:
@@ -255,6 +325,21 @@ def test_backfill_urls_follow_the_same_filename_eras() -> None:
         assert "_" in _clock(current_url.rsplit("/", 1)[-1])
         assert "0500" not in legacy_url
         assert "0500" not in current_url
+
+    morning = candidate_slots(_et(TRANSITION_DAY, 8, 45))
+    afternoon = candidate_slots(_et(TRANSITION_DAY, 9, 10))
+    assert injury_report_filename(morning[0]) == "Injury-Report_2025-12-22_08AM.pdf"
+    assert all(
+        slot.astimezone(ET) < TRANSITION_ET or slot.astimezone(ET).minute % 15 == 0
+        for slot in afternoon
+    )
+    before = [slot for slot in afternoon if slot.astimezone(ET) < TRANSITION_ET]
+    after = [slot for slot in afternoon if slot.astimezone(ET) >= TRANSITION_ET]
+    assert before
+    assert after
+    assert all(slot.astimezone(ET).minute == 0 for slot in before)
+    assert all("_" not in _clock(injury_report_filename(slot)) for slot in before)
+    assert all("_" in _clock(injury_report_filename(slot)) for slot in after)
 
 
 def test_parser_reads_pdfs_archived_under_both_filename_eras(conn: object, tmp_path: Path) -> None:
