@@ -557,7 +557,7 @@ def test_local_pdf_matches_players_and_a_rerun_does_not_duplicate(conn, tmp_path
         url="https://example.test/injury-rich.pdf",
         published=published,
         sha=_sha(pdf),
-        key="nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_1200PM.pdf",
+        key="nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_12_00PM.pdf",
     )
     path = tmp_path / "rich.pdf"
     path.write_bytes(pdf)

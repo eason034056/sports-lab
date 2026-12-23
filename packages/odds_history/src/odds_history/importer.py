@@ -9,13 +9,18 @@ or ``visible_time`` when the body has no timestamp. ``requested_at`` is when
 the downloader asked, and it is never stored as the observation time. A clock
 after ``commence_time`` is not a pre-game row. One unreadable S3 object is a
 ``ParseIssue`` and the rest of the batch continues.
+
+``run_import`` reads files in bounded batches so a full season does not sit in
+memory. Mapped rows land in a temp staging table with ``COPY``, then one
+``INSERT ... SELECT ... ON CONFLICT DO NOTHING`` appends them to ``odds_raw``.
 """
 
 from __future__ import annotations
 
+import gc
 import json
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -29,6 +34,12 @@ from .books import ODDS_API_MARKETS, classify_bookmaker, normalize_name
 
 # The schema name for a prop-line observation. There is no separate table.
 OBSERVATIONS_TABLE = "odds_raw"
+
+# Files parsed, resolved, and staged together. Peak RAM stays near one batch.
+IMPORT_FILE_BATCH_SIZE = 32
+
+# Session temp table for one import. Dropped and rebuilt so a re-run starts empty.
+STAGING_TABLE = "odds_raw_import_stage"
 
 _POINT = re.compile(r"^(?:t-)?(12|6|3|1)h$", re.IGNORECASE)
 _POINT_HOURS = {12, 6, 3, 1}
@@ -196,6 +207,8 @@ class ImportRun:
     batch: ImportBatch
     insert: InsertResult
     medians_stored: int
+    snapshot_count: int = 0
+    observation_count: int = 0
 
 
 def parse_utc(value: object) -> datetime | None:
@@ -875,36 +888,179 @@ def _dedupe(rows: Sequence[PropLineObservation]) -> list[PropLineObservation]:
     return list(chosen.values())
 
 
-def insert_observations(conn: Any, observations: Sequence[PropLineObservation]) -> InsertResult:
-    """Append mapped rows to ``odds_raw``. Conflicts are left untouched.
+def _legal_sides(row: PropLineObservation) -> bool:
+    """True when each present price is a legal American quote."""
+    if row.over_odds is None and row.under_odds is None:
+        return False
+    if legal_american(row.over_odds) != row.over_odds and row.over_odds is not None:
+        return False
+    if legal_american(row.under_odds) != row.under_odds and row.under_odds is not None:
+        return False
+    return True
 
-    Rows without a game id or a player id are counted and not written. The
-    statement is ``INSERT ... ON CONFLICT DO NOTHING``, which does not fire the
-    append-only update and delete triggers.
-    """
-    skipped = sum(1 for row in observations if row.game_id is None or row.player_id is None)
+
+def _writable_rows(observations: Sequence[PropLineObservation]) -> list[PropLineObservation]:
+    """Mapped rows with at least one legal price, after two-sided dedupe."""
+    return [row for row in _dedupe(observations) if _legal_sides(row)]
+
+
+def _stageable_rows(observations: Iterable[PropLineObservation]) -> list[PropLineObservation]:
+    """Mapped legal rows. Cross-file dedupe happens later in SQL."""
+    rows: list[PropLineObservation] = []
+    for row in observations:
+        if row.game_id is None or row.player_id is None:
+            continue
+        if _legal_sides(row):
+            rows.append(row)
+    return rows
+
+
+def _row_values(row: PropLineObservation) -> tuple[Any, ...]:
+    return (
+        row.game_id,
+        row.player_id,
+        row.market,
+        row.vendor,
+        row.line,
+        row.observed_at,
+        row.over_odds,
+        row.under_odds,
+        row.bookmaker_updated_at,
+        row.snapshot_point,
+        row.available_at,
+    )
+
+
+def _supports_copy(conn: Any) -> bool:
+    cursor_factory = getattr(conn, "cursor", None)
+    if not callable(cursor_factory):
+        return False
+    cursor = cursor_factory()
+    try:
+        return callable(getattr(cursor, "copy", None))
+    finally:
+        closer = getattr(cursor, "close", None)
+        if callable(closer):
+            closer()
+
+
+def _reset_staging(conn: Any) -> None:
+    conn.execute(f"DROP TABLE IF EXISTS {STAGING_TABLE}")
+    conn.execute(
+        f"""
+        CREATE TEMP TABLE {STAGING_TABLE} (
+            game_id bigint NOT NULL,
+            player_id bigint NOT NULL,
+            market text NOT NULL,
+            vendor text NOT NULL,
+            line numeric NOT NULL,
+            observed_at timestamptz NOT NULL,
+            over_odds integer,
+            under_odds integer,
+            bdl_updated_at timestamptz,
+            snapshot_point text NOT NULL,
+            available_at timestamptz NOT NULL
+        )
+        """
+    )
+
+
+def _copy_rows(conn: Any, rows: Sequence[PropLineObservation]) -> None:
+    if not rows:
+        return
+    columns = (
+        "game_id, player_id, market, vendor, line, observed_at, "
+        "over_odds, under_odds, bdl_updated_at, snapshot_point, available_at"
+    )
+    with conn.cursor() as cur:
+        with cur.copy(f"COPY {STAGING_TABLE} ({columns}) FROM STDIN") as copy:
+            for row in rows:
+                copy.write_row(_row_values(row))
+
+
+def _staged_unique_count(conn: Any) -> int:
+    unique_row = conn.execute(
+        f"""
+        SELECT count(*) AS n FROM (
+            SELECT DISTINCT game_id, player_id, market, vendor, line, observed_at
+            FROM {STAGING_TABLE}
+        ) AS keys
+        """
+    ).fetchone()
+    return _count_value(unique_row)
+
+
+def _insert_staged(conn: Any, unique: int | None = None) -> InsertResult:
+    """Dedupe the staging table and append unseen keys to ``odds_raw``."""
+    if unique is None:
+        unique = _staged_unique_count(conn)
+    if unique == 0:
+        return InsertResult(inserted=0, already_stored=0, skipped_unmapped=0)
+    cursor = conn.execute(
+        f"""
+        INSERT INTO {OBSERVATIONS_TABLE} (
+            game_id, player_id, market, vendor, line, observed_at,
+            over_odds, under_odds, bdl_updated_at, snapshot_point,
+            market_type, available_at
+        )
+        SELECT
+            game_id, player_id, market, vendor, line, observed_at,
+            over_odds, under_odds, bdl_updated_at, snapshot_point,
+            'over_under', available_at
+        FROM (
+            SELECT DISTINCT ON (game_id, player_id, market, vendor, line, observed_at)
+                game_id, player_id, market, vendor, line, observed_at,
+                over_odds, under_odds, bdl_updated_at, snapshot_point, available_at
+            FROM {STAGING_TABLE}
+            ORDER BY
+                game_id, player_id, market, vendor, line, observed_at,
+                (over_odds IS NOT NULL AND under_odds IS NOT NULL) DESC,
+                (over_odds IS NOT NULL) DESC,
+                (under_odds IS NOT NULL) DESC
+        ) AS chosen
+        ON CONFLICT (game_id, player_id, market, vendor, line, observed_at) DO NOTHING
+        """
+    )
+    inserted = int(cursor.rowcount or 0)
+    if inserted < 0:
+        inserted = 0
+    already = unique - inserted
+    if already < 0:
+        already = 0
+    return InsertResult(inserted=inserted, already_stored=already, skipped_unmapped=0)
+
+
+def _count_value(row: Any) -> int:
+    if row is None:
+        return 0
+    if isinstance(row, Mapping):
+        if "n" in row:
+            return int(row["n"])
+        return int(next(iter(row.values())))
+    return int(row[0])
+
+
+_INSERT_SQL = f"""
+INSERT INTO {OBSERVATIONS_TABLE} (
+    game_id, player_id, market, vendor, line, observed_at,
+    over_odds, under_odds, bdl_updated_at, snapshot_point,
+    market_type, available_at
+) VALUES (
+    %(game_id)s, %(player_id)s, %(market)s, %(vendor)s, %(line)s, %(observed_at)s,
+    %(over_odds)s, %(under_odds)s, %(bdl_updated_at)s, %(snapshot_point)s,
+    'over_under', %(available_at)s
+)
+ON CONFLICT (game_id, player_id, market, vendor, line, observed_at) DO NOTHING
+"""
+
+
+def _insert_row_by_row(conn: Any, rows: Sequence[PropLineObservation]) -> InsertResult:
+    """Fallback for connections that cannot ``COPY``. Still ``ON CONFLICT DO NOTHING``."""
     inserted = 0
     already = 0
-    for row in _dedupe(observations):
-        if row.over_odds is None and row.under_odds is None:
-            continue
-        if legal_american(row.over_odds) != row.over_odds and row.over_odds is not None:
-            continue
-        if legal_american(row.under_odds) != row.under_odds and row.under_odds is not None:
-            continue
+    for row in rows:
         cursor = conn.execute(
-            f"""
-            INSERT INTO {OBSERVATIONS_TABLE} (
-                game_id, player_id, market, vendor, line, observed_at,
-                over_odds, under_odds, bdl_updated_at, snapshot_point,
-                market_type, available_at
-            ) VALUES (
-                %(game_id)s, %(player_id)s, %(market)s, %(vendor)s, %(line)s, %(observed_at)s,
-                %(over_odds)s, %(under_odds)s, %(bdl_updated_at)s, %(snapshot_point)s,
-                'over_under', %(available_at)s
-            )
-            ON CONFLICT (game_id, player_id, market, vendor, line, observed_at) DO NOTHING
-            """,
+            _INSERT_SQL,
             {
                 "game_id": row.game_id,
                 "player_id": row.player_id,
@@ -923,7 +1079,79 @@ def insert_observations(conn: Any, observations: Sequence[PropLineObservation]) 
             inserted += 1
         else:
             already += 1
-    return InsertResult(inserted=inserted, already_stored=already, skipped_unmapped=skipped)
+    return InsertResult(inserted=inserted, already_stored=already, skipped_unmapped=0)
+
+
+def insert_observations(conn: Any, observations: Sequence[PropLineObservation]) -> InsertResult:
+    """Append mapped rows to ``odds_raw``. Conflicts are left untouched.
+
+    Rows without a game id or a player id are counted and not written. Postgres
+    connections ``COPY`` into a temp staging table, then
+    ``INSERT ... SELECT ... ON CONFLICT DO NOTHING``, which does not fire the
+    append-only update and delete triggers. An empty batch writes nothing.
+    """
+    skipped = sum(1 for row in observations if row.game_id is None or row.player_id is None)
+    rows = _writable_rows(observations)
+    if not rows:
+        return InsertResult(inserted=0, already_stored=0, skipped_unmapped=skipped)
+    if _supports_copy(conn):
+        _reset_staging(conn)
+        _copy_rows(conn, rows)
+        staged = _insert_staged(conn, unique=len(rows))
+        return InsertResult(
+            inserted=staged.inserted,
+            already_stored=staged.already_stored,
+            skipped_unmapped=skipped,
+        )
+    written = _insert_row_by_row(conn, rows)
+    return InsertResult(
+        inserted=written.inserted,
+        already_stored=written.already_stored,
+        skipped_unmapped=skipped,
+    )
+
+
+def _source_items(
+    source: str | Path, s3_client: Any
+) -> Iterator[tuple[str, dict[str, Any] | ParseIssue]]:
+    text = str(source)
+    if text.startswith("s3://"):
+        yield from _iter_s3(text, s3_client)
+        return
+    root = Path(text)
+    if not root.exists():
+        raise SourceNotFoundError(text)
+    yield from _iter_local(root)
+
+
+def _parse_item(
+    location: str, payload: dict[str, Any] | ParseIssue
+) -> tuple[ParsedSnapshot | None, ParseIssue | None]:
+    if isinstance(payload, ParseIssue):
+        return None, payload
+    try:
+        return parse_snapshot(payload, source=location), None
+    except SnapshotParseError as exc:
+        return None, ParseIssue(location, str(exc))
+
+
+def _accumulate_unmapped(
+    batch: ImportBatch,
+    unmapped_events: list[UnmappedEvent],
+    unmapped_players: list[UnmappedPlayer],
+    seen_events: set[tuple[str, str]],
+    seen_players: set[tuple[str, str, str]],
+) -> None:
+    for event in batch.unmapped_events:
+        marker = (event.season, event.event_id)
+        if marker not in seen_events:
+            seen_events.add(marker)
+            unmapped_events.append(event)
+    for player in batch.unmapped_players:
+        marker = (player.season, player.event_id, player.player_name)
+        if marker not in seen_players:
+            seen_players.add(marker)
+            unmapped_players.append(player)
 
 
 def run_import(
@@ -935,18 +1163,103 @@ def run_import(
 ) -> ImportRun:
     """Resolve, append observations, and refresh medians for the touched games.
 
-    The median is rebuilt from ``odds_raw`` after the insert, so a re-run that
-    does not add rows does not change the stored line. ``conn.transaction``
-    keeps the insert and the median write together. The caller commits.
+    Files are read in batches of ``IMPORT_FILE_BATCH_SIZE``. Each batch is
+    parsed, resolved, and copied into a temp staging table, then dropped from
+    memory. After the last batch, one insert appends unseen keys to
+    ``odds_raw``. The median is rebuilt from ``odds_raw`` after that insert, so
+    a re-run that does not add rows does not change the stored line.
+    ``conn.transaction`` keeps the staging, insert, and median write together.
+    The caller commits.
     """
     from .median_builder import persist_medians, rebuild_medians
 
     if resolver is None:
         resolver = PostgresResolver(conn)
-    batch = import_snapshots(source, resolver, s3_client=s3_client)
+
+    snapshot_count = 0
+    observation_count = 0
+    skipped_unmapped = 0
+    files_read = 0
+    batch_number = 0
+    game_ids: set[int] = set()
+    issues: list[ParseIssue] = []
+    unmapped_events: list[UnmappedEvent] = []
+    unmapped_players: list[UnmappedPlayer] = []
+    seen_events: set[tuple[str, str]] = set()
+    seen_players: set[tuple[str, str, str]] = set()
+    pending: list[ParsedSnapshot] = []
+    use_copy = _supports_copy(conn)
+    staged_rows: list[PropLineObservation] = []
+
+    def flush_batch() -> None:
+        nonlocal batch_number, skipped_unmapped, pending
+        if not pending:
+            return
+        batch_number += 1
+        resolved = _resolve(pending, resolver)
+        skipped_unmapped += sum(
+            1 for row in resolved.observations if row.game_id is None or row.player_id is None
+        )
+        for row in resolved.observations:
+            if row.game_id is not None:
+                game_ids.add(row.game_id)
+        _accumulate_unmapped(resolved, unmapped_events, unmapped_players, seen_events, seen_players)
+        writable = _stageable_rows(resolved.observations)
+        if use_copy:
+            _copy_rows(conn, writable)
+        else:
+            staged_rows.extend(_writable_rows(resolved.observations))
+        print(
+            f"import batch {batch_number}: {len(pending)} files, "
+            f"{files_read} files read, {observation_count} observations"
+        )
+        pending = []
+        gc.collect()
+
     with conn.transaction():
-        inserted = insert_observations(conn, batch.observations)
-        game_ids = [row.game_id for row in batch.observations if row.game_id is not None]
-        medians = rebuild_medians(conn, game_ids=game_ids)
+        if use_copy:
+            _reset_staging(conn)
+        for location, payload in _source_items(source, s3_client):
+            files_read += 1
+            snapshot, issue = _parse_item(location, payload)
+            if issue is not None:
+                issues.append(issue)
+            elif snapshot is not None:
+                snapshot_count += 1
+                observation_count += len(snapshot.observations)
+                pending.append(snapshot)
+            if len(pending) >= IMPORT_FILE_BATCH_SIZE:
+                flush_batch()
+        flush_batch()
+        if use_copy:
+            staged = _insert_staged(conn)
+            inserted = InsertResult(
+                inserted=staged.inserted,
+                already_stored=staged.already_stored,
+                skipped_unmapped=skipped_unmapped,
+            )
+        else:
+            written = insert_observations(conn, staged_rows)
+            inserted = InsertResult(
+                inserted=written.inserted,
+                already_stored=written.already_stored,
+                skipped_unmapped=skipped_unmapped,
+            )
+        medians = rebuild_medians(conn, game_ids=sorted(game_ids))
         stored = persist_medians(conn, medians)
-    return ImportRun(batch=batch, insert=inserted, medians_stored=stored)
+
+    batch = ImportBatch(
+        snapshots=(),
+        observations=(),
+        unmapped_events=tuple(unmapped_events),
+        unmapped_players=tuple(unmapped_players),
+        issues=tuple(issues),
+        resolved=True,
+    )
+    return ImportRun(
+        batch=batch,
+        insert=inserted,
+        medians_stored=stored,
+        snapshot_count=snapshot_count,
+        observation_count=observation_count,
+    )
