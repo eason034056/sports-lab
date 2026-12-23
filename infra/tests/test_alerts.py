@@ -128,8 +128,9 @@ def test_dispatcher_schedule_failed_invocations_alarm() -> None:
         if alarm["Properties"].get("Namespace") == "AWS/Events"
         and alarm["Properties"].get("MetricName") == "FailedInvocations"
     ]
-    assert len(alarms) == 1
-    assert alarm_actions_include_topic(alarms[0], topic_id)
+    assert len(alarms) == 2
+    for alarm in alarms:
+        assert alarm_actions_include_topic(alarm, topic_id)
 
 
 def test_cli_pipeline_failure_alarms_use_custom_metrics() -> None:

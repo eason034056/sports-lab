@@ -270,8 +270,16 @@ def _publish_public(
 ) -> int:
     """Build prediction JSON and team game logs, then upload them."""
     from gamelog.build import build_team_log, parse_through
-    from gamelog.publish import S3Target, build_manifest, default_version, documents_from
+    from gamelog.publish import (
+        TEAM_CACHE_CONTROL,
+        build_manifest,
+        default_version,
+        documents_from,
+        dumps,
+    )
     from gamelog.query import load_log_rows
+    from gamelog.schema import validate_publication
+    from gamelog.teams import NBA_TEAMS
     from publish.publish import publish_predictions
 
     if models_bucket:
@@ -293,27 +301,66 @@ def _publish_public(
     documents = documents_from(logs)
     version = default_version(through, now)
     manifest = build_manifest(version, through.isoformat())
-    S3Target(s3, bucket, "gamelog").publish(version, documents, manifest)
-    uploaded += 31
-    print(f"publish gamelog through={through.isoformat()} version={version} teams={len(documents)}")
+    validate_publication(documents, manifest)
+    through_label = through.isoformat()
+    for team in NBA_TEAMS:
+        s3.put_object(
+            Bucket=bucket,
+            Key=f"data/v1/public/gamelog/{through_label}/{team}.json",
+            Body=dumps(documents[team]).encode("utf-8"),
+            ContentType="application/json",
+            CacheControl=TEAM_CACHE_CONTROL,
+        )
+        uploaded += 1
+    print(f"publish gamelog through={through_label} version={version} teams={len(documents)}")
     return uploaded
 
 
+_IMMUTABLE_GAMES_PREFIX = "data/v1/public/games/"
+
+
 def _upload_tree(s3: Any, bucket: str, root: Path) -> int:
-    """Put every published file at the same relative key, including ``data/v1``."""
+    """Put every published file at the same relative key, including ``data/v1``.
+
+    Objects under ``data/v1/public/games/`` are write-once. CloudFront caches
+    that prefix as immutable, so a later run must not replace bytes already
+    stored at those keys. ``IfNoneMatch='*'`` makes S3 reject the overwrite;
+    ``PreconditionFailed`` is a safe skip. Mutable keys still update in place.
+    """
     uploaded = 0
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
         key = path.relative_to(root).as_posix()
-        s3.put_object(
-            Bucket=bucket,
-            Key=key,
-            Body=path.read_bytes(),
-            ContentType="application/json",
-        )
+        put_kwargs: dict[str, Any] = {
+            "Bucket": bucket,
+            "Key": key,
+            "Body": path.read_bytes(),
+            "ContentType": "application/json",
+        }
+        immutable = key.startswith(_IMMUTABLE_GAMES_PREFIX)
+        if immutable:
+            put_kwargs["IfNoneMatch"] = "*"
+        try:
+            s3.put_object(**put_kwargs)
+        except Exception as exc:
+            if immutable and _is_precondition_failed(exc):
+                continue
+            raise
         uploaded += 1
     return uploaded
+
+
+def _is_precondition_failed(exc: BaseException) -> bool:
+    """True when S3 refused a write-once put because the key already exists."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, Mapping):
+        return False
+    error = response.get("Error")
+    if isinstance(error, Mapping) and error.get("Code") == "PreconditionFailed":
+        return True
+    metadata = response.get("ResponseMetadata")
+    return isinstance(metadata, Mapping) and metadata.get("HTTPStatusCode") == 412
 
 
 def _actual_for_market(row: Mapping[str, Any], market: str) -> float | None:

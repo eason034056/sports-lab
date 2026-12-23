@@ -184,10 +184,10 @@ class SportsLabStack(Stack):
         repository = self._repository()
         bdl_secret = self._bdl_secret()
         alert_topic = self._alert_topic(email)
-        dispatcher, dispatch_rule, cluster = self._snapshot_dispatcher(
+        dispatcher, dispatch_rule, daily_rule, cluster = self._snapshot_dispatcher(
             vpc, fargate_sg, buckets, repository, database, bdl_secret
         )
-        self._pipeline_alerts(alert_topic, dispatcher, dispatch_rule, cluster)
+        self._pipeline_alerts(alert_topic, dispatcher, dispatch_rule, daily_rule, cluster)
         self._secrets_and_parameters(
             buckets, repository, distribution, email, bdl_secret, alert_topic
         )
@@ -640,7 +640,7 @@ class SportsLabStack(Stack):
         repository: ecr.Repository,
         database: rds.DatabaseInstance,
         bdl_secret: secretsmanager.CfnSecret,
-    ) -> tuple[lambda_.Function, events.Rule, ecs.Cluster]:
+    ) -> tuple[lambda_.Function, events.Rule, events.Rule, ecs.Cluster]:
         """Schedule a VPC-free Lambda every 5 minutes and give it one Fargate task to start.
 
         The function has no VPC, so it does not need a NAT gateway to read S3
@@ -961,7 +961,7 @@ class SportsLabStack(Stack):
             value=function.function_name,
             export_name="SportsLabProd-SnapshotDispatcherFunctionName",
         )
-        return function, rule, cluster
+        return function, rule, daily_rule, cluster
 
     def _alert_topic(self, email: str) -> sns.Topic:
         """Create the pipeline alert topic and subscribe the alert email address."""
@@ -990,6 +990,7 @@ class SportsLabStack(Stack):
         topic: sns.Topic,
         dispatcher: lambda_.Function,
         dispatch_rule: events.Rule,
+        daily_rule: events.Rule,
         cluster: ecs.Cluster,
     ) -> None:
         """Alarm on dispatcher, schedule, recorder, and CLI pipeline failures."""
@@ -1016,6 +1017,18 @@ class SportsLabStack(Stack):
                 period=Duration.minutes(5),
             ),
             "EventBridge failed to invoke the snapshot dispatcher.",
+            action,
+        )
+        self._alarm(
+            "DailyMorningScheduleFailureAlarm",
+            cloudwatch.Metric(
+                namespace="AWS/Events",
+                metric_name="FailedInvocations",
+                dimensions_map={"RuleName": daily_rule.rule_name},
+                statistic="Sum",
+                period=Duration.minutes(5),
+            ),
+            "EventBridge failed to invoke the daily morning pipeline.",
             action,
         )
         for construct_id, metric_name, description in PIPELINE_FAILURE_METRICS:
