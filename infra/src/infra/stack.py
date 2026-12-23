@@ -702,6 +702,57 @@ class SportsLabStack(Stack):
                 resources=[raw.arn_for_objects("claims/*")],
             )
         )
+        # One-off Fargate runs reuse this role for daily ingest, injury PDFs,
+        # and odds-history import. Keep each grant on the prefix those commands use.
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="WriteSchedule",
+                actions=["s3:PutObject"],
+                resources=[raw.arn_for_objects("schedule.json")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadWriteInjuryReports",
+                actions=["s3:GetObject", "s3:PutObject"],
+                resources=[raw.arn_for_objects("nba/injury-reports/*")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadOddsHistory",
+                actions=["s3:GetObject"],
+                resources=[
+                    raw.arn_for_objects("odds-history-raw/*"),
+                    raw.arn_for_objects("odds-history-delta/*"),
+                ],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ListRawIngestPrefixes",
+                actions=["s3:ListBucket"],
+                resources=[raw.bucket_arn],
+                conditions={
+                    "StringLike": {
+                        "s3:prefix": [
+                            "odds-history-raw/*",
+                            "odds-history-raw/",
+                            "odds-history-raw",
+                            "odds-history-delta/*",
+                            "odds-history-delta/",
+                            "odds-history-delta",
+                            "nba/injury-reports/*",
+                            "nba/injury-reports/",
+                            "nba/injury-reports",
+                            "claims/*",
+                            "claims/",
+                            "claims",
+                        ]
+                    }
+                },
+            )
+        )
         # database.secret is the attachment. The secret resource is the child
         # that holds sports-lab/rds/credentials.
         database_secret = database.node.find_child("Secret")
