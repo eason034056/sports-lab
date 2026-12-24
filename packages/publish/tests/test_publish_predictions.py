@@ -133,6 +133,14 @@ def test_props_carry_the_push_count_and_the_spread(conn: object, tmp_path: Path)
         assert prop["std_10"] == pytest.approx(5.270, abs=0.001)
 
 
+def test_a_steady_player_publishes_the_floor_of_their_own_prediction(conn: object) -> None:
+    """Every seeded game has 4 rebounds and the prediction is 28.5."""
+    seed_active_slate(conn)
+    slate = build_publication(conn, now=NOW).latest
+    spreads = [prop["std_10"] for prop in slate["props"] if prop["market"] == "reb"]
+    assert spreads == pytest.approx([4.111] * len(SNAPSHOT_POINTS), abs=0.001)
+
+
 def test_form_rows_stay_free_of_the_spread(conn: object, tmp_path: Path) -> None:
     """The site's form schema is strict and has no ``std_10`` key."""
     seed_active_slate(conn)

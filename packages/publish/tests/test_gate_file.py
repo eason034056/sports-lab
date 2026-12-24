@@ -90,7 +90,7 @@ def test_gate_schema_rejects_a_missing_or_repeated_cell() -> None:
     validate_gate(document)
     with pytest.raises(PublishSchemaError):
         validate_gate({**document, "cells": cells[:-1]})
-    with pytest.raises(PublishSchemaError, match="blk 1h"):
+    with pytest.raises(PublishSchemaError, match="exactly once"):
         repeated = [
             cell for cell in cells if (cell["market"], cell["snapshot_point"]) != ("blk", "1h")
         ]
