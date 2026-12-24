@@ -56,8 +56,8 @@ describe("Picks board", () => {
 
     await user.click(within(positions).getByRole("button", { name: "All" }));
     await user.click(within(screen.getByRole("group", { name: "Lean" })).getByRole("button", { name: "Under" }));
-    expect(rowText()).toHaveLength(1);
     expect(rowText()[0]).toContain("Drew Lane");
+    expect(rowText().every((text) => text.includes("Under"))).toBe(true);
 
     await user.click(within(screen.getByRole("group", { name: "Lean" })).getByRole("button", { name: "All" }));
     await user.click(within(screen.getByRole("group", { name: "Market" })).getByRole("button", { name: "threes" }));

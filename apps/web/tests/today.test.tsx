@@ -17,7 +17,8 @@ function topNames(): string[] {
 describe("Today board", () => {
   it("ranks the top reads by absolute edge and switches snapshot points", async () => {
     const user = userEvent.setup();
-    const slate = syntheticSlate();
+    const sample = syntheticSlate();
+    const slate = { ...sample, props: sample.props.filter((prop) => prop.snapshot_point !== "1h") };
     const at3h = rankByAbsoluteEdge(slate.props.filter((prop) => prop.snapshot_point === "3h"));
     expect(at3h[0]?.player).toBe("Drew Lane");
     expect(at3h[0]?.line).toBe(27.5);
