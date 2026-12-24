@@ -20,7 +20,7 @@ from ingest.checks import run_checks
 
 from publish.build import Publication, build_publication
 from publish.query import load_check_games
-from publish.schema import validate_game_point, validate_slate
+from publish.schema import validate_game_point, validate_gate, validate_slate
 
 LATEST_CACHE_CONTROL = "public, max-age=60"
 SLATE_CACHE_CONTROL = "public, max-age=60"
@@ -85,6 +85,8 @@ class LocalDirectoryTarget:
         public_root = root / "data" / "v1"
         _write_public_without_latest(public_root, publication, version)
         _write_current_games(public_root / "public", publication)
+        if publication.gate is not None:
+            _atomic_write(public_root / "public" / "gate.json", dumps(publication.gate))
         _atomic_write(public_root / "public" / "latest" / "slate.json", dumps(publication.latest))
         _atomic_write(root / "manifest.json", dumps(_manifest(version, publication)))
 
@@ -110,6 +112,8 @@ def _validate(publication: Publication) -> None:
     validate_slate(publication.latest)
     for document in publication.games.values():
         validate_game_point(document)
+    if publication.gate is not None:
+        validate_gate(publication.gate)
 
 
 def _write_tree(root: Path, publication: Publication, version: str) -> None:

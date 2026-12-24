@@ -6,6 +6,7 @@ from datetime import datetime
 
 import pytest
 from gamelog.build import build_team_log, parse_through, to_document
+from gamelog.schema import validate_team_log
 from gamelog.teams import NBA_TEAMS, POSITIONS
 
 
@@ -26,6 +27,7 @@ def _row(
     fg3m: float = 3,
     stl: float = 1,
     blk: float = 0,
+    starter: object = None,
 ) -> dict[str, object]:
     return {
         "player": player,
@@ -43,6 +45,7 @@ def _row(
         "fg3m": fg3m,
         "stl": stl,
         "blk": blk,
+        "starter": starter,
     }
 
 
@@ -199,7 +202,7 @@ def test_games_are_newest_first_and_the_document_omits_form() -> None:
     document = to_document(logs["NYK"])
     assert set(document) == {"through", "team", "players"}
     game = document["players"][0]["games"][0]
-    assert set(game) == {"date_et", "opponent", "home", "minutes", "stats"}
+    assert set(game) == {"date_et", "opponent", "home", "minutes", "starter", "stats"}
     assert list(game["stats"]) == [
         "pts",
         "reb",
@@ -213,6 +216,24 @@ def test_games_are_newest_first_and_the_document_omits_form() -> None:
         "pra",
     ]
     assert "form" not in document["players"][0]
+
+
+@pytest.mark.parametrize(
+    ("stored", "published"), [(True, True), (False, False), (None, None), ("yes", None), (1, None)]
+)
+def test_starter_is_published_as_stored_or_null(stored: object, published: bool | None) -> None:
+    """Null means the lineup was never recorded, which is not the same as the bench."""
+    document = to_document(build_team_log([_row(starter=stored)], "2026-11-11")["NYK"])
+    game = document["players"][0]["games"][0]
+    assert game["starter"] is published
+    validate_team_log(document)
+
+
+def test_a_row_without_a_starter_column_still_publishes() -> None:
+    row = _row()
+    del row["starter"]
+    document = to_document(build_team_log([row], "2026-11-11")["NYK"])
+    assert document["players"][0]["games"][0]["starter"] is None
 
 
 def test_combo_stats_are_the_sums_the_frontend_reads() -> None:

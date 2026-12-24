@@ -287,6 +287,45 @@ def insert_quote(
     )
 
 
+def insert_gate_row(
+    conn: object,
+    *,
+    market: str,
+    point: str,
+    decided_at: datetime,
+    passed: bool,
+    n: int = 120,
+    hit_rate: float | None = 0.55,
+) -> None:
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO market_gate (market, snapshot_point, decided_at, passed, n, hit_rate)
+        VALUES (%(market)s, %(point)s, %(decided_at)s, %(passed)s, %(n)s, %(hit_rate)s)
+        """,
+        {
+            "market": market,
+            "point": point,
+            "decided_at": decided_at,
+            "passed": passed,
+            "n": n,
+            "hit_rate": hit_rate,
+        },
+    )
+
+
+def seed_gate(conn: object, *, decided_at: datetime, passed: set[tuple[str, str]]) -> None:
+    """Store one decision for all 40 cells. Cells outside ``passed`` failed."""
+    for market in MARKETS:
+        for point in SNAPSHOT_POINTS:
+            insert_gate_row(
+                conn,
+                market=market,
+                point=point,
+                decided_at=decided_at,
+                passed=(market, point) in passed,
+            )
+
+
 def seed_active_slate(conn: object, *, include_null_line: bool = True) -> None:
     """One game, one player, all 40 market/point rows, plus one superseded tip."""
     seed_models(conn)
