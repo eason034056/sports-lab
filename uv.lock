@@ -618,6 +618,7 @@ name = "dispatcher"
 version = "0.1.0"
 source = { editable = "packages/dispatcher" }
 dependencies = [
+    { name = "backtest" },
     { name = "boto3" },
     { name = "db" },
     { name = "features" },
@@ -631,6 +632,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "backtest", editable = "packages/backtest" },
     { name = "boto3", specifier = ">=1.35" },
     { name = "db", editable = "packages/db" },
     { name = "features", editable = "packages/features" },

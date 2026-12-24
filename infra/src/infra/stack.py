@@ -780,6 +780,15 @@ class SportsLabStack(Stack):
                 resources=[models.arn_for_objects("*")],
             )
         )
+        # Manual Fargate training uploads versioned bundles. Promotion stays
+        # a CLI flag on that task; this grant does not add a schedule.
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="WriteModelObjects",
+                actions=["s3:PutObject"],
+                resources=[models.arn_for_objects("*")],
+            )
+        )
         task_role.add_to_policy(
             iam.PolicyStatement(
                 sid="ListModelsBucket",
@@ -909,6 +918,7 @@ class SportsLabStack(Stack):
                     "**/snapshot_task.py",
                     "**/daily_job.py",
                     "**/pregame.py",
+                    "**/train_job.py",
                     "**/__pycache__/**",
                     "**/*.pyc",
                 ],

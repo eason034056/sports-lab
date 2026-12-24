@@ -220,7 +220,7 @@ def test_snapshot_execution_role_logs_are_least_privilege() -> None:
 
 
 def test_snapshot_task_role_reads_models_bucket() -> None:
-    """The task role can list the models bucket and get model objects."""
+    """The task role can list the models bucket and get or put model objects."""
     res = _resources(_template())
     bucket_id = _bucket_id_by_purpose(res, "models")
     statements = _statements_for_role(res, _role_id(res, "SnapshotTaskRole"))
@@ -238,7 +238,6 @@ def test_snapshot_task_role_reads_models_bucket() -> None:
         ):
             list_ok = True
         if any(_object_suffix(resource, bucket_id) is not None for resource in resources):
-            assert "s3:PutObject" not in actions
             assert "s3:DeleteObject" not in actions
     assert get_ok
     assert list_ok
