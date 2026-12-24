@@ -447,7 +447,7 @@ def test_postgres_backfill_is_idempotent_and_has_no_duplicate_dates(conn, tmp_pa
         "SELECT game_date_et, tip_utc, available_at FROM games WHERE game_id = 81001"
     ).fetchone()
     assert late["game_date_et"] == date(2021, 1, 15)
-    assert late["available_at"] == late["tip_utc"]
+    assert late["available_at"] == late["tip_utc"] - timedelta(hours=12)
     stat = conn.execute(
         """
         SELECT game_date_et, available_at

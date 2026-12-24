@@ -167,6 +167,12 @@ def _train_and_maybe_promote(
         store=store,
         markets=markets,
     )
+    if not predictions:
+        print(
+            "no labeled rows: check games.available_at vs tip-12h and odds_median coverage",
+            file=sys.stderr,
+        )
+        return 1
     registered = _ensure_candidates(
         conn,
         store,

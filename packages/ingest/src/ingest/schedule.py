@@ -302,7 +302,7 @@ def upsert_games(conn: Any, games: Sequence[ScheduleGame], *, available_at: date
                     status = EXCLUDED.status,
                     home_team_id = EXCLUDED.home_team_id,
                     away_team_id = EXCLUDED.away_team_id,
-                    available_at = EXCLUDED.available_at
+                    available_at = LEAST(games.available_at, EXCLUDED.available_at)
                 """,
                 (
                     game.game_id,
