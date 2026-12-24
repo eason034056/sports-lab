@@ -111,6 +111,36 @@ def test_form_block_uses_the_same_as_of_and_median_line(conn: object, tmp_path: 
     assert threes["as_of"] == waiting["as_of"]
 
 
+def test_props_carry_the_push_count_and_the_spread(conn: object, tmp_path: Path) -> None:
+    seed_active_slate(conn)
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        UPDATE prediction_snapshots SET line = 20, edge = prediction - 20
+         WHERE market = 'pts' AND status = 'active'
+        """
+    )
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
+    slate = _read(_public(tmp_path, "latest", "slate.json"))
+    in_game = next(item for item in game["props"] if item["market"] == "pts")
+    in_slate = next(
+        item
+        for item in slate["props"]
+        if item["market"] == "pts" and item["snapshot_point"] == "6h"
+    )
+    for prop in (in_game, in_slate):
+        assert (prop["l10_hits"], prop["l10_pushes"], prop["l10_n"]) == (5, 5, 10)
+        assert prop["std_10"] == pytest.approx(5.270, abs=0.001)
+
+
+def test_form_rows_stay_free_of_the_spread(conn: object, tmp_path: Path) -> None:
+    """The site's form schema is strict and has no ``std_10`` key."""
+    seed_active_slate(conn)
+    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
+    assert all("std_10" not in row for row in game["form"])
+
+
 def test_public_paths_and_reserved_pro_path(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
     publish_predictions(conn, tmp_path, now=NOW, version="v1")
