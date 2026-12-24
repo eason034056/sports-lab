@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from ingest.checks import CheckReport, DataQualityError, publish_schedule
@@ -197,6 +197,21 @@ def test_missing_tip_blocks_publish(conn):
     with pytest.raises(DataQualityError):
         run_daily(conn, FakeBdl(games={"regular": [raw]}), publisher, now=NOW)
     assert publisher.payloads == []
+
+
+def test_schedule_upsert_keeps_the_earlier_available_at(conn):
+    """A later re-sync keeps the earlier games.available_at; an earlier stamp may move it back."""
+    fake = FakeBdl(games={"regular": [game()]})
+    first = NOW
+    later = NOW + timedelta(hours=6)
+    earlier = NOW - timedelta(hours=3)
+    ingest_schedule(conn, fake, [GAME_DATE], available_at=first)
+    ingest_schedule(conn, fake, [GAME_DATE], available_at=later)
+    stored = conn.execute("SELECT available_at FROM games WHERE game_id = 7001").fetchone()
+    assert stored["available_at"] == first
+    ingest_schedule(conn, fake, [GAME_DATE], available_at=earlier)
+    stored = conn.execute("SELECT available_at FROM games WHERE game_id = 7001").fetchone()
+    assert stored["available_at"] == earlier
 
 
 def test_local_and_s3_publishers_write_the_payload(tmp_path):

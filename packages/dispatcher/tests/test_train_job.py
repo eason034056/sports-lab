@@ -37,6 +37,7 @@ class FakeS3:
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], bytes] = {}
         self.puts: list[dict[str, Any]] = []
+        self.gets: list[dict[str, Any]] = []
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, **kwargs: Any) -> None:
         payload = Body if isinstance(Body, bytes) else bytes(Body)
@@ -44,6 +45,7 @@ class FakeS3:
         self.puts.append({"Bucket": Bucket, "Key": Key, "Body": payload, **kwargs})
 
     def get_object(self, *, Bucket: str, Key: str) -> dict[str, BytesIO]:
+        self.gets.append({"Bucket": Bucket, "Key": Key})
         if (Bucket, Key) not in self.objects:
             raise KeyError(f"missing s3://{Bucket}/{Key}")
         return {"Body": BytesIO(self.objects[(Bucket, Key)])}
@@ -465,3 +467,33 @@ def test_promote_and_promote_version_are_mutually_exclusive(
     with pytest.raises(SystemExit) as raised:
         _run(conn, s3, ["--promote", "--promote-version", "pts-manual-ready"])
     assert raised.value.code not in (0, None)
+
+
+def test_empty_historical_predictions_exit_before_s3_load(
+    conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Empty labeled history exits 1 and never loads a candidate bundle from S3."""
+    import dispatcher.train_job as train_job
+
+    loads = {"n": 0}
+    real_load = train_job.load_model
+
+    def generate(*_args: object, **_kwargs: object) -> tuple[()]:
+        return ()
+
+    def counting_load(*args: object, **kwargs: object) -> object:
+        loads["n"] += 1
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr("dispatcher.train_job.generate_historical_predictions", generate)
+    monkeypatch.setattr("dispatcher.train_job.load_model", counting_load)
+    s3 = FakeS3()
+    code = _run(conn, s3, ["--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"])
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert code == 1
+    assert (
+        "no labeled rows: check games.available_at vs tip-12h and odds_median coverage" in combined
+    )
+    assert loads["n"] == 0
+    assert s3.gets == []
