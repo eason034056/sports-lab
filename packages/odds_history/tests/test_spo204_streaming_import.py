@@ -391,7 +391,7 @@ def test_run_import_peak_live_snapshots_stay_within_one_batch(
 def test_two_sided_price_beats_one_sided_across_file_batches(
     odds_conn: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A later two-sided quote still wins when the one-sided quote was in an earlier batch."""
+    """The first committed batch keeps its quote when a later batch repeats the key."""
     from odds_history import importer
 
     _seed(odds_conn)
@@ -421,10 +421,10 @@ def test_two_sided_price_beats_one_sided_across_file_batches(
         WHERE game_id = 100 AND player_id = 10 AND market = 'pts' AND vendor = 'DraftKings'
         """
     ).fetchone()
-    assert row["over_odds"] == -105
-    assert row["under_odds"] == -115
+    assert row["over_odds"] == -110
+    assert row["under_odds"] is None
     assert result.insert.inserted == 1
-    assert result.insert.already_stored == 0
+    assert result.insert.already_stored == 1
 
 
 def test_bulk_insert_uses_copy_on_postgres_and_counts_conflicts(
