@@ -100,6 +100,16 @@ describe("four signal rows", () => {
     expect(under).toMatchObject({ value: "20.0", verdict: "our-read", detail: "-5.5 vs line 25.5" });
   });
 
+  it("writes a whole-number line the way the boards do", () => {
+    const prop = { market: "pts" as const, prediction: 28.5, line: 25, l10_hits: 6, l10_n: 10, l10_pushes: 1 };
+    expect(readSignals(input({ prop })).map((signal) => signal.detail)).toEqual([
+      "No book prices both sides at 25.0",
+      "Over 25.0 in 6 of 10",
+      "Season avg 25.0 vs line 25.0",
+      "+3.5 vs line 25.0",
+    ]);
+  });
+
   it("marks a row with no data as unknown instead of neutral", () => {
     const prop = { market: "pts" as const, prediction: 28.5, line: 25.5, l10_hits: 0, l10_n: 0, l10_pushes: 0 };
     const signals = readSignals(input({ prop, books: [], season: [] }));
