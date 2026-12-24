@@ -79,15 +79,27 @@ const propFields = {
   gate_open: z.boolean().optional(),
   l10_hits: z.number().finite().int().nonnegative(),
   l10_n: z.number().finite().int().nonnegative(),
+  l10_pushes: z.number().finite().int().nonnegative().optional(),
+  std_10: z.number().finite().nonnegative().nullable().optional(),
   as_of: isoTime,
 };
 
-function checkL10(value: { l10_hits: number; l10_n: number }, ctx: z.RefinementCtx): void {
+type L10Counts = { l10_hits: number; l10_n: number; l10_pushes?: number };
+
+function checkL10(value: L10Counts, ctx: z.RefinementCtx): void {
   if (value.l10_hits > value.l10_n) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: "l10_hits exceeds l10_n",
       path: ["l10_hits"],
+    });
+    return;
+  }
+  if (value.l10_hits + (value.l10_pushes ?? 0) > value.l10_n) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "l10_hits and l10_pushes exceed l10_n",
+      path: ["l10_pushes"],
     });
   }
 }
@@ -272,6 +284,7 @@ export const gamelogSchema = z
                 opponent: z.string().min(1),
                 home: z.boolean(),
                 minutes: z.number().finite().nonnegative(),
+                starter: z.boolean().nullable().optional(),
                 stats: statSchema,
               })
               .strict(),

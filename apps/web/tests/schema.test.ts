@@ -115,6 +115,78 @@ describe("public JSON schemas", () => {
   });
 });
 
+type RawProps = { props: Record<string, unknown>[] };
+
+function withPropFields(file: string, fields: Record<string, unknown>): RawProps {
+  const raw = readFixture(file) as RawProps;
+  raw.props[0] = { ...raw.props[0], ...fields };
+  return raw;
+}
+
+function gamelogWithStarter(starter: unknown): unknown {
+  const raw = readFixture("gamelog.json") as {
+    players: { games: Record<string, unknown>[] }[];
+  };
+  const player = raw.players[0];
+  if (!player) {
+    throw new Error("expected a logged player");
+  }
+  player.games = player.games.map((game) => ({ ...game, starter }));
+  return raw;
+}
+
+describe("fields the publisher will add", () => {
+  it("reads the last-ten deviation and pushes on slate and game props", () => {
+    const fields = { std_10: 6.2, l10_pushes: 1 };
+    const slate = slateSchema.parse(withPropFields("slate.json", fields));
+    const game = gamePointSchema.parse(withPropFields("game-point.json", fields));
+    expect(slate.props[0]).toMatchObject(fields);
+    expect(game.props[0]).toMatchObject(fields);
+  });
+
+  it("keeps an unknown deviation null", () => {
+    const slate = slateSchema.parse(withPropFields("slate.json", { std_10: null }));
+    expect(slate.props[0]?.std_10).toBeNull();
+  });
+
+  it("still reads files written before the fields existed", () => {
+    const slate = slateSchema.parse(readFixture("slate.json"));
+    const log = gamelogSchema.parse(readFixture("gamelog.json"));
+    expect(slate.props[0]?.std_10).toBeUndefined();
+    expect(slate.props[0]?.l10_pushes).toBeUndefined();
+    expect(log.players[0]?.games[0]?.starter).toBeUndefined();
+  });
+
+  it.each([true, false, null])("reads a logged game whose starter flag is %s", (starter) => {
+    const log = gamelogSchema.parse(gamelogWithStarter(starter));
+    expect(log.players[0]?.games[0]?.starter).toBe(starter);
+  });
+
+  it.each([
+    { std_10: -0.1 },
+    { std_10: Infinity },
+    { std_10: "6.2" },
+    { l10_pushes: -1 },
+    { l10_pushes: 0.5 },
+    { l10_pushes: null },
+  ])("rejects a malformed value %o", (fields) => {
+    expect(() => slateSchema.parse(withPropFields("slate.json", fields))).toThrow();
+    expect(() => gamePointSchema.parse(withPropFields("game-point.json", fields))).toThrow();
+  });
+
+  it("rejects hits and pushes that together exceed the games counted", () => {
+    const allowed = { l10_hits: 7, l10_pushes: 3, l10_n: 10 };
+    const impossible = { l10_hits: 7, l10_pushes: 4, l10_n: 10 };
+    expect(slateSchema.parse(withPropFields("slate.json", allowed)).props[0]).toMatchObject(allowed);
+    expect(() => slateSchema.parse(withPropFields("slate.json", impossible))).toThrow(/l10_pushes/);
+    expect(() => gamePointSchema.parse(withPropFields("game-point.json", impossible))).toThrow(/l10_pushes/);
+  });
+
+  it("rejects a starter flag that is not a boolean", () => {
+    expect(() => gamelogSchema.parse(gamelogWithStarter("yes"))).toThrow();
+  });
+});
+
 describe("domain lists", () => {
   it("uses the ten v2 market labels", () => {
     expect(Object.values(MARKET_LABELS)).toEqual([
