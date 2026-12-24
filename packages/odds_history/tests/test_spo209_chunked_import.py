@@ -804,6 +804,7 @@ def test_postgres_resolver_indexes_players_and_games() -> None:
     memo = getattr(resolver, "_player_memo", None)
     assert isinstance(memo, dict)
     assert memo.get("P.J. Washington") == 11
+    assert resolver.game_tip_utc(100) == TIP
     tip_index = getattr(resolver, "_tips_by_game_id", None)
     assert isinstance(tip_index, dict)
     assert tip_index[100] == TIP

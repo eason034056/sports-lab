@@ -13,6 +13,8 @@ after ``commence_time`` is not a pre-game row. One unreadable S3 object is a
 ``run_import`` reads files in bounded batches so a full season does not sit in
 memory. Mapped rows land in a temp staging table with ``COPY``, then one
 ``INSERT ... SELECT ... ON CONFLICT DO NOTHING`` appends them to ``odds_raw``.
+Each file batch commits before the next batch starts. Medians rebuild in
+committed chunks of ``MEDIAN_GAME_BATCH_SIZE`` games.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import json
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -788,6 +790,10 @@ class PostgresResolver:
         self._conn = conn
         self._games: list[GameCandidate] | None = None
         self._players: list[PlayerCandidate] | None = None
+        self._player_index: dict[str, int | None] | None = None
+        self._player_memo: dict[str, int | None] = {}
+        self._tips_by_game_id: dict[int, datetime] | None = None
+        self._games_by_date: dict[date, list[GameCandidate]] | None = None
 
     def _load_games(self) -> list[GameCandidate]:
         if self._games is None:
@@ -816,6 +822,14 @@ class PostgresResolver:
                     )
                     for row in cur.fetchall()
                 ]
+            tips: dict[int, datetime] = {}
+            by_date: dict[date, list[GameCandidate]] = {}
+            for game in self._games:
+                tip = _as_utc(game.tip_utc)
+                tips[game.game_id] = tip
+                by_date.setdefault(tip.date(), []).append(game)
+            self._tips_by_game_id = tips
+            self._games_by_date = by_date
         return self._games
 
     def _load_players(self) -> list[PlayerCandidate]:
@@ -836,7 +850,36 @@ class PostgresResolver:
                     )
                     for row in cur.fetchall()
                 ]
+            index: dict[str, int | None] = {}
+            for player in self._players:
+                names = {
+                    normalize_name(player.full_name),
+                    normalize_name(f"{player.first_name} {player.last_name}"),
+                }
+                for token in names:
+                    if not token:
+                        continue
+                    current = index.get(token, player.player_id)
+                    if token not in index:
+                        index[token] = player.player_id
+                    elif current != player.player_id:
+                        index[token] = None
+            self._player_index = index
         return self._players
+
+    def _games_near(self, commence: datetime) -> list[GameCandidate]:
+        """Games whose UTC date is the commence date or one day either side."""
+        self._load_games()
+        buckets = self._games_by_date or {}
+        day = commence.date()
+        found: list[GameCandidate] = []
+        seen: set[int] = set()
+        for delta in (-1, 0, 1):
+            for game in buckets.get(day + timedelta(days=delta), []):
+                if game.game_id not in seen:
+                    seen.add(game.game_id)
+                    found.append(game)
+        return found
 
     def resolve_game(
         self,
@@ -849,9 +892,12 @@ class PostgresResolver:
     ) -> int | None:
         """Look up ``game_id`` from ``commence_time`` and the home and away names."""
         del event_id
+        if commence_time is None:
+            return None
+        commence = _as_utc(commence_time)
         return match_game_id(
-            self._load_games(),
-            commence_time=commence_time,
+            self._games_near(commence),
+            commence_time=commence,
             home_team=home_team,
             away_team=away_team,
             season=season,
@@ -859,15 +905,21 @@ class PostgresResolver:
 
     def game_tip_utc(self, game_id: int) -> datetime | None:
         """Return ``games.tip_utc`` for a matched id, or None when the id is unknown."""
-        for game in self._load_games():
-            if game.game_id == game_id:
-                return _as_utc(game.tip_utc)
-        return None
+        self._load_games()
+        tips = self._tips_by_game_id or {}
+        return tips.get(game_id)
 
     def resolve_player(self, *, name: str, game_id: int | None) -> int | None:
         """Look up ``player_id`` from the description. ``game_id`` is not filtered."""
         del game_id
-        return match_player_id(self._load_players(), name)
+        cached = self._player_memo.get(name)
+        if name in self._player_memo:
+            return cached
+        self._load_players()
+        token = normalize_name(name)
+        matched = None if not token or self._player_index is None else self._player_index.get(token)
+        self._player_memo[name] = matched
+        return matched
 
 
 def _insert_rank(row: PropLineObservation) -> tuple[int, int, int]:
@@ -1154,6 +1206,12 @@ def _accumulate_unmapped(
             unmapped_players.append(player)
 
 
+def _commit_if_supported(conn: Any) -> None:
+    commit = getattr(conn, "commit", None)
+    if callable(commit):
+        commit()
+
+
 def run_import(
     source: str | Path,
     conn: Any,
@@ -1164,14 +1222,14 @@ def run_import(
     """Resolve, append observations, and refresh medians for the touched games.
 
     Files are read in batches of ``IMPORT_FILE_BATCH_SIZE``. Each batch is
-    parsed, resolved, and copied into a temp staging table, then dropped from
-    memory. After the last batch, one insert appends unseen keys to
-    ``odds_raw``. The median is rebuilt from ``odds_raw`` after that insert, so
-    a re-run that does not add rows does not change the stored line.
-    ``conn.transaction`` keeps the staging, insert, and median write together.
-    The caller commits.
+    parsed, resolved, copied into a temp staging table, appended to
+    ``odds_raw``, and committed, then dropped from memory. Duplicate keys
+    across batches count as already stored. After every file batch is durable,
+    medians rebuild from ``odds_raw`` in committed chunks of
+    ``MEDIAN_GAME_BATCH_SIZE`` games. A re-run that does not add rows does not
+    change the stored line.
     """
-    from .median_builder import persist_medians, rebuild_medians
+    from .median_builder import rebuild_and_persist_medians
 
     if resolver is None:
         resolver = PostgresResolver(conn)
@@ -1179,6 +1237,8 @@ def run_import(
     snapshot_count = 0
     observation_count = 0
     skipped_unmapped = 0
+    inserted_count = 0
+    already_stored = 0
     files_read = 0
     batch_number = 0
     game_ids: set[int] = set()
@@ -1189,10 +1249,9 @@ def run_import(
     seen_players: set[tuple[str, str, str]] = set()
     pending: list[ParsedSnapshot] = []
     use_copy = _supports_copy(conn)
-    staged_rows: list[PropLineObservation] = []
 
     def flush_batch() -> None:
-        nonlocal batch_number, skipped_unmapped, pending
+        nonlocal batch_number, skipped_unmapped, pending, inserted_count, already_stored
         if not pending:
             return
         batch_number += 1
@@ -1204,49 +1263,47 @@ def run_import(
             if row.game_id is not None:
                 game_ids.add(row.game_id)
         _accumulate_unmapped(resolved, unmapped_events, unmapped_players, seen_events, seen_players)
-        writable = _stageable_rows(resolved.observations)
         if use_copy:
+            writable = _stageable_rows(resolved.observations)
             _copy_rows(conn, writable)
+            unique = _staged_unique_count(conn)
+            staged = _insert_staged(conn, unique=unique)
+            conn.execute(f"TRUNCATE {STAGING_TABLE}")
+            inserted_count += staged.inserted
+            already_stored += staged.already_stored
         else:
-            staged_rows.extend(_writable_rows(resolved.observations))
+            written = _insert_row_by_row(conn, _writable_rows(resolved.observations))
+            inserted_count += written.inserted
+            already_stored += written.already_stored
         print(
             f"import batch {batch_number}: {len(pending)} files, "
-            f"{files_read} files read, {observation_count} observations"
+            f"{files_read} files read, {observation_count} observations",
+            flush=True,
         )
+        _commit_if_supported(conn)
         pending = []
         gc.collect()
 
-    with conn.transaction():
-        if use_copy:
-            _reset_staging(conn)
-        for location, payload in _source_items(source, s3_client):
-            files_read += 1
-            snapshot, issue = _parse_item(location, payload)
-            if issue is not None:
-                issues.append(issue)
-            elif snapshot is not None:
-                snapshot_count += 1
-                observation_count += len(snapshot.observations)
-                pending.append(snapshot)
-            if len(pending) >= IMPORT_FILE_BATCH_SIZE:
-                flush_batch()
-        flush_batch()
-        if use_copy:
-            staged = _insert_staged(conn)
-            inserted = InsertResult(
-                inserted=staged.inserted,
-                already_stored=staged.already_stored,
-                skipped_unmapped=skipped_unmapped,
-            )
-        else:
-            written = insert_observations(conn, staged_rows)
-            inserted = InsertResult(
-                inserted=written.inserted,
-                already_stored=written.already_stored,
-                skipped_unmapped=skipped_unmapped,
-            )
-        medians = rebuild_medians(conn, game_ids=sorted(game_ids))
-        stored = persist_medians(conn, medians)
+    if use_copy:
+        _reset_staging(conn)
+    for location, payload in _source_items(source, s3_client):
+        files_read += 1
+        snapshot, issue = _parse_item(location, payload)
+        if issue is not None:
+            issues.append(issue)
+        elif snapshot is not None:
+            snapshot_count += 1
+            observation_count += len(snapshot.observations)
+            pending.append(snapshot)
+        if len(pending) >= IMPORT_FILE_BATCH_SIZE:
+            flush_batch()
+    flush_batch()
+    stored = rebuild_and_persist_medians(conn, game_ids=sorted(game_ids))
+    inserted = InsertResult(
+        inserted=inserted_count,
+        already_stored=already_stored,
+        skipped_unmapped=skipped_unmapped,
+    )
 
     batch = ImportBatch(
         snapshots=(),
