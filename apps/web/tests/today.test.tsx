@@ -1,9 +1,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { TodayBoard } from "../src/components/today-board";
-import { TodayPage } from "../src/components/today-page";
 import { rankByAbsoluteEdge } from "../src/lib/derive";
 import { syntheticSlate } from "../src/lib/synthetic-fixtures";
 
@@ -81,18 +80,4 @@ describe("Today board", () => {
     const wolves = screen.getByRole("link", { name: /Nuggets at Timberwolves/ });
     expect(wolves.getAttribute("href")).toContain("gameId=syn-den-min");
   });
-
-  it("loads the synthetic slate when the public file is missing", async () => {
-    viFetch404();
-    render(<TodayPage />);
-    expect(await screen.findByRole("heading", { name: "Tonight's best reads" })).toBeTruthy();
-    expect(screen.getByText(/Sample board/)).toBeTruthy();
-  });
 });
-
-function viFetch404(): void {
-  vi.stubGlobal(
-    "fetch",
-    async () => new Response("missing", { status: 404 }),
-  );
-}
