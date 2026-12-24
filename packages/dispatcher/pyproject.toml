@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Snapshot schedule dispatcher and Fargate claim sync"
 requires-python = ">=3.12"
 dependencies = [
+    "backtest",
     "boto3>=1.35",
     "db",
     "features",
