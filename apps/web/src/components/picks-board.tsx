@@ -19,7 +19,8 @@ import { SnapshotSwitcher } from "./snapshot-switcher";
 
 type LeanFilter = "all" | "over" | "under";
 
-function gateSentence(closed: number): string {
+function gateSentence(gate: GateReport): string {
+  const closed = gate.cells.filter((cell) => !cell.passed).length;
   const cells = closed === 1 ? "1 gate cell is closed" : `${closed} gate cells are closed`;
   return `${cells}. Every market stays on this board.`;
 }
@@ -42,7 +43,7 @@ function matches(prop: Prop, position: Position | "all", market: MarketId | "all
   return true;
 }
 
-export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }): ReactElement {
+export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | null }): ReactElement {
   const slip = useSlip();
   const [point, setPoint] = useState<SnapshotPoint>("3h");
   const [position, setPosition] = useState<Position | "all">("all");
@@ -51,7 +52,6 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }):
   const [query, setQuery] = useState("");
   const resolved = resolveSnapshot(slate.props, point);
   const rows = rankByAbsoluteEdge(resolved.props).filter((prop) => matches(prop, position, market, lean, query));
-  const closed = gate.cells.filter((cell) => !cell.passed).length;
   const markets = openMarkets(gate);
 
   return (
@@ -66,7 +66,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }):
         </div>
         <SnapshotSwitcher value={point} onChange={setPoint} />
       </div>
-      <p className="gate-note">{gateSentence(closed)}</p>
+      {gate ? <p className="gate-note">{gateSentence(gate)}</p> : null}
       <div className="filter-bar">
         <input
           className="search"
