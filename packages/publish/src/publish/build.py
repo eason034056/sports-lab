@@ -4,17 +4,22 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from db.constants import SNAPSHOT_POINTS
+from db.constants import MARKETS, SNAPSHOT_POINTS
 from gamelog.form import json_number
 from gamelog.teams import POSITIONS
 
-from publish.form import form_at_line
-from publish.query import load_active_predictions, load_books, load_form_games
-from publish.schema import validate_game_point, validate_slate
+from publish.form import form_at_line, last_ten_std
+from publish.query import (
+    load_active_predictions,
+    load_books,
+    load_form_games,
+    load_latest_gate,
+)
+from publish.schema import validate_game_point, validate_gate, validate_slate
 
 ET = ZoneInfo("America/New_York")
 
@@ -27,6 +32,7 @@ class Publication:
     slates: dict[str, dict[str, Any]]
     games: dict[tuple[str, str], dict[str, Any]]
     latest: dict[str, Any]
+    gate: dict[str, Any] | None
 
 
 def build_publication(conn: Any, *, now: datetime) -> Publication:
@@ -51,7 +57,36 @@ def build_publication(conn: Any, *, now: datetime) -> Publication:
         validate_slate(slate)
     for document in games.values():
         validate_game_point(document)
-    return Publication(date_et=latest_date, slates=slates, games=games, latest=latest)
+    gate = _build_gate(load_latest_gate(conn))
+    if gate is not None:
+        validate_gate(gate)
+    return Publication(date_et=latest_date, slates=slates, games=games, latest=latest, gate=gate)
+
+
+def _build_gate(decisions: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the public gate report, or ``None`` until every cell has a decision.
+
+    The site reads an absent file as "unknown". A partial one would label the
+    undecided cells as failed.
+    """
+    keys = [(market, point) for market in MARKETS for point in SNAPSHOT_POINTS]
+    if any(key not in decisions for key in keys):
+        return None
+    rows = [decisions[key] for key in keys]
+    return {
+        "sample": False,
+        "as_of": _iso(max(row["decided_at"] for row in rows).astimezone(UTC)),
+        "cells": [
+            {
+                "market": row["market"],
+                "snapshot_point": row["snapshot_point"],
+                "passed": bool(row["passed"]),
+                "n": int(row["n"]),
+                "hit_rate": row["hit_rate"],
+            }
+            for row in rows
+        ],
+    }
 
 
 def _build_date(
@@ -162,7 +197,9 @@ def _prop_and_form(
         "edge": None if edge is None else json_number(edge),
         "gate_open": bool(row["gate_open"]),
         "l10_hits": form_row["l10_hits"],
+        "l10_pushes": form_row["l10_pushes"],
         "l10_n": form_row["l10_n"],
+        "std_10": last_ten_std(games, row["market"], prediction=float(row["prediction"])),
         "as_of": as_of,
     }
     if include_books:

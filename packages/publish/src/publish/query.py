@@ -121,6 +121,18 @@ WHERE r.game_id = %(game_id)s
   AND r.available_at < %(tip)s
 """
 
+_LATEST_GATE_SQL = """
+SELECT DISTINCT ON (market, snapshot_point)
+       market,
+       snapshot_point,
+       decided_at,
+       passed,
+       n,
+       hit_rate
+FROM market_gate
+ORDER BY market, snapshot_point, decided_at DESC
+"""
+
 _GAMES_SQL = """
 SELECT g.game_id,
        g.tip_utc,
@@ -231,6 +243,12 @@ def load_books(
             }
         )
     return books
+
+
+def load_latest_gate(conn: Any) -> dict[tuple[str, str], dict[str, Any]]:
+    """Return the newest ``market_gate`` decision per market and snapshot point."""
+    rows = conn.execute(_LATEST_GATE_SQL).fetchall()
+    return {(row["market"], row["snapshot_point"]): dict(row) for row in rows}
 
 
 def load_check_games(conn: Any) -> list[dict[str, Any]]:
