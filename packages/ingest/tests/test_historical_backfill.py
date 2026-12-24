@@ -447,7 +447,7 @@ def test_postgres_backfill_is_idempotent_and_has_no_duplicate_dates(conn, tmp_pa
         "SELECT game_date_et, tip_utc, available_at FROM games WHERE game_id = 81001"
     ).fetchone()
     assert late["game_date_et"] == date(2021, 1, 15)
-    assert late["available_at"] == late["tip_utc"]
+    assert late["available_at"] == late["tip_utc"] - timedelta(hours=12)
     stat = conn.execute(
         """
         SELECT game_date_et, available_at
@@ -709,3 +709,22 @@ def _snapshot(conn) -> tuple:
         [dict(row) for row in props],
         [dict(row) for row in quarantine],
     )
+
+
+def test_backfilled_game_available_at_is_twelve_hours_before_tip(conn, tmp_path):
+    """A new historical game is visible at the 12h pre-tip snapshot, not at tip."""
+    source = DryRunSource()
+    _run(conn, source, tmp_path)
+    row = conn.execute("SELECT tip_utc, available_at FROM games WHERE game_id = 81001").fetchone()
+    expected = row["tip_utc"] - timedelta(hours=12)
+    assert row["available_at"] == expected
+    hidden = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE game_id = 81001 AND available_at <= %s",
+        (expected - timedelta(seconds=1),),
+    ).fetchone()
+    visible = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE game_id = 81001 AND available_at <= %s",
+        (expected,),
+    ).fetchone()
+    assert hidden["n"] == 0
+    assert visible["n"] == 1

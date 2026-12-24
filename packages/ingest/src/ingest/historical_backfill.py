@@ -18,8 +18,9 @@ three hours, a full NBA game plus overtime and a short delay before the
 final line is knowable. A new ``player_game_stats`` row uses ``tip_utc`` plus
 that buffer. A conflict keeps the later ``available_at``, so a live box score
 posted the next morning stays hidden until that later stamp. A new game row
-uses the tip as ``available_at``. A conflict keeps the earlier stamp, so a
-schedule published before tip stays visible. Opening props use ``opened_at``.
+uses ``tip_utc`` minus twelve hours as ``available_at``. A conflict keeps the
+earlier stamp, so a schedule published before tip stays visible. Opening props
+use ``opened_at``.
 
 A second run with the same checkpoint skips finished units. A dry-run file
 sets ``dry_run`` true. A database run refuses that file unless ``--refresh``
@@ -78,6 +79,10 @@ BACKFILL_SEASON_TYPES = ("regular", "ist", "playin", "playoffs")
 # before the final box is posted, three hours after tip is the earliest
 # instant a historical final line is treated as known.
 GAME_DURATION_BUFFER = timedelta(hours=3)
+# The first labeled snapshot is tip minus 12 hours. A historical game must
+# already be visible at that instant, so a new row is stamped that far ahead
+# of tip rather than at tip itself.
+SCHEDULE_ADVANCE_BUFFER = timedelta(hours=12)
 DEFAULT_REPORT_PATH = Path("/workspace/reports/spo-185-backfill-report.json")
 DEFAULT_CHECKPOINT_PATH = Path("/workspace/reports/spo-185-backfill-checkpoint.json")
 _COUNTING = ("pts", "reb", "ast", "fg3m", "stl", "blk")
@@ -1224,7 +1229,7 @@ def _write_games(conn: Any, games: Sequence[ScheduleGame]) -> int:
                     game.status,
                     game.home.team_id,
                     game.away.team_id,
-                    game.tip_utc,
+                    game.tip_utc - SCHEDULE_ADVANCE_BUFFER,
                 ),
             )
     return len(games)
