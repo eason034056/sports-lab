@@ -220,7 +220,7 @@ def test_refresh_keeps_an_early_schedule_and_a_later_box_score(conn, tmp_path):
     tip = datetime(2021, 1, 16, 3, 30, tzinfo=UTC)
     source = _OneGame()
     _run(conn, source, tmp_path)
-    published = tip - timedelta(hours=2)
+    published = tip - timedelta(hours=24)
     morning = tip + timedelta(hours=14)
     conn.execute("UPDATE games SET available_at = %s WHERE game_id = 85001", (published,))
     conn.execute(
