@@ -445,8 +445,7 @@ describe("event route", () => {
     turnOnSampleData();
     navigationState.search = "gameId=not-a-game";
     renderRoute();
-    expect(await screen.findByRole("heading", { name: "Game not on the slate" })).toBeTruthy();
-    expect(screen.getByText(/No game matches not-a-game/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "This game isn't on the board" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "← All games" }).getAttribute("href")).toBe("/");
     expect(screen.queryByText("Timberwolves")).toBeNull();
     expect(screen.queryByText("Cavaliers")).toBeNull();

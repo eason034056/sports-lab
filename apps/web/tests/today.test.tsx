@@ -25,8 +25,7 @@ describe("Today board", () => {
 
     render(<TodayBoard slate={slate} />);
     expect(screen.getByRole("heading", { name: "Tonight's best reads" })).toBeTruthy();
-    expect(screen.getByText("as of Nov 10, 9:42 AM ET")).toBeTruthy();
-    expect(screen.getByText("TUE · NOV 10 · 6 GAMES")).toBeTruthy();
+    expect(screen.getByText("TUE · NOV 10 · 6 GAMES · UPDATED 9:42 AM ET")).toBeTruthy();
     expect(screen.getByRole("button", { name: "3h", pressed: true })).toBeTruthy();
     expect(topNames()[0]).toContain("Drew Lane");
     expect(topNames()[0]).toContain("-5.5");

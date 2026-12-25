@@ -44,6 +44,5 @@ describe("method page", () => {
 
   it("publishes noindex, nofollow for every route", () => {
     expect(siteMetadata.robots).toEqual({ index: false, follow: false });
-    expect(siteMetadata.title).toBe("No-Vig NBA");
   });
 });

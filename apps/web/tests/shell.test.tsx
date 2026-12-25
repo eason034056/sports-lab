@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -46,6 +46,22 @@ describe("site shell", () => {
     expect(screen.getByText(DISCLAIMER)).toBeTruthy();
   });
 
+  it("carries the SPORTS LAB brand and links it home", () => {
+    render(
+      <SlipProvider>
+        <SiteFrame>
+          <p>Board</p>
+        </SiteFrame>
+      </SlipProvider>,
+    );
+    const header = screen.getByRole("banner");
+    const brand = within(header).getByRole("link", { name: "SPORTS LAB NBA" });
+    expect(brand.getAttribute("href")).toBe("/");
+    expect(brand.textContent).toContain("SL");
+    expect(document.body.textContent).not.toMatch(/No-Vig|\bNV\b/);
+    expect(siteMetadata.title).toBe("SPORTS LAB · NBA");
+  });
+
   it("updates the yellow slip badge when a pick is added", async () => {
     const user = userEvent.setup();
     render(
@@ -90,7 +106,7 @@ describe("static shell source", () => {
     ]) {
       expect(css.toUpperCase()).toContain(color.toUpperCase());
     }
-    expect(css).toContain("height: 68px");
+    expect(css).toContain("--header-height: 68px");
     expect(css).toContain("max-width: 1200px");
     expect(css).toContain("Instrument Sans");
     expect(css).toContain("JetBrains Mono");
