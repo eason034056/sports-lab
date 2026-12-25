@@ -50,9 +50,22 @@ export function PlayerPicker({
   const card = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
-    if (list.current && card.current) {
-      reveal(list.current, card.current);
+    function show(): void {
+      if (list.current && card.current) {
+        reveal(list.current, card.current);
+      }
     }
+    let current = true;
+    show();
+    // Cards change size when the web fonts replace the fallback fonts.
+    void document.fonts.ready.then(() => {
+      if (current) {
+        show();
+      }
+    });
+    return () => {
+      current = false;
+    };
   }, [chosen.prop_id]);
 
   return (
