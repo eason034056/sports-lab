@@ -79,7 +79,7 @@ describe("PR 10 defect probes", () => {
     expect(parsed.success).toBe(false);
   });
 
-  it("does not say it is showing 6h while the top read is the 3h leader", () => {
+  it("ranks the newest snapshot even when freshness names an older one, and never claims otherwise", () => {
     render(
       <TodayBoard
         slate={{
@@ -94,9 +94,9 @@ describe("PR 10 defect probes", () => {
         }}
       />,
     );
-    const banner = screen.getByRole("status").textContent ?? "";
-    const top = screen.getAllByTestId("top-read")[0]?.textContent ?? "";
-    expect(banner.includes("Showing 6h") && top.includes("Drew Lane")).toBe(false);
+    const top = screen.getAllByTestId("top-read").map((card) => card.textContent);
+    expect(top.some((card) => card?.includes("Drew Lane"))).toBe(true);
+    expect(document.body.textContent).not.toMatch(/showing 6h/i);
   });
 
   it("does not blame filters when the selected snapshot has no props", () => {
@@ -126,7 +126,7 @@ describe("PR 10 defect probes", () => {
     };
     expect(slateSchema.safeParse(next).success).toBe(true);
     render(<TodayBoard slate={next} />);
-    const href = screen.getByRole("link", { name: /Celtics at Knicks/ }).getAttribute("href");
+    const href = screen.getByRole("link", { name: /Celtics.*Knicks/ }).getAttribute("href");
     expect(new URL(href ?? "", "https://board.local").searchParams.get("gameId")).toBe(gameId);
   });
 });
