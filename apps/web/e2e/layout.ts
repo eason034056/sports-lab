@@ -102,6 +102,24 @@ export async function digitSpacing(lines: Locator): Promise<number[]> {
   );
 }
 
+/** Text in the body font whose decimal point could disappear, because its digits are not tabular. */
+export async function tightDecimals(area: Locator): Promise<string[]> {
+  return area.evaluateAll((elements) =>
+    elements
+      .flatMap((element) => [element, ...element.querySelectorAll("*")])
+      .filter((element) => {
+        const text = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent);
+        const style = getComputedStyle(element);
+        return (
+          /\d\.\d/.test(text.join("")) &&
+          style.fontFamily.startsWith('"Instrument Sans"') &&
+          style.fontVariantNumeric !== "tabular-nums"
+        );
+      })
+      .map((element) => element.textContent ?? ""),
+  );
+}
+
 /** Grow the window to the page, so that a fixed tab bar does not cover the middle of the picture. */
 export async function showWholePage(page: Page, width: number): Promise<void> {
   const height = await page.evaluate(() => document.documentElement.scrollHeight);

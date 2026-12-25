@@ -26,6 +26,9 @@ window.matchMedia = (query: string) =>
     removeListener: () => undefined,
   });
 
+// jsdom loads no fonts either.
+Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() } });
+
 beforeEach(() => {
   window.localStorage.clear();
 });

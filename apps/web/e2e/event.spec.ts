@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { Slate } from "../src/lib/schema";
 import { syntheticSlate } from "../src/lib/synthetic-fixtures";
 import { expectAccessible, gateWithNoPasses, openPage, publishBoard, SPURS_BEHIND } from "./board";
-import { collisions, digitSpacing, DESKTOP_WIDTHS, PHONE_WIDTHS, showWholePage } from "./layout";
+import { collisions, digitSpacing, DESKTOP_WIDTHS, PHONE_WIDTHS, showWholePage, tightDecimals } from "./layout";
 
 const CASEY = "/event/?gameId=syn-bos-nyk&market=pts&player=Casey+North";
 
@@ -122,8 +122,15 @@ test("keeps 1.5 from looking like 15", async ({ page }) => {
   for (const selector of [button, ".signal:nth-child(2) .signal-detail", ".player-line"]) {
     expect(Math.min(...(await digitSpacing(page.locator(selector)))), selector).toBeGreaterThan(0.7);
   }
-  const heading = await page.locator(".read-main h3").evaluate((title) => getComputedStyle(title).fontVariantNumeric);
-  expect(heading).toBe("tabular-nums");
+});
+
+test("gives every decimal on the page room for its point", async ({ page }) => {
+  await publishBoard(page);
+  for (const market of ["pts", "fg3m"]) {
+    await openPage(page, `/event/?gameId=syn-bos-nyk&market=${market}&player=Casey+North`);
+    await expect(page.locator(".read-summary")).toHaveText(market === "pts" ? /signals agree/ : /We project 3.5 threes/);
+    expect(await tightDecimals(page.locator(".event-head, .event-select, .section-read, .section-odds, .slip-bar"))).toEqual([]);
+  }
 });
 
 test("puts the choices beside the read only when both fit", async ({ page }, { project }) => {
@@ -141,20 +148,49 @@ test("puts the choices beside the read only when both fit", async ({ page }, { p
   }
 });
 
+/** How far the player's card sticks out of the list, in pixels. */
+async function hiddenPart(page: Page, player: string): Promise<number> {
+  const list = await page.locator(".player-list").boundingBox();
+  const chosen = await card(page, player).boundingBox();
+  if (!list || !chosen) {
+    throw new Error("the player list is missing");
+  }
+  return Math.max(
+    list.x - chosen.x,
+    chosen.x + chosen.width - list.x - list.width,
+    list.y - chosen.y,
+    chosen.y + chosen.height - list.y - list.height,
+  );
+}
+
 test("shows a linked player who is far down the list, without moving the page", async ({ page }) => {
   await publishBoard(page, { slate: fullGame() });
   await openPage(page, LAST_PLAYER);
   await expect(card(page, "Player 20")).toHaveAttribute("aria-pressed", "true");
-  const list = await page.locator(".player-list").boundingBox();
-  const chosen = await card(page, "Player 20").boundingBox();
-  if (!list || !chosen) {
-    throw new Error("the player list is missing");
-  }
-  expect(chosen.x).toBeGreaterThanOrEqual(list.x - 1);
-  expect(chosen.x + chosen.width).toBeLessThanOrEqual(list.x + list.width + 1);
-  expect(chosen.y).toBeGreaterThanOrEqual(list.y - 1);
-  expect(chosen.y + chosen.height).toBeLessThanOrEqual(list.y + list.height + 1);
+  await expect.poll(() => hiddenPart(page, "Player 20")).toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("keeps a linked player in view when the fonts arrive after the page", async ({ page }) => {
+  let sendFonts = (): void => undefined;
+  const fontsMaySend = new Promise<void>((resolve) => {
+    sendFonts = resolve;
+  });
+  await page.route("**/*.woff2", async (route) => {
+    await fontsMaySend;
+    await route.continue();
+  });
+  await publishBoard(page, { slate: fullGame() });
+  await page.goto(LAST_PLAYER, { waitUntil: "commit" });
+  await expect(card(page, "Player 20")).toHaveAttribute("aria-pressed", "true");
+  const width = async (): Promise<number> => (await card(page, "Alexander Kingsley-Rowan 19").boundingBox())?.width ?? 0;
+  const before = await width();
+  sendFonts();
+  await page.evaluate(() => document.fonts.ready);
+  if (await page.getByRole("tablist").isVisible()) {
+    await expect.poll(width, "the fonts change the width of a card").not.toBe(before);
+  }
+  await expect.poll(() => hiddenPart(page, "Player 20")).toBeLessThanOrEqual(1);
 });
 
 test("keeps the choices in reach while the page scrolls", async ({ page }, { project }) => {
