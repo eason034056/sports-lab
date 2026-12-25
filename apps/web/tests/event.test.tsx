@@ -16,6 +16,7 @@ import { navigationState } from "./nav";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 beforeEach(() => {
@@ -64,8 +65,8 @@ function expectBoardIsClean(): void {
   expect(screen.queryByRole("button", { name: /ask the agent/i })).toBeNull();
 }
 
-function stubMissing(): void {
-  vi.stubGlobal("fetch", async () => new Response("missing", { status: 404 }));
+function turnOnSampleData(): void {
+  vi.stubEnv("NEXT_PUBLIC_SAMPLE_DATA", "1");
 }
 
 function renderRoute(): void {
@@ -399,8 +400,8 @@ describe("event board", () => {
 });
 
 describe("event route", () => {
-  it("loads the synthetic event when the public files are missing", async () => {
-    stubMissing();
+  it("loads the sample event when the sample flag is on", async () => {
+    turnOnSampleData();
     renderRoute();
     expect(await screen.findByRole("heading", { name: "Drew Lane" })).toBeTruthy();
     expect(screen.getByText(/Sample data/)).toBeTruthy();
@@ -412,7 +413,7 @@ describe("event route", () => {
   });
 
   it("uses the player, market, and snapshot query params", async () => {
-    stubMissing();
+    turnOnSampleData();
     navigationState.search = "gameId=syn-den-min&player=Drew%20Lane&market=reb&point=12h";
     renderRoute();
     expect(await screen.findByRole("heading", { name: "Drew Lane" })).toBeTruthy();
@@ -423,7 +424,7 @@ describe("event route", () => {
 
   it("explains a missed run only while that fallback is on screen", async () => {
     const user = userEvent.setup();
-    stubMissing();
+    turnOnSampleData();
     navigationState.search = "gameId=syn-den-min&point=1h";
     renderRoute();
     expect(await screen.findByRole("status")).toBeTruthy();
@@ -441,7 +442,7 @@ describe("event route", () => {
   });
 
   it("shows a notice for an unknown game and opens the first game when the id is missing", async () => {
-    stubMissing();
+    turnOnSampleData();
     navigationState.search = "gameId=not-a-game";
     renderRoute();
     expect(await screen.findByRole("heading", { name: "Game not on the slate" })).toBeTruthy();

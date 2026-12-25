@@ -2,11 +2,12 @@
 
 import { useEffect, useState, type ReactElement } from "react";
 
-import { loadLatestSlate } from "../lib/load-public";
+import { loadLatestSlate, type Loaded } from "../lib/load-public";
 import type { Slate } from "../lib/schema";
+import { LoadNotice } from "./load-notice";
 import { TodayBoard } from "./today-board";
 
-type LoadState = { kind: "loading" } | { kind: "ready"; value: Slate } | { kind: "error" };
+type LoadState = { kind: "loading" } | Loaded<Slate>;
 
 export function TodayPage(): ReactElement {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
@@ -16,12 +17,12 @@ export function TodayPage(): ReactElement {
     void loadLatestSlate()
       .then((loaded) => {
         if (alive) {
-          setState({ kind: "ready", value: loaded.value });
+          setState(loaded);
         }
       })
       .catch(() => {
         if (alive) {
-          setState({ kind: "error" });
+          setState({ kind: "invalid" });
         }
       });
     return () => {
@@ -32,8 +33,8 @@ export function TodayPage(): ReactElement {
   if (state.kind === "loading") {
     return <p className="loading">Loading tonight's board…</p>;
   }
-  if (state.kind === "error") {
-    return <p className="loading">The published board could not be read.</p>;
+  if (state.kind !== "ready") {
+    return <LoadNotice problem={state.kind} />;
   }
   return <TodayBoard slate={state.value} />;
 }

@@ -1,4 +1,6 @@
-import { isCalendarDate, type SnapshotPoint } from "./schema";
+import { isCalendarDate, type Prop, type SnapshotPoint } from "./schema";
+
+export type Side = "over" | "under";
 
 export type LineFacts = { prediction: number; line: number | null };
 
@@ -53,6 +55,92 @@ export function rankByAbsoluteEdge<T extends LineFacts & { prop_id: string }>(ro
     }
     return left.prop_id.localeCompare(right.prop_id);
   });
+}
+
+type RankTier = "spread" | "edge-only" | "unposted";
+
+const TIER_ORDER = { spread: 0, "edge-only": 1, unposted: 2 } as const satisfies Record<RankTier, number>;
+
+type RankKey = { tier: RankTier; score: number; edge: number };
+
+function rankKey(row: LineFacts & { std_10?: number | null }): RankKey {
+  const edge = absoluteEdge(row);
+  if (edge === null) {
+    return { tier: "unposted", score: 0, edge: 0 };
+  }
+  if (!row.std_10) {
+    return { tier: "edge-only", score: edge, edge };
+  }
+  return { tier: "spread", score: edge / row.std_10, edge };
+}
+
+/**
+ * Rank by edge over the last-ten standard deviation, so markets on different
+ * scales share one list. Rows without a usable spread follow by absolute edge,
+ * and rows without a line come last.
+ */
+export function rankByStandardizedEdge<T extends LineFacts & { prop_id: string; std_10?: number | null }>(
+  rows: readonly T[],
+): T[] {
+  return rows
+    .map((row) => ({ row, key: rankKey(row) }))
+    .sort(
+      (left, right) =>
+        TIER_ORDER[left.key.tier] - TIER_ORDER[right.key.tier] ||
+        right.key.score - left.key.score ||
+        right.key.edge - left.key.edge ||
+        left.row.prop_id.localeCompare(right.row.prop_id),
+    )
+    .map(({ row }) => row);
+}
+
+export type SideRecord = { hits: number; n: number };
+
+/**
+ * Count the last-ten games that landed on `side`. The published `l10_hits`
+ * counts overs only. Files from before `l10_pushes` cannot separate unders
+ * from pushes on a whole-number line, so that case has no record.
+ */
+export function lastTenForSide(
+  prop: Pick<Prop, "line" | "l10_hits" | "l10_n" | "l10_pushes">,
+  side: Side,
+): SideRecord | null {
+  if (prop.line === null || prop.l10_n === 0) {
+    return null;
+  }
+  if (side === "over") {
+    return { hits: prop.l10_hits, n: prop.l10_n };
+  }
+  if (prop.l10_pushes === undefined && Number.isInteger(prop.line)) {
+    return null;
+  }
+  return { hits: prop.l10_n - prop.l10_hits - (prop.l10_pushes ?? 0), n: prop.l10_n };
+}
+
+type SnapshotRow = { game_id: string; snapshot_point: SnapshotPoint };
+
+function latestPoints(props: readonly SnapshotRow[]): Map<string, SnapshotPoint> {
+  const latest = new Map<string, SnapshotPoint>();
+  for (const prop of props) {
+    const current = latest.get(prop.game_id);
+    if (current === undefined || FALLBACK_ORDER.indexOf(prop.snapshot_point) < FALLBACK_ORDER.indexOf(current)) {
+      latest.set(prop.game_id, prop.snapshot_point);
+    }
+  }
+  return latest;
+}
+
+export function latestPoint(props: readonly SnapshotRow[], gameId: string): SnapshotPoint | null {
+  return latestPoints(props).get(gameId) ?? null;
+}
+
+/**
+ * Keep each game's newest snapshot. A prop missing from that snapshot is
+ * dropped: an older copy would bring back a player who has since been ruled out.
+ */
+export function latestByGame<T extends SnapshotRow>(props: readonly T[]): T[] {
+  const latest = latestPoints(props);
+  return props.filter((prop) => latest.get(prop.game_id) === prop.snapshot_point);
 }
 
 export function resolveSnapshot<T extends { snapshot_point: SnapshotPoint }>(

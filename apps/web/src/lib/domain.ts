@@ -17,6 +17,23 @@ export const MARKET_LABELS = {
   ra: "R+A",
 } as const satisfies Record<MarketId, string>;
 
+export const MARKET_SHORT_LABELS = {
+  pts: "PTS",
+  reb: "REB",
+  ast: "AST",
+  fg3m: "3PM",
+  stl: "STL",
+  blk: "BLK",
+  pra: "PRA",
+  pr: "P+R",
+  pa: "P+A",
+  ra: "R+A",
+} as const satisfies Record<MarketId, string>;
+
+export const PRIMARY_MARKETS = ["pts", "reb", "ast", "fg3m", "pra"] as const satisfies readonly MarketId[];
+
+export const MORE_MARKETS = ["stl", "blk", "pr", "pa", "ra"] as const satisfies readonly MarketId[];
+
 export const NAV_ITEMS = [
   { href: "/", label: "Today" },
   { href: "/picks/", label: "Picks" },

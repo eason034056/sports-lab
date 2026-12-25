@@ -7,10 +7,12 @@ import { MARKET_LABELS } from "../lib/domain";
 import { formatAsOf, formatEdge, formatEventDate, formatLean, lineState, rankByAbsoluteEdge } from "../lib/derive";
 import { renderedSnapshotPoint, staleSnapshotCopy } from "../lib/event-query";
 import { formatHitRate } from "../lib/game-log";
+import type { LoadProblem } from "../lib/load-public";
 import { formatAmericanOdds } from "../lib/odds";
 import type { Game, GamePoint, GameProp, Gamelog, MarketId, Slate, SnapshotPoint } from "../lib/schema";
 import { buildSlipItem, useSlip } from "../lib/slip";
 import { EventGameLog } from "./event-game-log";
+import { LoadNotice } from "./load-notice";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
 const EVENT_TABS = [
@@ -27,6 +29,7 @@ export function EventBoard({
   point,
   onPoint,
   gamePoint,
+  problem = null,
   gamelogs,
   initialMarket,
   initialPlayer,
@@ -36,6 +39,7 @@ export function EventBoard({
   point: SnapshotPoint;
   onPoint: (point: SnapshotPoint) => void;
   gamePoint: GamePoint | null;
+  problem?: LoadProblem | null;
   gamelogs: readonly Gamelog[];
   initialMarket: MarketId;
   initialPlayer: string | null;
@@ -84,7 +88,7 @@ export function EventBoard({
         </div>
       </div>
       {!aligned || !selected ? (
-        <p className={aligned ? "empty" : "loading"}>{aligned ? "No picks posted for this snapshot yet." : "Loading snapshot…"}</p>
+        <SnapshotNotice problem={aligned ? "not-posted" : problem} />
       ) : (
         <div className="event-layout">
           <aside className="player-rail" aria-label="Players in this game">
@@ -142,6 +146,16 @@ export function EventBoard({
       )}
     </div>
   );
+}
+
+function SnapshotNotice({ problem }: { problem: LoadProblem | null }): ReactElement {
+  if (problem === null) {
+    return <p className="loading">Loading snapshot…</p>;
+  }
+  if (problem === "not-posted") {
+    return <p className="empty">No picks posted for this snapshot yet.</p>;
+  }
+  return <LoadNotice problem={problem} />;
 }
 
 function EventHeader({

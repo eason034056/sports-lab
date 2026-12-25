@@ -4,9 +4,10 @@ import { useEffect, useState, type ReactElement } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { findSlateGame, readEventQuery } from "../lib/event-query";
-import { loadGamePoint, loadGamelog, loadLatestSlate } from "../lib/load-public";
+import { loadGamePoint, loadGamelog, loadLatestSlate, type LoadProblem, type Loaded } from "../lib/load-public";
 import type { Game, GamePoint, Gamelog, Slate, SnapshotPoint } from "../lib/schema";
 import { EventBoard } from "./event-board";
+import { LoadNotice } from "./load-notice";
 
 type EventShell = {
   slate: Slate;
@@ -14,44 +15,45 @@ type EventShell = {
   gamelogs: readonly Gamelog[];
 };
 
+type EventView =
+  | { kind: "loading" }
+  | { kind: "missing"; gameId: string }
+  | { kind: "ready"; shell: EventShell }
+  | { kind: LoadProblem };
+
+async function loadEvent(gameId: string | null): Promise<EventView> {
+  const loaded = await loadLatestSlate();
+  if (loaded.kind !== "ready") {
+    return loaded;
+  }
+  const slate = loaded.value;
+  const found = findSlateGame(slate, gameId);
+  if (found.kind === "missing") {
+    return found;
+  }
+  const logs = await Promise.all([
+    loadGamelog(slate.date_et, found.game.away_abbr),
+    loadGamelog(slate.date_et, found.game.home_abbr),
+  ]);
+  const gamelogs = logs.flatMap((log) => (log.kind === "ready" ? [log.value] : []));
+  return { kind: "ready", shell: { slate, game: found.game, gamelogs } };
+}
+
 export function EventRoute(): ReactElement {
   const params = useSearchParams();
   const query = readEventQuery(params);
   const [point, setPoint] = useState<SnapshotPoint>(query.point ?? "3h");
-  const [shell, setShell] = useState<EventShell | null>(null);
-  const [gamePoint, setGamePoint] = useState<GamePoint | null>(null);
-  const [view, setView] = useState<"loading" | "missing" | "error" | "ready">("loading");
-  const [missingId, setMissingId] = useState("");
+  const [view, setView] = useState<EventView>({ kind: "loading" });
+  const [gamePoint, setGamePoint] = useState<Loaded<GamePoint> | null>(null);
 
   useEffect(() => {
     let alive = true;
-    setView("loading");
-    setShell(null);
-    setGamePoint(null);
-    void loadLatestSlate()
-      .then(async (loaded) => {
-        const found = findSlateGame(loaded.value, query.gameId);
-        if (!alive) {
-          return;
-        }
-        if (found.kind === "missing") {
-          setMissingId(found.gameId);
-          setView("missing");
-          return;
-        }
-        const [away, home] = await Promise.all([
-          loadGamelog(loaded.value.date_et, found.game.away_abbr),
-          loadGamelog(loaded.value.date_et, found.game.home_abbr),
-        ]);
-        if (!alive) {
-          return;
-        }
-        setShell({ slate: loaded.value, game: found.game, gamelogs: [away.value, home.value] });
-        setView("ready");
-      })
-      .catch(() => {
+    setView({ kind: "loading" });
+    void loadEvent(query.gameId)
+      .catch((): EventView => ({ kind: "invalid" }))
+      .then((next) => {
         if (alive) {
-          setView("error");
+          setView(next);
         }
       });
     return () => {
@@ -60,44 +62,41 @@ export function EventRoute(): ReactElement {
   }, [query.gameId]);
 
   useEffect(() => {
-    if (view !== "ready" || !shell) {
+    if (view.kind !== "ready") {
       return;
     }
     let alive = true;
     setGamePoint(null);
-    void loadGamePoint(shell.game.game_id, point)
+    void loadGamePoint(view.shell.game.game_id, point)
+      .catch((): Loaded<GamePoint> => ({ kind: "invalid" }))
       .then((loaded) => {
         if (alive) {
-          setGamePoint(loaded.value);
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setView("error");
+          setGamePoint(loaded);
         }
       });
     return () => {
       alive = false;
     };
-  }, [view, shell, point]);
+  }, [view, point]);
 
-  if (view === "missing") {
-    return <MissingGame gameId={missingId} />;
-  }
-  if (view === "error") {
-    return <p className="loading">The published event could not be read.</p>;
-  }
-  if (view !== "ready" || !shell) {
+  if (view.kind === "loading") {
     return <p className="loading">Loading event…</p>;
+  }
+  if (view.kind === "missing") {
+    return <MissingGame gameId={view.gameId} />;
+  }
+  if (view.kind !== "ready") {
+    return <LoadNotice problem={view.kind} />;
   }
   return (
     <EventBoard
-      slate={shell.slate}
-      game={shell.game}
+      slate={view.shell.slate}
+      game={view.shell.game}
       point={point}
       onPoint={setPoint}
-      gamePoint={gamePoint}
-      gamelogs={shell.gamelogs}
+      gamePoint={gamePoint?.kind === "ready" ? gamePoint.value : null}
+      problem={gamePoint && gamePoint.kind !== "ready" ? gamePoint.kind : null}
+      gamelogs={view.shell.gamelogs}
       initialMarket={query.market ?? "pts"}
       initialPlayer={query.player}
     />
