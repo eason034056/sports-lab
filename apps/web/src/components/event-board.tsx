@@ -11,8 +11,8 @@ import type { LoadProblem } from "../lib/load-public";
 import { formatAmericanOdds } from "../lib/odds";
 import type { Game, GamePoint, GameProp, Gamelog, MarketId, Slate, SnapshotPoint } from "../lib/schema";
 import { buildSlipItem, useSlip } from "../lib/slip";
+import { StatusTag } from "./board-stamp";
 import { EventGameLog } from "./event-game-log";
-import { LoadNotice } from "./load-notice";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
 const EVENT_TABS = [
@@ -155,7 +155,7 @@ function SnapshotNotice({ problem }: { problem: LoadProblem | null }): ReactElem
   if (problem === "not-posted") {
     return <p className="empty">No picks posted for this snapshot yet.</p>;
   }
-  return <LoadNotice problem={problem} />;
+  return <p className="empty">This snapshot did not load. Reload the page to try again.</p>;
 }
 
 function EventHeader({
@@ -172,7 +172,10 @@ function EventHeader({
   return (
     <section className="event-header">
       <div className="event-kicker-row">
-        <p className="event-kicker">{formatEventDate(slate.date_et)}</p>
+        <div className="board-stamp">
+          <p className="event-kicker">{formatEventDate(slate.date_et)}</p>
+          <StatusTag slate={slate} game={game} />
+        </div>
         <SnapshotSwitcher value={point} onChange={onPoint} />
       </div>
       <div className="event-matchup">

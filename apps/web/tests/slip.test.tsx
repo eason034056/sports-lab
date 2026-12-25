@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +6,7 @@ import { SlipBoard } from "../src/components/slip-page";
 import { paintShareCard, SHARE_FILE_NAME, SHARE_FOOTER, SHARE_TITLE } from "../src/lib/share-card";
 import { SLIP_STORAGE_KEY, SlipProvider, type SlipItem } from "../src/lib/slip";
 import { siteMetadata } from "../src/lib/site";
+import { siteStyles } from "./styles";
 
 const drew: SlipItem = {
   propId: "drew-pts-3h",
@@ -251,7 +250,6 @@ describe("bet slip page", () => {
 
   it("asks crawlers not to index and keeps the mobile tab bar clear of the page", () => {
     expect(siteMetadata.robots).toEqual({ index: false, follow: false });
-    const css = readFileSync(path.join(import.meta.dirname, "../src/app/globals.css"), "utf8");
-    expect(css).toContain("env(safe-area-inset-bottom, 0px)");
+    expect(siteStyles()).toContain("env(safe-area-inset-bottom, 0px)");
   });
 });

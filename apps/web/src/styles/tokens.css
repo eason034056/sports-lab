@@ -1,0 +1,44 @@
+:root {
+  --brand: #3E0F8D;
+  --brand-hover: #2F0A6E;
+  --brand-text: #7B4FC4;
+  --soft: #9564DD;
+  --tint: #ECE6F7;
+  --accent: #E4DA72;
+  --accent-ink: #2A0A60;
+  --on-brand: #E6DDF6;
+  --on-brand-muted: #D9CEF0;
+
+  --canvas: #EEEEEE;
+  --surface: #FFFFFF;
+  --sunken: #F3F1F6;
+  --panel: #F7F6F9;
+
+  --text: #1D1530;
+  --text-quiet: #4A4458;
+  --muted: #625B70;
+
+  --line: #DEDAE5;
+  --line-strong: #D3CCDF;
+  --line-soft: #EEEBF2;
+
+  --against: #B4436C;
+  --against-tint: #F6E3EA;
+  --neutral: #B9B3C4;
+  --caution-tint: #F6F2D2;
+  --caution-ink: #5A5310;
+
+  --font-sans: "Instrument Sans", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --page-gutter: clamp(16px, 3.4vw, 40px);
+  --page-gap: clamp(20px, 3vw, 32px);
+  --header-height: 68px;
+  --tab-bar-height: calc(67px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 800px) {
+  :root {
+    --header-height: 57px;
+  }
+}

@@ -1,0 +1,110 @@
+.pick-player a {
+  color: inherit;
+}
+
+.pick-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.gate-note {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 14px 16px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.search {
+  min-height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  padding: 10px 16px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pick-row {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 16px 18px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.pick-saved {
+  border-color: var(--brand);
+}
+
+.pick-player,
+.pick-prop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.pick-prop {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.pick-prop p,
+.pick-facts {
+  margin: 0;
+}
+
+.pick-facts {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.rank-quiet {
+  font: 700 13px var(--font-mono);
+  color: #8A8496;
+  width: 22px;
+}
+
+.pick-player .team-badge {
+  width: 40px;
+  height: 40px;
+}
+
+.pick-edge {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 90px;
+}
+
+.big-edge-ink {
+  font: 700 24px var(--font-mono);
+  background: transparent;
+}
+
+.big-edge-ink.edge-over {
+  color: var(--brand);
+}
+
+.big-edge-ink.edge-under {
+  color: var(--against);
+}

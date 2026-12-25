@@ -37,21 +37,53 @@ const PAGES = [
 ] as const;
 
 const PROBLEMS = [
-  ["is not posted", () => new Response("denied", { status: 403 }), /not posted yet/],
-  ["cannot be reached", () => new Response("down", { status: 503 }), /could not reach/],
-  ["cannot be read", () => new Response("{}", { status: 200 }), /could not be read/],
+  ["is not posted", () => new Response("denied", { status: 403 }), "Tonight's board isn't up yet"],
+  ["cannot be reached", () => new Response("down", { status: 503 }), "The board didn't load"],
+  ["cannot be read", () => new Response("{}", { status: 200 }), "We can't read tonight's board"],
 ] as const;
 
 describe.each(PAGES)("%s page without a board", (_name, Page) => {
-  it.each(PROBLEMS)("says the board %s and shows no players", async (_problem, response, copy) => {
+  it.each(PROBLEMS)("says the board %s and shows no players", async (_problem, response, title) => {
     serve({ "slate.json": response });
     render(
       <SlipProvider>
         <Page />
       </SlipProvider>,
     );
-    expect(await screen.findByText(copy)).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Casey North|Drew Lane|Sample/);
+  });
+
+  it("loads the board when the visitor tries again", async () => {
+    navigationState.search = "gameId=syn-bos-nyk";
+    let posted = false;
+    serve({ "slate.json": () => (posted ? published("slate.json") : new Response("denied", { status: 403 })) });
+    const user = userEvent.setup();
+    render(
+      <SlipProvider>
+        <Page />
+      </SlipProvider>,
+    );
+    const retry = await screen.findByRole("button", { name: "Check again" });
+    posted = true;
+    await user.click(retry);
+    expect((await screen.findAllByText(/NOV 10/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("heading", { name: "Tonight's board isn't up yet" })).toBeNull();
+  });
+});
+
+describe("event page for a game that is not on the board", () => {
+  it("sends the visitor back to the games", async () => {
+    navigationState.search = "gameId=syn-old-game";
+    serve({ "slate.json": () => published("slate.json") });
+    render(
+      <SlipProvider>
+        <EventRoute />
+      </SlipProvider>,
+    );
+    expect(await screen.findByRole("heading", { level: 1, name: "This game isn't on the board" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "See tonight's games" }).getAttribute("href")).toBe("/");
+    expect(document.body.textContent).not.toContain("syn-old-game");
   });
 });
 

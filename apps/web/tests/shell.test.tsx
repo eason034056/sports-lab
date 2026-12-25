@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { NAV_ITEMS } from "../src/lib/domain";
 import { DISCLAIMER, siteMetadata } from "../src/lib/site";
 import { SlipProvider } from "../src/lib/slip";
 import { syntheticGate, syntheticSlate } from "../src/lib/synthetic-fixtures";
+import { siteStyles } from "./styles";
 
 afterEach(() => {
   cleanup();
@@ -45,6 +46,21 @@ describe("site shell", () => {
     expect(screen.getByText(DISCLAIMER)).toBeTruthy();
   });
 
+  it("carries the SPORTS LAB brand and links it home", () => {
+    render(
+      <SlipProvider>
+        <SiteFrame>
+          <p>Board</p>
+        </SiteFrame>
+      </SlipProvider>,
+    );
+    const header = screen.getByRole("banner");
+    const brand = within(header).getByRole("link", { name: "SL SPORTS LAB NBA" });
+    expect(brand.getAttribute("href")).toBe("/");
+    expect(document.body.textContent).not.toMatch(/No-Vig|\bNV\b/);
+    expect(siteMetadata.title).toBe("SPORTS LAB · NBA");
+  });
+
   it("updates the yellow slip badge when a pick is added", async () => {
     const user = userEvent.setup();
     render(
@@ -54,11 +70,11 @@ describe("site shell", () => {
         </SiteFrame>
       </SlipProvider>,
     );
-    expect(screen.queryByLabelText(/in slip$/)).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Bet Slip" })).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Add Drew Lane points to slip" }));
-    expect(screen.getAllByLabelText("1 in slip")).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Remove Drew Lane points from slip" }));
-    expect(screen.queryByLabelText(/in slip$/)).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Bet Slip" })).toHaveLength(2);
   });
 });
 
@@ -66,7 +82,7 @@ describe("static shell source", () => {
   it("exports a static site and keeps the design tokens", () => {
     const root = path.join(import.meta.dirname, "..");
     const config = readFileSync(path.join(root, "next.config.ts"), "utf8");
-    const css = readFileSync(path.join(root, "src", "app", "globals.css"), "utf8");
+    const css = siteStyles();
     const layout = readFileSync(path.join(root, "src", "app", "layout.tsx"), "utf8");
     expect(config).toContain('output: "export"');
     expect(config).toContain("unoptimized: true");
@@ -89,7 +105,7 @@ describe("static shell source", () => {
     ]) {
       expect(css.toUpperCase()).toContain(color.toUpperCase());
     }
-    expect(css).toContain("height: 68px");
+    expect(css).toContain("--header-height: 68px");
     expect(css).toContain("max-width: 1200px");
     expect(css).toContain("Instrument Sans");
     expect(css).toContain("JetBrains Mono");
