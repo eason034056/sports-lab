@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 
-import { snapshotPointSchema } from "../src/lib/schema";
+import { snapshotPointSchema, type Slate } from "../src/lib/schema";
 import {
   syntheticGamePoint,
   syntheticGamelog,
@@ -15,9 +15,9 @@ export const ON_TIME = "2026-11-10T16:45:00-05:00";
 /** The Spurs game has been missing its 3h snapshot for 45 minutes. */
 export const SPURS_BEHIND = "2026-11-10T18:15:00-05:00";
 
-function publishedJson(pathname: string): unknown {
+function publishedJson(pathname: string, slate: Slate): unknown {
   if (pathname === "latest/slate.json") {
-    return syntheticSlate();
+    return slate;
   }
   if (pathname === "gate.json") {
     return syntheticGate();
@@ -33,11 +33,11 @@ function publishedJson(pathname: string): unknown {
   return null;
 }
 
-/** Serve the sample board through the production loader, at a fixed time. */
-export async function publishBoard(page: Page, now: string = ON_TIME): Promise<void> {
+/** Serve a board through the production loader, at a fixed time. */
+export async function publishBoard(page: Page, now: string = ON_TIME, slate: Slate = syntheticSlate()): Promise<void> {
   await page.clock.setFixedTime(new Date(now));
   await page.route("**/data/v1/public/**", async (route) => {
-    const json = publishedJson(new URL(route.request().url()).pathname.replace("/data/v1/public/", ""));
+    const json = publishedJson(new URL(route.request().url()).pathname.replace("/data/v1/public/", ""), slate);
     await (json === null ? route.fulfill({ status: 403 }) : route.fulfill({ json: { ...json, sample: false } }));
   });
 }
