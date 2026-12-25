@@ -196,12 +196,18 @@ export function formatAsOf(iso: string): string {
     timeZone: "America/New_York",
     month: "short",
     day: "numeric",
+  }).formatToParts(new Date(iso));
+  return `as of ${part(parts, "month")} ${part(parts, "day")}, ${formatUpdated(iso)}`;
+}
+
+export function formatUpdated(iso: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
   }).formatToParts(new Date(iso));
-  const dayPeriod = part(parts, "dayPeriod").toUpperCase();
-  return `as of ${part(parts, "month")} ${part(parts, "day")}, ${part(parts, "hour")}:${part(parts, "minute")} ${dayPeriod} ET`;
+  return `${part(parts, "hour")}:${part(parts, "minute")} ${part(parts, "dayPeriod").toUpperCase()} ET`;
 }
 
 export function formatSlateKicker(dateEt: string, gameCount: number): string {

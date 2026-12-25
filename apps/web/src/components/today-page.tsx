@@ -1,40 +1,22 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 
-import { loadLatestSlate, type Loaded } from "../lib/load-public";
-import type { Slate } from "../lib/schema";
+import { loadLatestSlate } from "../lib/load-public";
+import { useLoad } from "../lib/use-load";
 import { LoadNotice } from "./load-notice";
 import { TodayBoard } from "./today-board";
 
-type LoadState = { kind: "loading" } | Loaded<Slate>;
+const loadToday = () => loadLatestSlate();
 
 export function TodayPage(): ReactElement {
-  const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const { view, retry } = useLoad(loadToday);
 
-  useEffect(() => {
-    let alive = true;
-    void loadLatestSlate()
-      .then((loaded) => {
-        if (alive) {
-          setState(loaded);
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setState({ kind: "invalid" });
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  if (state.kind === "loading") {
+  if (view.kind === "loading") {
     return <p className="loading">Loading tonight's board…</p>;
   }
-  if (state.kind !== "ready") {
-    return <LoadNotice problem={state.kind} />;
+  if (view.kind !== "ready") {
+    return <LoadNotice problem={view.kind} onRetry={retry} />;
   }
-  return <TodayBoard slate={state.value} />;
+  return <TodayBoard slate={view.value} />;
 }

@@ -4,16 +4,15 @@ import { useState, type ReactElement } from "react";
 
 import { MARKET_LABELS } from "../lib/domain";
 import {
-  formatAsOf,
   formatEdge,
   formatLean,
-  formatSlateKicker,
   lineState,
   rankByAbsoluteEdge,
   resolveSnapshot,
 } from "../lib/derive";
 import { eventHref } from "../lib/paths";
 import type { Game, Slate, SnapshotPoint } from "../lib/schema";
+import { BoardStamp } from "./board-stamp";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
 function openingPoint(slate: Slate): SnapshotPoint {
@@ -65,13 +64,12 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
       ) : null}
       <section className="hero">
         <div className="hero-copy">
-          <p className="kicker">{formatSlateKicker(slate.date_et, slate.games.length)}</p>
+          <BoardStamp slate={slate} showGames />
           <h1>Tonight's best reads</h1>
           <p className="hero-note">
             Each card shows a predicted stat, the median line, and the edge between them. The largest absolute edges
             come first.
           </p>
-          <p className="as-of">{formatAsOf(slate.as_of)}</p>
         </div>
         <div className="hero-actions">
           <SnapshotSwitcher value={point} onChange={setPoint} />

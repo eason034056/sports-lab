@@ -55,9 +55,8 @@ describe("site shell", () => {
       </SlipProvider>,
     );
     const header = screen.getByRole("banner");
-    const brand = within(header).getByRole("link", { name: "SPORTS LAB NBA" });
+    const brand = within(header).getByRole("link", { name: "SL SPORTS LAB NBA" });
     expect(brand.getAttribute("href")).toBe("/");
-    expect(brand.textContent).toContain("SL");
     expect(document.body.textContent).not.toMatch(/No-Vig|\bNV\b/);
     expect(siteMetadata.title).toBe("SPORTS LAB · NBA");
   });
@@ -71,11 +70,11 @@ describe("site shell", () => {
         </SiteFrame>
       </SlipProvider>,
     );
-    expect(screen.queryByLabelText(/in slip$/)).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Bet Slip" })).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Add Drew Lane points to slip" }));
-    expect(screen.getAllByLabelText("1 in slip")).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Remove Drew Lane points from slip" }));
-    expect(screen.queryByLabelText(/in slip$/)).toBeNull();
+    expect(screen.getAllByRole("link", { name: "Bet Slip" })).toHaveLength(2);
   });
 });
 

@@ -5,28 +5,24 @@
 }
 
 .site-header {
-  height: 68px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
-.header-inner,
-.page {
-  max-width: 1200px;
-  margin: 0 auto;
-  width: 100%;
-}
-
 .header-inner {
-  height: 68px;
-  display: flex;
+  height: calc(var(--header-height) - 1px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 24px;
   padding: 0 32px;
 }
 
 .brand {
+  justify-self: start;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -53,6 +49,7 @@
   font-weight: 700;
   font-size: 18px;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .brand-league {
@@ -63,25 +60,20 @@
   color: var(--brand);
 }
 
-.desktop-nav,
-.tab-bar {
+.desktop-nav {
   display: flex;
   gap: 4px;
 }
 
-.nav-link,
-.tab-link {
+.nav-link {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: #4A4458;
-  font-weight: 600;
-}
-
-.nav-link {
   padding: 9px 16px;
   border-radius: 999px;
+  color: var(--text-quiet);
   font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .nav-link[aria-current="page"] {
@@ -89,13 +81,19 @@
   color: var(--brand);
 }
 
+.link-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .slip-badge {
   min-width: 20px;
   height: 20px;
   padding: 0 6px;
   border-radius: 999px;
-  background: #E4DA72;
-  color: #2A0A60;
+  background: var(--accent);
+  color: var(--accent-ink);
   font: 700 11px var(--font-mono);
   display: inline-flex;
   align-items: center;
@@ -103,21 +101,29 @@
 }
 
 .page {
-  padding: 28px 32px 56px;
+  width: 100%;
+  max-width: 1200px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: var(--page-gutter) var(--page-gutter) 0;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--page-gap);
   flex: 1;
 }
 
 .site-footer {
-  padding: 8px 32px 28px;
+  width: 100%;
   max-width: 1200px;
   margin: 0 auto;
-  width: 100%;
+  padding: var(--page-gap) var(--page-gutter) 56px;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.site-footer p {
+  margin: 0;
 }
 
 .tab-bar {
@@ -125,17 +131,37 @@
 }
 
 @media (max-width: 800px) {
-  .site-header {
-    height: auto;
+  .header-inner {
+    grid-template-columns: 1fr;
+    padding: 0 16px;
   }
 
-  .header-inner {
-    height: auto;
-    padding: 14px 16px;
+  .brand {
+    gap: 8px;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    font-size: 12px;
+  }
+
+  .brand-name {
+    font-size: 17px;
+  }
+
+  .brand-league {
+    font-size: 10px;
+    padding: 3px 6px;
   }
 
   .desktop-nav {
     display: none;
+  }
+
+  .site-footer {
+    padding-bottom: calc(var(--tab-bar-height) + 24px);
   }
 
   .tab-bar {
@@ -144,22 +170,22 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 5;
+    z-index: 10;
+    height: var(--tab-bar-height);
     background: var(--surface);
     border-top: 1px solid var(--line);
     padding: 0 6px calc(10px + env(safe-area-inset-bottom, 0px));
-    justify-content: space-around;
   }
 
   .tab-link {
     flex: 1;
+    display: flex;
     flex-direction: column;
-    gap: 4px;
-    min-height: 56px;
-    padding: 8px 0 4px;
-    font-size: 12px;
+    align-items: center;
+    gap: 6px;
     color: var(--muted);
-    position: relative;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .tab-link[aria-current="page"] {
@@ -170,28 +196,24 @@
     width: 28px;
     height: 3px;
     border-radius: 0 0 3px 3px;
-    background: transparent;
   }
 
   .tab-link[aria-current="page"] .tab-mark {
     background: var(--brand);
   }
 
+  .tab-link .link-label {
+    position: relative;
+    padding-top: 6px;
+  }
+
   .tab-link .slip-badge {
     position: absolute;
-    top: 6px;
-    right: 12px;
-  }
-
-  .page {
-    padding: 16px 16px calc(112px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .site-footer {
-    padding: 0 16px calc(112px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .page {
-    min-width: 0;
+    top: 0;
+    left: calc(100% + 2px);
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 10px;
   }
 }

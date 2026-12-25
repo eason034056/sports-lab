@@ -212,7 +212,7 @@
 
 .share-detail {
   margin: 4px 0 0;
-  color: #E6DDF6;
+  color: var(--on-brand);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -225,7 +225,7 @@
 
 .share-foot {
   margin: 0;
-  color: #D9CEF0;
+  color: var(--on-brand-muted);
   font-size: 12px;
 }
 

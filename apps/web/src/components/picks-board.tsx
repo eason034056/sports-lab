@@ -5,7 +5,6 @@ import { useState, type ReactElement } from "react";
 import { OPEN_MARKET_IDS, openMarkets } from "../lib/board-rules";
 import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import {
-  formatAsOf,
   formatEdge,
   formatLean,
   lineState,
@@ -15,6 +14,7 @@ import {
 import { eventHref } from "../lib/paths";
 import type { GateReport, MarketId, Position, Prop, Slate, SnapshotPoint } from "../lib/schema";
 import { buildSlipItem, useSlip } from "../lib/slip";
+import { BoardStamp } from "./board-stamp";
 import { SnapshotSwitcher } from "./snapshot-switcher";
 
 type LeanFilter = "all" | "over" | "under";
@@ -58,7 +58,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
     <div className="stack">
       <div className="page-head">
         <div>
-          <p className="kicker kicker-soft">{formatAsOf(slate.as_of)}</p>
+          <BoardStamp slate={slate} />
           <h1>Daily Picks</h1>
           <p className="muted">
             All 10 markets stay on the board, ranked by the absolute edge between the prediction and the median line.

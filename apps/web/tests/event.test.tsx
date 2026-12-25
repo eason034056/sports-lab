@@ -176,7 +176,7 @@ describe("event board", () => {
     renderBoard();
     expect(screen.queryByLabelText(/in slip$/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Add Casey North to bet slip" }));
-    expect(screen.getAllByLabelText("1 in slip")).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2);
     await waitFor(() => {
       expect(window.localStorage.getItem(SLIP_STORAGE_KEY)).toContain("casey-north-pts-3h");
     });
@@ -446,7 +446,6 @@ describe("event route", () => {
     navigationState.search = "gameId=not-a-game";
     renderRoute();
     expect(await screen.findByRole("heading", { name: "This game isn't on the board" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "← All games" }).getAttribute("href")).toBe("/");
     expect(screen.queryByText("Timberwolves")).toBeNull();
     expect(screen.queryByText("Cavaliers")).toBeNull();
 

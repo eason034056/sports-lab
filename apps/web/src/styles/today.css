@@ -1,9 +1,3 @@
-.as-of {
-  margin: 0;
-  color: #E6DDF6;
-  font-size: 14px;
-}
-
 .hero {
   background: var(--brand);
   color: var(--surface);
@@ -12,6 +6,10 @@
   display: flex;
   flex-direction: column;
   gap: 22px;
+}
+
+.hero .kicker {
+  color: var(--accent);
 }
 
 .hero h1 {
@@ -25,7 +23,7 @@
   margin: 12px 0 0;
   max-width: 620px;
   line-height: 1.55;
-  color: #E6DDF6;
+  color: var(--on-brand);
 }
 
 .hero-copy {
@@ -113,7 +111,7 @@
 .muted-on-brand,
 .fine-on-brand {
   margin: 0;
-  color: #D9CEF0;
+  color: var(--on-brand-muted);
   font-size: 13px;
 }
 
@@ -135,22 +133,22 @@
 
 .game-read {
   padding-top: 14px;
-  border-top: 1px solid #EEEBF2;
+  border-top: 1px solid var(--line-soft);
   align-items: flex-end;
 }
 
 @media (max-width: 800px) {
   .hero {
     min-width: 0;
-  }
-
-  .hero {
     border-radius: 0;
-    margin: 0 -16px;
-    padding: 8px 0 0;
+    padding: 0;
     background: transparent;
     color: var(--text);
     gap: 14px;
+  }
+
+  .hero .kicker {
+    color: var(--brand-text);
   }
 
   .hero h1 {
@@ -158,7 +156,6 @@
   }
 
   .hero-note,
-  .as-of,
   .fine-on-brand,
   .muted-on-brand {
     color: var(--muted);
@@ -167,7 +164,7 @@
   .hero .switcher button {
     background: var(--surface);
     color: var(--text);
-    border-color: #D3CCDF;
+    border-color: var(--line-strong);
   }
 
   .hero .switcher button[aria-pressed="true"] {
@@ -181,11 +178,10 @@
     gap: 10px;
     overflow-x: auto;
     scroll-snap-type: x mandatory;
-    width: 100%;
-    max-width: 100%;
     min-width: 0;
-    margin: 0;
-    padding: 0 16px 4px;
+    margin: 0 calc(-1 * var(--page-gutter));
+    padding: 0 var(--page-gutter) 4px;
+    scroll-padding: 0 var(--page-gutter);
   }
 
   .top-read {

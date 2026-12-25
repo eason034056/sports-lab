@@ -97,7 +97,7 @@
 
 .method-step .method-formula {
   margin: 0;
-  color: #1D1530;
+  color: var(--text);
   background: var(--tint);
   border-radius: 12px;
   padding: 14px 16px;

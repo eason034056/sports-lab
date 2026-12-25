@@ -10,6 +10,7 @@
 }
 
 .gate-note {
+  margin: 0;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 16px;
@@ -25,7 +26,7 @@
 .search {
   min-height: 44px;
   border-radius: 999px;
-  border: 1px solid #D3CCDF;
+  border: 1px solid var(--line-strong);
   padding: 10px 16px;
   background: var(--surface);
   color: var(--text);

@@ -32,8 +32,6 @@
   flex: none;
 }
 
-.event-shell > .sample-banner,
-.event-shell > .stale-banner,
 .event-market > .eyebrow,
 .event-filters .eyebrow,
 .log-stat > .eyebrow {
@@ -141,7 +139,7 @@
 }
 
 .event-tab {
-  border: 1px solid #D3CCDF;
+  border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--text);
   border-radius: 999px;
@@ -321,7 +319,7 @@
   left: 0;
   right: 0;
   z-index: 2;
-  border-top: 2px dashed #2A0A60;
+  border-top: 2px dashed var(--accent-ink);
   pointer-events: none;
 }
 
@@ -378,7 +376,7 @@
 
 .log-table td {
   padding: 8px 6px;
-  border-bottom: 1px solid #EEEBF2;
+  border-bottom: 1px solid var(--line-soft);
   white-space: nowrap;
 }
 
