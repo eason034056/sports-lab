@@ -31,7 +31,7 @@ function publishedJson(pathname: string, { slate, gate }: Published): unknown {
   }
   const game = /^latest\/games\/([^/]+)\/([^/]+)\.json$/.exec(pathname);
   if (game) {
-    return syntheticGamePoint(game[1] ?? "", snapshotPointSchema.parse(game[2]));
+    return syntheticGamePoint(game[1] ?? "", snapshotPointSchema.parse(game[2]), slate);
   }
   const log = /^gamelog\/([^/]+)\/([^/]+)\.json$/.exec(pathname);
   if (log) {

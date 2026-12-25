@@ -95,8 +95,8 @@ test("opens the exact player and market from anywhere on a pick", async ({ page 
   const box = await pick.boundingBox();
   await pick.click({ position: { x: (box?.width ?? 0) / 2, y: (box?.height ?? 0) - 4 } });
   await expect(page).toHaveURL("/event/?gameId=syn-sas-dal&market=stl&player=Taylor+Moss");
-  await expect(page.getByRole("heading", { level: 1, name: "Taylor Moss" })).toBeVisible();
-  await expect(page.getByTestId("event-read")).toContainText("steals");
+  await expect(page.getByRole("button", { name: /^Taylor Moss / })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("event-read").getByRole("heading", { level: 3 })).toHaveText("Over 1.0 steals");
 });
 
 test("adds a pick to the slip without leaving the page", async ({ page }) => {
