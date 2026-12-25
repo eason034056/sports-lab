@@ -2,7 +2,7 @@
 
 import { useState, type ReactElement } from "react";
 
-import { openMarkets } from "../lib/board-rules";
+import { OPEN_MARKET_IDS, openMarkets } from "../lib/board-rules";
 import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import {
   formatAsOf,
@@ -52,7 +52,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
   const [query, setQuery] = useState("");
   const resolved = resolveSnapshot(slate.props, point);
   const rows = rankByAbsoluteEdge(resolved.props).filter((prop) => matches(prop, position, market, lean, query));
-  const markets = openMarkets(gate);
+  const markets = gate ? openMarkets(gate) : OPEN_MARKET_IDS;
 
   return (
     <div className="stack">

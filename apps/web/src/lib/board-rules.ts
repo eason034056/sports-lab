@@ -13,6 +13,6 @@ export const OPEN_MARKET_IDS = [
   "ra",
 ] as const satisfies readonly MarketId[];
 
-export function openMarkets(_gate: GateReport | null): readonly MarketId[] {
+export function openMarkets(_gate: GateReport): readonly MarketId[] {
   return OPEN_MARKET_IDS;
 }
