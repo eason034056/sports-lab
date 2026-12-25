@@ -41,6 +41,7 @@ function crowdedSlate(): Slate {
     ...row,
     prop_id: `crowded-${index}`,
     game_id: game.game_id,
+    team: game.away_abbr,
     player: "Alexander Kingsley-Rowan Jr.",
     prediction: 25,
     line: 13.5,
@@ -118,6 +119,7 @@ test("keeps the top reads readable at every width", async ({ page }, { project }
   test.skip(project.name !== "1280", "this test sets its own widths");
   await publishBoard(page, ON_TIME, crowdedSlate());
   await openPage(page, "/");
+  await expect(page.getByTestId("top-read")).toHaveCount(3);
   for (const width of [...PHONE_WIDTHS, ...DESKTOP_WIDTHS]) {
     await page.setViewportSize({ width, height: 844 });
     const found = await collisions(page, ".top-read", ["h2", ".rank", ".tag", ".top-read-game", ".top-read-foot p:first-child", ".big-edge"]);

@@ -31,6 +31,17 @@ function toRead(prop: Prop): Read | null {
   return { prop, side: state.lean, line: state.line, edge: state.edge };
 }
 
+/** Points, PRA, and P+R move together, so one player could otherwise fill every card. */
+function onePerPlayer(ranked: readonly Read[]): Read[] {
+  const seen = new Set<string>();
+  return ranked.filter(({ prop }) => {
+    const player = `${prop.team} ${prop.player}`;
+    const isFirst = !seen.has(player);
+    seen.add(player);
+    return isFirst;
+  });
+}
+
 function readText({ prop, side, line }: Read): string {
   return `${formatLean(side)} ${line.toFixed(1)} ${MARKET_SHORT_LABELS[prop.market]}`;
 }
@@ -38,7 +49,7 @@ function readText({ prop, side, line }: Read): string {
 export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
   const ranked = rankByStandardizedEdge(latestByGame(slate.props));
   const reads = ranked.map(toRead).filter((read) => read !== null);
-  const top = reads.filter(({ prop }) => prop.l10_n >= MIN_RECENT_GAMES).slice(0, TOP_READS);
+  const top = onePerPlayer(reads.filter(({ prop }) => prop.l10_n >= MIN_RECENT_GAMES)).slice(0, TOP_READS);
   const pickCount = ranked.length > 0 ? `${ranked.length.toLocaleString("en-US")} ` : "";
 
   return (
