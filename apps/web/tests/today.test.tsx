@@ -89,6 +89,23 @@ describe("top reads", () => {
     expect(topPlayers()).toEqual(["Five Games"]);
   });
 
+  it("gives each player one card, for the strongest read", () => {
+    render(
+      <TodayBoard
+        slate={slateWith(
+          { player: "Star", market: "pra", prediction: 33.5, line: 24.5, std_10: 5 },
+          { player: "Star", market: "pts", prediction: 34.5, line: 24.5, std_10: 5 },
+          { player: "Star", market: "pr", prediction: 32.5, line: 24.5, std_10: 5 },
+          { player: "Second", prediction: 27.5 },
+          { player: "Star", team: "DEN", prediction: 26.5 },
+        )}
+      />,
+    );
+    expect(topPlayers()).toEqual(["Star", "Second", "Star"]);
+    expect(screen.getAllByTestId("top-read")[0]?.textContent).toContain("Over 24.5 PTS");
+    expect(screen.getAllByTestId("top-read")[2]?.textContent).toContain("+2.0");
+  });
+
   it("shows the side, line, edge, and last ten for that side", () => {
     render(<TodayBoard slate={slateWith({ prediction: 22, line: 27.5, l10_hits: 3, l10_pushes: 1 })} />);
     const lane = card("Drew Lane");
