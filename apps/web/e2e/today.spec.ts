@@ -127,6 +127,28 @@ test("keeps the top reads readable at every width", async ({ page }, { project }
   }
 });
 
+test("keeps 1.5 from looking like 15", async ({ page }) => {
+  const slate = syntheticSlate();
+  await publishBoard(page, ON_TIME, {
+    ...slate,
+    props: slate.props.map((prop) => ({ ...prop, market: "fg3m" as const, prediction: 2.5, line: 1.5 })),
+  });
+  await openPage(page, "/");
+  for (const selector of [".top-read-foot p:first-child", ".read-line"]) {
+    const spaces = await page.locator(selector).evaluateAll((reads) =>
+      reads.map((read) => {
+        const text = read.firstChild as Text;
+        const beforePoint = document.createRange();
+        beforePoint.setStart(text, text.data.indexOf("1.5"));
+        beforePoint.setEnd(text, text.data.indexOf("1.5") + 2);
+        return beforePoint.getBoundingClientRect().width / parseFloat(getComputedStyle(read).fontSize);
+      }),
+    );
+    expect(spaces.length, selector).toBeGreaterThan(2);
+    expect(Math.min(...spaces), selector).toBeGreaterThan(0.75);
+  }
+});
+
 test("slides through the top reads on a phone", async ({ page }, { project }) => {
   test.skip(project.name !== "390", "only phones slide");
   await publishBoard(page);
