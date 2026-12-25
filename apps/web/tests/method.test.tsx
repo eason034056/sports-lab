@@ -24,12 +24,13 @@ describe("method page", () => {
     expect(screen.getByRole("heading", { name: "Median line and edge" })).toBeTruthy();
     expect(screen.getByText("edge = prediction - median_line")).toBeTruthy();
     expect(screen.getByText(/median line/)).toBeTruthy();
-    expect(screen.getByText(/absolute value of that edge/)).toBeTruthy();
+    expect(screen.getByText(/divided by how much the player’s last ten games vary/)).toBeTruthy();
     expect(screen.getByText(/plain stats/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Walk-forward validation" })).toBeTruthy();
     expect(screen.getByText(/only games played before that date/)).toBeTruthy();
     expect(screen.getByText(/out of sample/)).toBeTruthy();
     expect(screen.getByText(/look-ahead leakage/)).toBeTruthy();
+    expect(screen.getByText(/The Unvalidated label never hides a pick or changes its rank/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Disclaimer" })).toBeTruthy();
     expect(screen.getByText(/informational and research purposes only/)).toBeTruthy();
     expect(screen.getByText(/not betting advice/)).toBeTruthy();

@@ -88,27 +88,6 @@ describe("event page for a game that is not on the board", () => {
 });
 
 describe("pages with part of their data", () => {
-  it("shows picks without a gate sentence when the gate file is not posted", async () => {
-    serve({ "slate.json": () => published("slate.json") });
-    render(
-      <SlipProvider>
-        <PicksPage />
-      </SlipProvider>,
-    );
-    expect(await screen.findByRole("heading", { name: "Daily Picks" })).toBeTruthy();
-    expect(screen.queryByText(/gate cell/)).toBeNull();
-  });
-
-  it("counts closed gate cells when the gate file is posted", async () => {
-    serve({ "slate.json": () => published("slate.json"), "gate.json": () => published("gate.json") });
-    render(
-      <SlipProvider>
-        <PicksPage />
-      </SlipProvider>,
-    );
-    expect(await screen.findByText(/gate cell/)).toBeTruthy();
-  });
-
   it("keeps the event open when the game logs are not posted", async () => {
     navigationState.search = "gameId=syn-bos-nyk&point=6h&player=Casey%20North";
     serve({ "slate.json": () => published("slate.json"), "/6h.json": () => published("game-point.json") });

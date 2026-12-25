@@ -13,6 +13,7 @@ from backtest.report import (
     build_gate_report,
     write_gate_outputs,
 )
+from db.constants import MARKETS
 from helpers import many_hits, scored_row
 
 REPO = Path(__file__).resolve().parents[3]
@@ -67,8 +68,8 @@ def test_write_gate_outputs_stays_out_of_the_site(tmp_path: Path) -> None:
     assert not public.exists()
     assert SITE_GATE_PATH == "/data/v1/public/gate.json"
     board = (REPO / "apps" / "web" / "src" / "lib" / "board-rules.ts").read_text(encoding="utf-8")
-    assert "return OPEN_MARKET_IDS;" in board
-    assert "gate.cells" not in board
+    assert "OPEN_MARKET_IDS" in board
+    assert "gate" not in board.lower()
 
 
 def test_failed_report_does_not_close_site_markets(tmp_path: Path) -> None:
@@ -82,11 +83,12 @@ def test_failed_report_does_not_close_site_markets(tmp_path: Path) -> None:
         decided_at=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
     )
     board = (REPO / "apps" / "web" / "src" / "lib" / "board-rules.ts").read_text(encoding="utf-8")
-    assert "export function openMarkets(_gate: GateReport): readonly MarketId[]" in board
-    assert "return OPEN_MARKET_IDS;" in board
-    picks = (REPO / "apps" / "web" / "src" / "components" / "picks-board.tsx").read_text(
+    assert "gate" not in board.lower()
+    for market in MARKETS:
+        assert f'"{market}"' in board
+    method = (REPO / "apps" / "web" / "src" / "components" / "method-page.tsx").read_text(
         encoding="utf-8"
     )
-    assert "Every market stays on this board." in picks
+    assert "The Unvalidated label never hides a pick or changes its rank." in method
     score = score_combo(rows)
     assert score.n == 2

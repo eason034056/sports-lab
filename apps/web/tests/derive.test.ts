@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import { openMarkets } from "../src/lib/board-rules";
 import {
   absoluteEdge,
   formatAsOf,
@@ -11,7 +10,6 @@ import {
   resolveSnapshot,
   roundTenth,
 } from "../src/lib/derive";
-import { syntheticGate } from "../src/lib/synthetic-fixtures";
 
 describe("line and edge", () => {
   it("computes edge as prediction minus the median line", () => {
@@ -110,27 +108,5 @@ describe("copy helpers", () => {
     expect(formatSlateKicker("2026-11-10", 6)).toBe("TUE · NOV 10 · 6 GAMES");
     expect(formatSlateKicker("2026-11-31", 6)).toBe("DATE · 2026-11-31 · 6 GAMES");
     expect(formatSlateKicker("2026-13-01", 1)).toBe("DATE · 2026-13-01 · 1 GAME");
-  });
-});
-
-describe("gate visibility", () => {
-  it("keeps every market open even when every gate cell failed", () => {
-    const gate = syntheticGate();
-    const closed = {
-      ...gate,
-      cells: gate.cells.map((cell) => ({ ...cell, passed: false })),
-    };
-    expect(openMarkets(closed)).toEqual([
-      "pts",
-      "reb",
-      "ast",
-      "fg3m",
-      "stl",
-      "blk",
-      "pra",
-      "pr",
-      "pa",
-      "ra",
-    ]);
   });
 });

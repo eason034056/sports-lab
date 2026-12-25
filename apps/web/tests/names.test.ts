@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { lastName } from "../src/lib/player-names";
+import { foldName, lastName } from "../src/lib/player-names";
 import { teamShortName } from "../src/lib/team-names";
 
 describe("lastName", () => {
@@ -14,6 +14,21 @@ describe("lastName", () => {
     ["Nene", "Nene"],
   ])("turns %s into %s", (full, last) => {
     expect(lastName(full)).toBe(last);
+  });
+});
+
+describe("foldName", () => {
+  it.each([
+    ["Luka Dončić", "luka doncic"],
+    ["Dennis Schröder", "dennis schroder"],
+    ["De’Aaron Fox", "deaaron fox"],
+    ["De'Aaron Fox", "deaaron fox"],
+    ["P.J. Washington", "pj washington"],
+    ["Karl-Anthony Towns", "karl anthony towns"],
+    ["  drew   lane ", "drew lane"],
+  ])("lets %s be typed as %s", (name, typed) => {
+    expect(foldName(name)).toBe(typed);
+    expect(foldName(typed)).toBe(typed);
   });
 });
 

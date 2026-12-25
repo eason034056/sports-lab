@@ -99,21 +99,14 @@ describe("PR 10 defect probes", () => {
     expect(document.body.textContent).not.toMatch(/showing 6h/i);
   });
 
-  it("does not blame filters when the selected snapshot has no props", () => {
-    const slate = syntheticSlate();
-    const onlyOneHour = {
-      ...slate,
-      props: slate.props
-        .filter((prop) => prop.snapshot_point === "3h")
-        .map((prop) => ({ ...prop, snapshot_point: "1h" as const })),
-    };
+  it("does not blame the filters when nothing is posted", () => {
     render(
       <SlipProvider>
-        <PicksBoard slate={onlyOneHour} gate={syntheticGate()} />
+        <PicksBoard slate={{ ...syntheticSlate(), props: [] }} gate={syntheticGate()} />
       </SlipProvider>,
     );
     expect(screen.queryByText("No picks match these filters.")).toBeNull();
-    expect(screen.getByText("No picks posted for this snapshot yet.")).toBeTruthy();
+    expect(screen.getByText("No picks posted yet. Check back closer to tip-off.")).toBeTruthy();
   });
 
   it("round-trips a schema-valid game id that contains an ampersand", () => {
