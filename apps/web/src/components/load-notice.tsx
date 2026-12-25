@@ -6,7 +6,7 @@ import { StateCard } from "./state-card";
 const COPY = {
   "not-posted": {
     title: "Tonight's board isn't up yet",
-    body: "The first reads post about 12 hours before tip-off. Updates follow at 6 hours, 3 hours, and 1 hour.",
+    body: "The first reads post about 12 hours before tip-off, with updates until 1 hour before.",
     retry: "Check again",
   },
   unreachable: {
