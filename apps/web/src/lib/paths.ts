@@ -5,7 +5,7 @@ const GAME_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TEAM = /^[A-Z]{2,4}$/;
 
 export function eventHref(gameId: string, read?: { market: MarketId; player: string }): string {
-  const params = new URLSearchParams({ gameId, ...read });
+  const params = new URLSearchParams(read ? { gameId, market: read.market, player: read.player } : { gameId });
   return `/event/?${params.toString()}`;
 }
 

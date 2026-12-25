@@ -59,6 +59,11 @@ describe("sample board covers the cases the pages must handle", () => {
     expect(find(board, "Alexander Kingsley-Rowan", "pts", "1h").l10_n).toBe(4);
   });
 
+  it("only posts lines a sportsbook would", () => {
+    const lines = slate.props.flatMap((prop) => (prop.line === null ? [] : [prop.line]));
+    expect(Math.min(...lines)).toBe(0.5);
+  });
+
   it("gives every other row a spread", () => {
     const without = slate.props.filter((prop) => !prop.std_10).map((prop) => prop.player);
     expect(new Set(without)).toEqual(new Set(["Avery Stone"]));

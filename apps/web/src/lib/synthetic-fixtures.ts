@@ -100,7 +100,7 @@ function override(point: SnapshotPoint, player: string, market: MarketId): Overr
     return { prediction: 22, line: 27.5 };
   }
   if (point === "3h" && player === "Casey North" && market === "pts") {
-    return { prediction: 31, line: 26.5 };
+    return { prediction: 31, line: 26.5, std_10: 6 };
   }
   if (point === "3h" && player === "Blake Rowan" && market === "ast") {
     return { prediction: 12, line: 8.5 };
@@ -157,7 +157,7 @@ function buildProps(): Prop[] {
         const stat = seed.base[market];
         const replaced = override(point, seed.player, market);
         const prediction = replaced?.prediction ?? stat;
-        const line = unpostedPlayer(seed.player) ? null : (replaced ? replaced.line : roundTenth(stat - 0.5));
+        const line = unpostedPlayer(seed.player) ? null : (replaced ? replaced.line : Math.max(0.5, roundTenth(stat - 0.5)));
         props.push({
           prop_id: `${slug(seed.player)}-${market}-${point}`,
           game_id: seed.gameId,

@@ -113,7 +113,6 @@
   border-color: var(--brand);
 }
 
-.section-head,
 .page-head {
   display: flex;
   justify-content: space-between;
@@ -147,7 +146,6 @@
   color: var(--muted);
 }
 
-.section-head h2,
 .page-head h1 {
   margin: 0;
   letter-spacing: -0.03em;
@@ -156,17 +154,6 @@
 .page-head h1 {
   font-size: clamp(32px, 5vw, 52px);
   line-height: 1;
-}
-
-.section-head {
-  align-items: baseline;
-}
-
-.matchup {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
 }
 
 .team,
@@ -197,13 +184,9 @@
   flex: 1 1 auto;
 }
 
-.team-name,
-.read-line {
+.team-name {
   display: block;
   font-weight: 700;
-}
-
-.team-name {
   font-size: 15px;
   line-height: 1.25;
   white-space: normal;
@@ -237,6 +220,16 @@
 .edge-badge {
   font-family: var(--font-mono);
   border-radius: 10px;
+}
+
+.tag {
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .sample-banner,
