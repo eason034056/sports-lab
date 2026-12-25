@@ -51,6 +51,25 @@ test("marks a board that is behind", async ({ page }) => {
   await expect(stamp).toHaveScreenshot("stamp-delayed.png");
 });
 
+test("never splits the update time across lines", async ({ page }, { project }) => {
+  test.skip(project.name !== "390", "this test sets its own phone widths");
+  await publishBoard(page);
+  for (const url of ["/", "/picks/"]) {
+    await openPage(page, url);
+    for (const width of [320, 360, 375, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const lines = await page.locator(".board-stamp .kicker").evaluate((kicker) => {
+        const text = kicker.firstChild as Text;
+        const range = document.createRange();
+        range.setStart(text, text.data.indexOf("UPDATED"));
+        range.setEnd(text, text.length);
+        return new Set([...range.getClientRects()].map((rect) => rect.top)).size;
+      });
+      expect(lines, `${url} at ${width}px`).toBe(1);
+    }
+  }
+});
+
 test("gives every navigation link a 40px target", async ({ page }, { project }) => {
   test.skip(project.name !== "390", "touch targets matter on phones");
   await publishBoard(page);
