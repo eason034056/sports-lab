@@ -106,6 +106,17 @@ export async function loadGate(fetchImpl: JsonFetch = defaultFetch): Promise<Loa
   return loadPublished(gatePath(), gateReportSchema, fetchImpl);
 }
 
+export type Board = { slate: Slate; gate: GateReport | null };
+
+/** The board needs the slate. It still opens when the gate report is missing. */
+export async function loadBoard(): Promise<Loaded<Board>> {
+  const [slate, gate] = await Promise.all([loadLatestSlate(), loadGate()]);
+  if (slate.kind !== "ready") {
+    return slate;
+  }
+  return { kind: "ready", value: { slate: slate.value, gate: gate.kind === "ready" ? gate.value : null } };
+}
+
 export async function loadGamelog(
   through: string,
   team: string,

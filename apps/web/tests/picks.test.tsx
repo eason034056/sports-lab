@@ -29,7 +29,7 @@ function players(): (string | null)[] {
   return rows().map((row) => within(row).getByRole("link").textContent);
 }
 
-function group(name: string): ReturnType<typeof within> {
+function group(name: string) {
   return within(screen.getByRole("group", { name }));
 }
 
@@ -132,7 +132,7 @@ describe("the slip button", () => {
     await user.click(add);
     const saved: unknown = JSON.parse(window.localStorage.getItem(SLIP_STORAGE_KEY) ?? "");
     expect(saved).toMatchObject([{ player: "Drew Lane", lean: "Under", line: 27.5, edge: -5.5, matchup: "DEN @ MIN" }]);
-    const remove = screen.getByRole("button", { name: "Remove Drew Lane points from slip" });
+    const remove = screen.getByRole("button", { name: "In slip: remove Drew Lane points" });
     expect(remove.textContent).toBe("✓ In slip");
     await user.click(remove);
     expect(window.localStorage.getItem(SLIP_STORAGE_KEY)).toBe("[]");
@@ -142,7 +142,7 @@ describe("the slip button", () => {
     window.localStorage.setItem(SLIP_STORAGE_KEY, JSON.stringify([{ propId: "prop-0", label: "Drew Lane points" }]));
     const user = userEvent.setup();
     renderBoard(slateWith({ line: null }));
-    await user.click(screen.getByRole("button", { name: "Remove Drew Lane points from slip" }));
+    await user.click(screen.getByRole("button", { name: "In slip: remove Drew Lane points" }));
     expect(screen.queryByRole("button", { name: /slip/ })).toBeNull();
   });
 });

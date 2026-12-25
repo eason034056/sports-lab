@@ -43,7 +43,7 @@ test("counts saved picks in the navigation", async ({ page }) => {
 });
 
 test("marks a board that is behind", async ({ page }) => {
-  await publishBoard(page, SPURS_BEHIND);
+  await publishBoard(page, { now: SPURS_BEHIND });
   await openPage(page, "/picks/");
   const stamp = page.locator(".board-stamp");
   await expect(stamp).toContainText("TUE · NOV 10 · UPDATED 9:42 AM ET");

@@ -1,110 +1,454 @@
-.pick-player a {
-  color: inherit;
-}
-
-.pick-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
-.gate-note {
-  margin: 0;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  padding: 14px 16px;
-}
-
-.filter-bar {
+.picks {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 22px;
 }
 
-.search {
-  min-height: 44px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
+.picks-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.picks-intro {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.picks-intro h1 {
+  margin: 0;
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1;
+  letter-spacing: -0.035em;
+}
+
+.picks-lead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.picks-count {
+  flex: none;
+  margin: 0;
   padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.picks-count b {
+  display: block;
+  font: 700 22px var(--font-mono);
+  color: var(--text);
+}
+
+.pick-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+}
+
+.pick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pick-chips .chip {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pick-markets .chip {
+  padding: 8px 12px;
+  font: 700 12px var(--font-mono);
+}
+
+.pick-find {
+  display: flex;
+  flex: 1 1 320px;
+  gap: 8px;
+}
+
+.pick-find input,
+.pick-find select {
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
   background: var(--surface);
   color: var(--text);
-  font-size: 14px;
+  font: 600 13px var(--font-sans);
+}
+
+.pick-find input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+}
+
+.pick-find input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.pick-find select {
+  flex: none;
+  appearance: none;
+  padding-right: 32px;
+  background: var(--surface)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23625B70' stroke-width='1.6'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E")
+    no-repeat right 14px center;
 }
 
 .pick-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .pick-row {
-  background: var(--surface);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 112px 96px;
+  align-items: center;
+  gap: 14px 20px;
+  padding: 16px 18px;
   border: 1px solid var(--line);
   border-radius: 20px;
-  padding: 16px 18px;
-  align-items: center;
-  flex-wrap: wrap;
+  background: var(--surface);
+}
+
+.pick-row:hover {
+  border-color: var(--soft);
 }
 
 .pick-saved {
   border-color: var(--brand);
 }
 
-.pick-player,
-.pick-prop {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 220px;
-  flex: 1;
-}
-
-.pick-prop {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-
-.pick-prop p,
-.pick-facts {
+.pick-row p {
   margin: 0;
 }
 
-.pick-facts {
+.pick-who {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pick-rank {
+  flex: none;
+  width: 22px;
+  font: 700 13px var(--font-mono);
+  white-space: nowrap;
   color: var(--muted);
+}
+
+.pick-who .team-badge {
+  width: 40px;
+  height: 40px;
+  font-size: 11px;
+}
+
+.pick-name {
+  min-width: 0;
+}
+
+.pick-name a {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* The link covers the whole card. The slip button sits above it. */
+.pick-name a::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 20px;
+}
+
+.pick-name a:focus-visible {
+  outline: none;
+}
+
+.pick-name a:focus-visible::after {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.pick-row .slip-add {
+  position: relative;
+  grid-column: 4;
+  padding: 10px 0;
   font-size: 13px;
 }
 
-.rank-quiet {
-  font: 700 13px var(--font-mono);
-  color: #8A8496;
-  width: 22px;
+.pick-game {
+  font-size: 13px;
+  color: var(--muted);
 }
 
-.pick-player .team-badge {
-  width: 40px;
-  height: 40px;
+.pick-what {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pick-text {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pick-tags .tag {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .pick-edge {
+  grid-column: 3;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  min-width: 90px;
+  flex-direction: row-reverse;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
 }
 
-.big-edge-ink {
+.pick-edge b {
   font: 700 24px var(--font-mono);
-  background: transparent;
-}
-
-.big-edge-ink.edge-over {
   color: var(--brand);
 }
 
-.big-edge-ink.edge-under {
-  color: var(--against);
+.picks-empty {
+  margin: 0;
+  padding: 40px 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  text-align: center;
+  color: var(--muted);
+}
+
+.show-all {
+  align-self: center;
+  min-height: 48px;
+  padding: 10px 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--brand);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.show-all:hover {
+  background: var(--panel);
+}
+
+.picks-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.picks-note a {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+@media (max-width: 800px) {
+  .picks {
+    gap: 12px;
+  }
+
+  .picks-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .picks-intro {
+    gap: 6px;
+  }
+
+  .picks-intro h1 {
+    font-size: 30px;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+  }
+
+  .picks-lead {
+    display: none;
+  }
+
+  .picks-count {
+    padding: 0;
+    border: none;
+    background: none;
+    font-size: 13px;
+  }
+
+  .picks-count b {
+    display: inline;
+    font: inherit;
+    color: inherit;
+  }
+
+  .pick-filters {
+    flex-flow: column nowrap;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .pick-chips {
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin: 0 calc(-1 * var(--page-gutter));
+    padding: 2px var(--page-gutter) 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .pick-chips .chip {
+    min-height: 40px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+
+  .pick-find {
+    flex: none;
+    padding: 2px 0 4px;
+  }
+
+  /* Safari on iPhone zooms into any field with text under 16px. */
+  .pick-find input,
+  .pick-find select {
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .pick-list {
+    gap: 8px;
+  }
+
+  .pick-row {
+    grid-template:
+      "rank game edge"
+      "name name edge"
+      "text text edge"
+      "tags tags slip" / auto minmax(0, 1fr) auto;
+    gap: 0;
+    padding: 14px;
+    border-radius: 18px;
+  }
+
+  .pick-who,
+  .pick-name,
+  .pick-what {
+    display: contents;
+  }
+
+  .pick-who .team-badge {
+    display: none;
+  }
+
+  .pick-rank {
+    grid-area: rank;
+    width: auto;
+    font: 12px var(--font-sans);
+  }
+
+  .pick-rank::after {
+    content: " ·";
+  }
+
+  .pick-game {
+    grid-area: game;
+    padding-left: 0.2em;
+    font-size: 12px;
+  }
+
+  .pick-name a {
+    grid-area: name;
+    margin-top: 2px;
+  }
+
+  .pick-name a::after {
+    border-radius: 18px;
+  }
+
+  .pick-text {
+    grid-area: text;
+    margin-top: 2px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--brand);
+  }
+
+  .pick-edge {
+    grid-area: edge;
+    align-self: start;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 4px;
+    padding-left: 12px;
+  }
+
+  .pick-edge b {
+    line-height: 1;
+  }
+
+  .pick-tags {
+    grid-area: tags;
+    align-self: center;
+    gap: 4px;
+    margin-top: 10px;
+  }
+
+  .pick-row .slip-add {
+    grid-area: slip;
+    justify-self: end;
+    min-height: 40px;
+    margin: 10px 0 0 10px;
+    padding: 8px 14px;
+  }
+
+  .picks-empty {
+    padding: 32px 16px;
+    border-radius: 18px;
+  }
+
+  .show-all {
+    align-self: stretch;
+  }
 }

@@ -43,8 +43,9 @@ export function MethodGuide(): ReactElement {
           </p>
           <p className="method-formula">edge = prediction - median_line</p>
           <p>
-            Over means the edge is above zero. Under means the edge is below zero. Picks are ranked by the absolute
-            value of that edge.
+            Over means the edge is above zero. Under means the edge is below zero. Picks are ranked by the size of the
+            edge divided by how much the player’s last ten games vary, so a 2-point edge on a steady stat ranks above
+            the same edge on a streaky one.
           </p>
         </Step>
         <Step index="04" title="Walk-forward validation">
@@ -53,6 +54,11 @@ export function MethodGuide(): ReactElement {
             before that date. The model is then scored out of sample against the historical lines for that slate. A
             later game never teaches the model about an earlier night, which keeps look-ahead leakage out of the
             score.
+          </p>
+          <p>
+            A market passes at a snapshot after at least 500 scored picks, when its hit rate beats the break-even rate
+            by more than chance and its predictions miss by less than the player’s last-ten average. Picks from the
+            rest are marked Unvalidated. The Unvalidated label never hides a pick or changes its rank.
           </p>
         </Step>
       </ol>

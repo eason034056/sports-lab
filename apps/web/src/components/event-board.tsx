@@ -9,11 +9,12 @@ import { renderedSnapshotPoint, staleSnapshotCopy } from "../lib/event-query";
 import { formatHitRate } from "../lib/game-log";
 import type { LoadProblem } from "../lib/load-public";
 import { formatAmericanOdds } from "../lib/odds";
-import type { Game, GamePoint, GameProp, Gamelog, MarketId, Slate, SnapshotPoint } from "../lib/schema";
+import type { Game, GamePoint, GameProp, Gamelog, GateReport, MarketId, Slate, SnapshotPoint } from "../lib/schema";
 import { buildSlipItem, useSlip } from "../lib/slip";
 import { StatusTag } from "./board-stamp";
 import { EventGameLog } from "./event-game-log";
 import { SnapshotSwitcher } from "./snapshot-switcher";
+import { UnvalidatedTag } from "./unvalidated-tag";
 
 const EVENT_TABS = [
   { id: "read", label: "Our Read" },
@@ -25,6 +26,7 @@ type EventTab = (typeof EVENT_TABS)[number]["id"];
 
 export function EventBoard({
   slate,
+  gate = null,
   game,
   point,
   onPoint,
@@ -35,6 +37,7 @@ export function EventBoard({
   initialPlayer,
 }: {
   slate: Slate;
+  gate?: GateReport | null;
   game: Game;
   point: SnapshotPoint;
   onPoint: (point: SnapshotPoint) => void;
@@ -126,7 +129,7 @@ export function EventBoard({
               data-testid={`event-${tab}`}
             >
               {tab === "read" ? (
-                <ReadPanel game={game} prop={selected} point={renderedSnapshotPoint(point, aligned)} />
+                <ReadPanel game={game} gate={gate} prop={selected} point={renderedSnapshotPoint(point, aligned)} />
               ) : null}
               {tab === "log" ? (
                 <EventGameLog
@@ -187,7 +190,17 @@ function EventHeader({
   );
 }
 
-function ReadPanel({ game, prop, point }: { game: Game; prop: GameProp; point: SnapshotPoint }): ReactElement {
+function ReadPanel({
+  game,
+  gate,
+  prop,
+  point,
+}: {
+  game: Game;
+  gate: GateReport | null;
+  prop: GameProp;
+  point: SnapshotPoint;
+}): ReactElement {
   const slip = useSlip();
   const state = lineState(prop);
   const saved = state.kind === "posted" && slip.has(prop.prop_id);
@@ -198,6 +211,7 @@ function ReadPanel({ game, prop, point }: { game: Game; prop: GameProp; point: S
         {prop.team} · {prop.position} · {label} · {point}
       </p>
       <h1>{prop.player}</h1>
+      <UnvalidatedTag gate={gate} market={prop.market} point={point} />
       <p className="event-prediction">{prop.prediction.toFixed(1)}</p>
       <div className="event-facts">
         <Fact label="Line" value={state.kind === "posted" ? state.line.toFixed(1) : "Not yet posted"} />
