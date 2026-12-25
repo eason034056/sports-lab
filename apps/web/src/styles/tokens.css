@@ -1,0 +1,17 @@
+:root {
+  --brand: #3E0F8D;
+  --brand-hover: #2F0A6E;
+  --soft: #9564DD;
+  --tint: #ECE6F7;
+  --accent: #E4DA72;
+  --accent-ink: #2A0A60;
+  --canvas: #EEEEEE;
+  --surface: #FFFFFF;
+  --text: #1D1530;
+  --muted: #625B70;
+  --line: #DEDAE5;
+  --against: #B4436C;
+  --neutral: #B9B3C4;
+  --font-sans: "Instrument Sans", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}

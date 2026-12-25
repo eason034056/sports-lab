@@ -10,6 +10,7 @@ import { NAV_ITEMS } from "../src/lib/domain";
 import { DISCLAIMER, siteMetadata } from "../src/lib/site";
 import { SlipProvider } from "../src/lib/slip";
 import { syntheticGate, syntheticSlate } from "../src/lib/synthetic-fixtures";
+import { siteStyles } from "./styles";
 
 afterEach(() => {
   cleanup();
@@ -66,7 +67,7 @@ describe("static shell source", () => {
   it("exports a static site and keeps the design tokens", () => {
     const root = path.join(import.meta.dirname, "..");
     const config = readFileSync(path.join(root, "next.config.ts"), "utf8");
-    const css = readFileSync(path.join(root, "src", "app", "globals.css"), "utf8");
+    const css = siteStyles();
     const layout = readFileSync(path.join(root, "src", "app", "layout.tsx"), "utf8");
     expect(config).toContain('output: "export"');
     expect(config).toContain("unoptimized: true");
