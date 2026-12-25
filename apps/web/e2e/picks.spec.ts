@@ -21,14 +21,44 @@ function busySlate(count: number) {
   return { ...slate, props };
 }
 
+/** One pick in each state: saved, over, under, no side, no line, a long name, and with and without the label. */
+function mixedSlate() {
+  const slate = syntheticSlate();
+  const shown = new Set([
+    "blake-rowan-ast-3h",
+    "drew-lane-pts-3h",
+    "jordan-hale-pts-1h",
+    "alexander-kingsley-rowan-fg3m-1h",
+    "quinn-vale-reb-3h",
+    "riley-west-reb-3h",
+    "sam-ortiz-stl-6h",
+    "reese-cole-fg3m-3h",
+  ]);
+  const props = slate.props
+    .filter(({ prop_id }) => shown.has(prop_id))
+    .map((prop) => (prop.market === "stl" ? { ...prop, line: prop.prediction } : prop));
+  return { ...slate, props };
+}
+
 test("matches the approved Picks page", async ({ page }, { project }) => {
-  await publishBoard(page, { gate: gateWithNoPasses() });
+  await publishBoard(page, { slate: mixedSlate() });
   await openPage(page, "/picks/");
+  await expect(page.getByTestId("pick-row")).toHaveCount(8);
+  await expect(page.locator(".status-tag")).toHaveCount(0);
   await page.getByRole("button", { name: "Add Blake Rowan assists to slip" }).click();
   await page.getByRole("heading", { level: 1 }).hover();
   await expectAccessible(page);
   await showWholePage(page, Number(project.name));
   await expect(page).toHaveScreenshot("picks.png");
+});
+
+test("matches the approved end of the list", async ({ page }) => {
+  await publishBoard(page, { gate: gateWithNoPasses() });
+  await openPage(page, "/picks/");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(page.getByRole("button", { name: "Show all 120 picks" })).toBeInViewport();
+  await expectAccessible(page);
+  await expect(page).toHaveScreenshot("picks-end.png");
 });
 
 test("keeps every pick readable at every width", async ({ page }, { project }) => {
