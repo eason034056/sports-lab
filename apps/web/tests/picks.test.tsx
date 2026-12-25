@@ -217,6 +217,7 @@ describe("filters", () => {
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await user.click(more);
     expect(shownIn("Market")).toEqual(["ALL", "PTS", "REB", "AST", "3PM", "PRA", "STL", "BLK", "P+R", "P+A", "R+A", "Less"]);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
     await user.click(group("Market").getByRole("button", { name: "STL" }));
     expect(players()).toEqual(["Steals"]);
     await user.click(group("Market").getByRole("button", { name: "Less" }));
