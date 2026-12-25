@@ -7,13 +7,15 @@ import { formatEventDate, formatSlateKicker, formatUpdated } from "../lib/derive
 import type { Game, Slate } from "../lib/schema";
 
 const TAG_LABELS = { delayed: "Delayed", past: "Past slate" } as const;
+const NO_BREAK_SPACE = "\u00a0";
 
 /** When the board is from, when it was updated, and whether it is behind. */
 export function BoardStamp({ slate, showGames = false }: { slate: Slate; showGames?: boolean }): ReactElement {
   const date = showGames ? formatSlateKicker(slate.date_et, slate.games.length) : formatEventDate(slate.date_et);
+  const updated = `UPDATED ${formatUpdated(slate.as_of)}`.replaceAll(" ", NO_BREAK_SPACE);
   return (
     <div className="board-stamp">
-      <p className="kicker">{`${date} · UPDATED ${formatUpdated(slate.as_of)}`}</p>
+      <p className="kicker">{`${date} · ${updated}`}</p>
       <StatusTag slate={slate} />
     </div>
   );
