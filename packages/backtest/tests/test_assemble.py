@@ -59,7 +59,8 @@ def test_pipeline_writes_report_without_touching_the_site(tmp_path: Path) -> Non
     public = REPO / "apps" / "web" / "public" / "data" / "v1" / "public" / "gate.json"
     assert not public.exists()
     board = (REPO / "apps" / "web" / "src" / "lib" / "board-rules.ts").read_text(encoding="utf-8")
-    assert "return OPEN_MARKET_IDS;" in board
+    assert "OPEN_MARKET_IDS" in board
+    assert "gate" not in board.lower()
 
 
 def test_pipeline_writes_market_gate_and_leaves_gate_open(conn: object, tmp_path: Path) -> None:

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { findSlateGame, readEventQuery } from "../lib/event-query";
-import { loadGamePoint, loadGamelog, loadLatestSlate, type LoadProblem, type Loaded } from "../lib/load-public";
-import type { Game, GamePoint, Gamelog, Slate, SnapshotPoint } from "../lib/schema";
+import { loadBoard, loadGamePoint, loadGamelog, type LoadProblem, type Loaded } from "../lib/load-public";
+import type { Game, GamePoint, Gamelog, GateReport, Slate, SnapshotPoint } from "../lib/schema";
 import { useLoad } from "../lib/use-load";
 import { EventBoard } from "./event-board";
 import { LoadNotice } from "./load-notice";
@@ -13,6 +13,7 @@ import { StateCard } from "./state-card";
 
 type EventShell = {
   slate: Slate;
+  gate: GateReport | null;
   game: Game;
   gamelogs: readonly Gamelog[];
 };
@@ -23,11 +24,11 @@ type EventView =
   | { kind: LoadProblem };
 
 async function loadEvent(gameId: string | null): Promise<EventView> {
-  const loaded = await loadLatestSlate();
+  const loaded = await loadBoard();
   if (loaded.kind !== "ready") {
     return loaded;
   }
-  const slate = loaded.value;
+  const { slate, gate } = loaded.value;
   const found = findSlateGame(slate, gameId);
   if (found.kind === "missing") {
     return { kind: "missing" };
@@ -37,7 +38,7 @@ async function loadEvent(gameId: string | null): Promise<EventView> {
     loadGamelog(slate.date_et, found.game.home_abbr),
   ]);
   const gamelogs = logs.flatMap((log) => (log.kind === "ready" ? [log.value] : []));
-  return { kind: "ready", shell: { slate, game: found.game, gamelogs } };
+  return { kind: "ready", shell: { slate, gate, game: found.game, gamelogs } };
 }
 
 export function EventRoute(): ReactElement {
@@ -88,6 +89,7 @@ export function EventRoute(): ReactElement {
   return (
     <EventBoard
       slate={view.shell.slate}
+      gate={view.shell.gate}
       game={view.shell.game}
       point={point}
       onPoint={setPoint}

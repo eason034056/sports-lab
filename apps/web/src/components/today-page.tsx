@@ -2,15 +2,13 @@
 
 import type { ReactElement } from "react";
 
-import { loadLatestSlate } from "../lib/load-public";
+import { loadBoard } from "../lib/load-public";
 import { useLoad } from "../lib/use-load";
 import { LoadNotice } from "./load-notice";
 import { TodayBoard } from "./today-board";
 
-const loadToday = () => loadLatestSlate();
-
 export function TodayPage(): ReactElement {
-  const { view, retry } = useLoad(loadToday);
+  const { view, retry } = useLoad(loadBoard);
 
   if (view.kind === "loading") {
     return <p className="loading">Loading tonight's board…</p>;
@@ -18,5 +16,5 @@ export function TodayPage(): ReactElement {
   if (view.kind !== "ready") {
     return <LoadNotice problem={view.kind} onRetry={retry} />;
   }
-  return <TodayBoard slate={view.value} />;
+  return <TodayBoard slate={view.value.slate} gate={view.value.gate} />;
 }

@@ -91,6 +91,13 @@
   align-items: center;
 }
 
+.top-read-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .top-read-foot {
   align-items: flex-end;
 }
@@ -221,7 +228,17 @@
 }
 
 .read {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 8px;
   min-width: 0;
+}
+
+.read .tag {
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: start;
 }
 
 .read p {
@@ -229,7 +246,7 @@
 }
 
 .read .read-line {
-  margin-top: 3px;
+  grid-column: 1 / -1;
   font-size: 14px;
   font-weight: 600;
 }
@@ -391,6 +408,7 @@
 
   .read {
     grid-area: read;
+    display: block;
     font-size: 12px;
     color: var(--muted);
   }
@@ -409,6 +427,12 @@
 
   .read .eyebrow::after {
     content: " · ";
+  }
+
+  .read .tag {
+    display: inline-block;
+    padding: 1px 7px;
+    white-space: nowrap;
   }
 
   .edge-tag {

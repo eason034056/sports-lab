@@ -192,7 +192,8 @@
   min-width: 0;
 }
 
-.event-read .slip-add {
+.event-read .slip-add,
+.event-read .tag {
   align-self: flex-start;
 }
 

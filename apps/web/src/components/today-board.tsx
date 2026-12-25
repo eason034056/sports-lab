@@ -1,35 +1,19 @@
 import type { ReactElement } from "react";
 
-import {
-  formatEdge,
-  formatLean,
-  lastTenForSide,
-  latestByGame,
-  lineState,
-  rankByStandardizedEdge,
-  type Side,
-} from "../lib/derive";
+import { formatEdge, lastTenForSide, latestByGame, rankByStandardizedEdge } from "../lib/derive";
 import { MARKET_SHORT_LABELS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
 import { lastName } from "../lib/player-names";
-import type { Game, Prop, Slate } from "../lib/schema";
+import { readText, toRead, type Read } from "../lib/reads";
+import type { Game, GateReport, Slate } from "../lib/schema";
 import { teamShortName } from "../lib/team-names";
 import { BoardStamp } from "./board-stamp";
+import { UnvalidatedTag } from "./unvalidated-tag";
 
 const TOP_READS = 3;
 
 /** Fewer recent games than this say too little to lead the page. */
 const MIN_RECENT_GAMES = 5;
-
-type Read = { prop: Prop; side: Side; line: number; edge: number };
-
-function toRead(prop: Prop): Read | null {
-  const state = lineState(prop);
-  if (state.kind === "unposted" || state.lean === "push") {
-    return null;
-  }
-  return { prop, side: state.lean, line: state.line, edge: state.edge };
-}
 
 /** Points, PRA, and P+R move together, so one player could otherwise fill every card. */
 function onePerPlayer(ranked: readonly Read[]): Read[] {
@@ -42,11 +26,11 @@ function onePerPlayer(ranked: readonly Read[]): Read[] {
   });
 }
 
-function readText({ prop, side, line }: Read): string {
-  return `${formatLean(side)} ${line.toFixed(1)} ${MARKET_SHORT_LABELS[prop.market]}`;
+function shortText(read: Read): string {
+  return readText(read, MARKET_SHORT_LABELS[read.prop.market]);
 }
 
-export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
+export function TodayBoard({ slate, gate = null }: { slate: Slate; gate?: GateReport | null }): ReactElement {
   const ranked = rankByStandardizedEdge(latestByGame(slate.props));
   const reads = ranked.map(toRead).filter((read) => read !== null);
   const top = onePerPlayer(reads.filter(({ prop }) => prop.l10_n >= MIN_RECENT_GAMES)).slice(0, TOP_READS);
@@ -75,6 +59,7 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
                 read={read}
                 rank={index + 1}
                 game={slate.games.find((game) => game.game_id === read.prop.game_id)}
+                gate={gate}
               />
             ))}
           </div>
@@ -95,6 +80,7 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
               key={game.game_id}
               game={game}
               read={reads.find(({ prop }) => prop.game_id === game.game_id) ?? null}
+              gate={gate}
             />
           ))}
         </div>
@@ -103,14 +89,27 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
   );
 }
 
-function TopRead({ read, rank, game }: { read: Read; rank: number; game: Game | undefined }): ReactElement {
+function TopRead({
+  read,
+  rank,
+  game,
+  gate,
+}: {
+  read: Read;
+  rank: number;
+  game: Game | undefined;
+  gate: GateReport | null;
+}): ReactElement {
   const { prop, side, edge } = read;
   const lastTen = lastTenForSide(prop, side);
   return (
     <a className="top-read" data-testid="top-read" href={eventHref(prop.game_id, prop)}>
       <div className="top-read-head">
         <span className="rank">#{rank}</span>
-        {lastTen ? <span className="tag">{`L10 ${lastTen.hits}/${lastTen.n}`}</span> : null}
+        <span className="top-read-tags">
+          <UnvalidatedTag gate={gate} market={prop.market} point={prop.snapshot_point} />
+          {lastTen ? <span className="tag">{`L10 ${lastTen.hits}/${lastTen.n}`}</span> : null}
+        </span>
       </div>
       <div>
         <h2>{prop.player}</h2>
@@ -119,7 +118,7 @@ function TopRead({ read, rank, game }: { read: Read; rank: number; game: Game | 
         ) : null}
       </div>
       <div className="top-read-foot">
-        <p>{readText(read)}</p>
+        <p>{shortText(read)}</p>
         <p className="big-edge">
           <span>Edge</span> <b>{formatEdge(edge)}</b>
         </p>
@@ -128,7 +127,15 @@ function TopRead({ read, rank, game }: { read: Read; rank: number; game: Game | 
   );
 }
 
-function GameCard({ game, read }: { game: Game; read: Read | null }): ReactElement {
+function GameCard({
+  game,
+  read,
+  gate,
+}: {
+  game: Game;
+  read: Read | null;
+  gate: GateReport | null;
+}): ReactElement {
   return (
     <a className="game-card" href={eventHref(game.game_id, read?.prop)}>
       <div className="matchup">
@@ -139,7 +146,8 @@ function GameCard({ game, read }: { game: Game; read: Read | null }): ReactEleme
       <div className="game-read">
         <div className="read">
           <p className="eyebrow">Top read</p>
-          <p className="read-line">{read ? `${lastName(read.prop.player)} ${readText(read)}` : "No read yet"}</p>
+          <p className="read-line">{read ? `${lastName(read.prop.player)} ${shortText(read)}` : "No read yet"}</p>{" "}
+          {read ? <UnvalidatedTag gate={gate} market={read.prop.market} point={read.prop.snapshot_point} /> : null}
         </div>
         {read ? (
           <span className="tag edge-tag">

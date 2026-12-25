@@ -73,7 +73,7 @@ describe("site shell", () => {
     expect(screen.getAllByRole("link", { name: "Bet Slip" })).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Add Drew Lane points to slip" }));
     expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2);
-    await user.click(screen.getByRole("button", { name: "Remove Drew Lane points from slip" }));
+    await user.click(screen.getByRole("button", { name: "In slip: remove Drew Lane points" }));
     expect(screen.getAllByRole("link", { name: "Bet Slip" })).toHaveLength(2);
   });
 });

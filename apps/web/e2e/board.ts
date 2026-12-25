@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 
-import { snapshotPointSchema, type Slate } from "../src/lib/schema";
+import { snapshotPointSchema, type GateReport, type Slate } from "../src/lib/schema";
 import {
   syntheticGamePoint,
   syntheticGamelog,
@@ -15,12 +15,19 @@ export const ON_TIME = "2026-11-10T16:45:00-05:00";
 /** The Spurs game has been missing its 3h snapshot for 45 minutes. */
 export const SPURS_BEHIND = "2026-11-10T18:15:00-05:00";
 
-function publishedJson(pathname: string, slate: Slate): unknown {
+export function gateWithNoPasses(): GateReport {
+  const gate = syntheticGate();
+  return { ...gate, cells: gate.cells.map((cell) => ({ ...cell, passed: false })) };
+}
+
+type Published = { now: string; slate: Slate; gate: GateReport | null };
+
+function publishedJson(pathname: string, { slate, gate }: Published): unknown {
   if (pathname === "latest/slate.json") {
     return slate;
   }
   if (pathname === "gate.json") {
-    return syntheticGate();
+    return gate;
   }
   const game = /^latest\/games\/([^/]+)\/([^/]+)\.json$/.exec(pathname);
   if (game) {
@@ -34,10 +41,11 @@ function publishedJson(pathname: string, slate: Slate): unknown {
 }
 
 /** Serve a board through the production loader, at a fixed time. */
-export async function publishBoard(page: Page, now: string = ON_TIME, slate: Slate = syntheticSlate()): Promise<void> {
-  await page.clock.setFixedTime(new Date(now));
+export async function publishBoard(page: Page, board: Partial<Published> = {}): Promise<void> {
+  const published = { now: ON_TIME, slate: syntheticSlate(), gate: syntheticGate(), ...board };
+  await page.clock.setFixedTime(new Date(published.now));
   await page.route("**/data/v1/public/**", async (route) => {
-    const json = publishedJson(new URL(route.request().url()).pathname.replace("/data/v1/public/", ""), slate);
+    const json = publishedJson(new URL(route.request().url()).pathname.replace("/data/v1/public/", ""), published);
     await (json === null ? route.fulfill({ status: 403 }) : route.fulfill({ json: { ...json, sample: false } }));
   });
 }

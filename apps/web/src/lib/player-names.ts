@@ -8,3 +8,13 @@ export function lastName(player: string): string {
       .at(-1) ?? player
   );
 }
+
+/** A form of the name that anyone can type: no accents, apostrophes, or dots. */
+export function foldName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\p{M}'’.]/gu, "")
+    .replace(/[\s-]+/g, " ")
+    .trim()
+    .toLowerCase();
+}

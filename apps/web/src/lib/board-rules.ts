@@ -1,4 +1,4 @@
-import type { GateReport, MarketId } from "./schema";
+import type { MarketId } from "./schema";
 
 export const OPEN_MARKET_IDS = [
   "pts",
@@ -12,7 +12,3 @@ export const OPEN_MARKET_IDS = [
   "pa",
   "ra",
 ] as const satisfies readonly MarketId[];
-
-export function openMarkets(_gate: GateReport): readonly MarketId[] {
-  return OPEN_MARKET_IDS;
-}
