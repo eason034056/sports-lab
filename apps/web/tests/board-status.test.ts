@@ -43,6 +43,17 @@ describe("boardStatus", () => {
     expect(boardStatus(slate, eastern("16:30"))).toBe("delayed");
   });
 
+  it.each([
+    ["12h", "07:29", "07:30", []],
+    ["6h", "13:29", "13:30", ["12h"]],
+    ["3h", "16:29", "16:30", ["12h", "6h"]],
+    ["1h", "18:29", "18:30", ["12h", "6h", "3h"]],
+  ] as const)("expects the %s snapshot of a 7 PM game by then", (_point, before, after, posted) => {
+    const slate = slateWith({ early: { tip: "7:00 PM", posted } });
+    expect(boardStatus(slate, eastern(before))).toBe("current");
+    expect(boardStatus(slate, eastern(after))).toBe("delayed");
+  });
+
   it("stops waiting for a game that has tipped off", () => {
     const slate = slateWith({ early: { tip: "7:00 PM", posted: POSTED_TO_6H } });
     expect(boardStatus(slate, eastern("18:59"))).toBe("delayed");
