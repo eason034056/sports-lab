@@ -16,6 +16,16 @@ vi.mock("next/navigation", () => {
   };
 });
 
+// jsdom has no layout, so every test starts on a screen that matches no media query.
+window.matchMedia = (query: string) =>
+  Object.assign(new EventTarget(), {
+    media: query,
+    matches: false,
+    onchange: null,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+  });
+
 beforeEach(() => {
   window.localStorage.clear();
 });

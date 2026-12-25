@@ -1,33 +1,11 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { EventBoard } from "../src/components/event-board";
 import { PicksBoard } from "../src/components/picks-board";
 import { TodayBoard } from "../src/components/today-board";
 import { SlipProvider } from "../src/lib/slip";
-import { syntheticGamePoint, syntheticSlate } from "../src/lib/synthetic-fixtures";
-
-function Event({ gameId }: { gameId: string }) {
-  const slate = syntheticSlate();
-  const game = slate.games.find((item) => item.game_id === gameId);
-  if (!game) {
-    throw new Error(`no sample game ${gameId}`);
-  }
-  return (
-    <SlipProvider>
-      <EventBoard
-        slate={slate}
-        game={game}
-        point="3h"
-        onPoint={() => undefined}
-        gamePoint={syntheticGamePoint(gameId, "3h")}
-        gamelogs={[]}
-        initialMarket="pts"
-        initialPlayer={null}
-      />
-    </SlipProvider>
-  );
-}
+import { syntheticSlate } from "../src/lib/synthetic-fixtures";
+import { renderEvent } from "./render-event";
 
 function openAt(time: string): void {
   vi.setSystemTime(new Date(time));
@@ -69,10 +47,10 @@ describe("board stamp", () => {
 
   it("marks only the event that is behind", () => {
     openAt(SPURS_BEHIND);
-    render(<Event gameId="syn-sas-dal" />);
+    renderEvent({ gameId: "syn-sas-dal" });
     expect(screen.getByText("Delayed")).toBeTruthy();
     cleanup();
-    render(<Event gameId="syn-cle-orl" />);
+    renderEvent({ gameId: "syn-cle-orl" });
     expect(screen.queryByText("Delayed")).toBeNull();
   });
 

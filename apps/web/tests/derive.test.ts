@@ -2,12 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   absoluteEdge,
-  formatAsOf,
   formatEdge,
+  formatGameDay,
   formatSlateKicker,
   lineState,
-  rankByAbsoluteEdge,
-  resolveSnapshot,
+  rankByStandardizedEdge,
   roundTenth,
 } from "../src/lib/derive";
 
@@ -45,7 +44,7 @@ describe("line and edge", () => {
       { prop_id: "c", prediction: 10, line: null },
       { prop_id: "d", prediction: 13, line: 10 },
     ];
-    expect(rankByAbsoluteEdge(rows).map((row) => row.prop_id)).toEqual(["b", "d", "a", "c"]);
+    expect(rankByStandardizedEdge(rows).map((row) => row.prop_id)).toEqual(["b", "d", "a", "c"]);
     expect(formatEdge(-5.5)).toBe("-5.5");
     expect(formatEdge(4.5)).toBe("+4.5");
     expect(formatEdge(0)).toBe("0.0");
@@ -68,40 +67,10 @@ describe("line and edge", () => {
   });
 });
 
-describe("snapshot fallback", () => {
-  it("keeps the requested point when that run posted", () => {
-    const resolved = resolveSnapshot(
-      [
-        { snapshot_point: "3h" as const, prop_id: "posted" },
-        { snapshot_point: "6h" as const, prop_id: "older" },
-      ],
-      "3h",
-    );
-    expect(resolved).toEqual({
-      kind: "exact",
-      point: "3h",
-      props: [{ snapshot_point: "3h", prop_id: "posted" }],
-    });
-  });
-
-  it("falls back to the next earlier posted point when a run missed", () => {
-    const resolved = resolveSnapshot(
-      [{ snapshot_point: "3h" as const, prop_id: "earlier" }],
-      "1h",
-    );
-    expect(resolved.kind).toBe("fallback");
-    if (resolved.kind !== "fallback") {
-      throw new Error("expected fallback");
-    }
-    expect(resolved.requested).toBe("1h");
-    expect(resolved.served).toBe("3h");
-    expect(resolved.props.map((prop) => prop.prop_id)).toEqual(["earlier"]);
-  });
-});
-
 describe("copy helpers", () => {
-  it("formats the prediction timestamp in Eastern Time", () => {
-    expect(formatAsOf("2026-11-10T14:42:00.000Z")).toBe("as of Nov 10, 9:42 AM ET");
+  it("names the day of a game", () => {
+    expect(formatGameDay("2026-11-10")).toBe("Tue, Nov 10");
+    expect(formatGameDay("2026-11-31")).toBe("2026-11-31");
   });
 
   it("formats the slate kicker", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { impliedProbability, marketPrice, noVigOver } from "../src/lib/no-vig";
+import { bookMargin, impliedProbability, marketPrice, noVigOver } from "../src/lib/no-vig";
 
 function quote(line: number | null, over_odds: number | null, under_odds: number | null) {
   return { bookmaker: "Book", line, over_odds, under_odds };
@@ -35,6 +35,18 @@ describe("no-vig price", () => {
   it("needs both sides", () => {
     expect(noVigOver(quote(25.5, -110, null))).toBeNull();
     expect(noVigOver(quote(25.5, null, -110))).toBeNull();
+  });
+});
+
+describe("book margin", () => {
+  it("is how far both prices add up past one", () => {
+    expect(bookMargin(quote(25.5, -110, -110))).toBeCloseTo(220 / 210 - 1, 10);
+    expect(bookMargin(quote(25.5, 100, 100))).toBeCloseTo(0, 10);
+  });
+
+  it("needs both sides", () => {
+    expect(bookMargin(quote(25.5, -110, null))).toBeNull();
+    expect(bookMargin(quote(25.5, null, -110))).toBeNull();
   });
 });
 

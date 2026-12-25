@@ -67,7 +67,7 @@ describe.each(PAGES)("%s page without a board", (_name, Page) => {
     const retry = await screen.findByRole("button", { name: "Check again" });
     posted = true;
     await user.click(retry);
-    expect((await screen.findAllByText(/NOV 10/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/NOV 10/i)).length).toBeGreaterThan(0);
     expect(screen.queryByRole("heading", { name: "Tonight's board isn't up yet" })).toBeNull();
   });
 });
@@ -89,28 +89,31 @@ describe("event page for a game that is not on the board", () => {
 
 describe("pages with part of their data", () => {
   it("keeps the event open when the game logs are not posted", async () => {
-    navigationState.search = "gameId=syn-bos-nyk&point=6h&player=Casey%20North";
+    navigationState.search = "gameId=syn-bos-nyk&player=Casey%20North";
     serve({ "slate.json": () => published("slate.json"), "/6h.json": () => published("game-point.json") });
-    const user = userEvent.setup();
     render(
       <SlipProvider>
         <EventRoute />
       </SlipProvider>,
     );
-    expect(await screen.findByRole("heading", { name: "Casey North" })).toBeTruthy();
-    await user.click(screen.getByRole("tab", { name: "Game Log" }));
+    expect(await screen.findByText("Casey North · G, NYK")).toBeTruthy();
     expect(screen.getByText("No game log available for this player yet.")).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
   });
 
-  it("names a snapshot that is not posted without closing the event", async () => {
-    navigationState.search = "gameId=syn-bos-nyk&point=1h";
-    serve({ "slate.json": () => published("slate.json") });
+  it.each([
+    ["not posted", () => new Response("denied", { status: 403 }), "No sportsbook prices posted yet."],
+    ["not reachable", () => new Response("down", { status: 503 }), /^The sportsbook prices didn't load/],
+    ["not readable", () => new Response("{}", { status: 200 }), /^The sportsbook prices didn't load/],
+  ] as const)("keeps the read when the prices are %s", async (_problem, response, message) => {
+    navigationState.search = "gameId=syn-bos-nyk";
+    serve({ "slate.json": () => published("slate.json"), "/6h.json": response });
     render(
       <SlipProvider>
         <EventRoute />
       </SlipProvider>,
     );
-    expect(await screen.findByText("No picks posted for this snapshot yet.")).toBeTruthy();
-    expect(screen.getByText("Celtics")).toBeTruthy();
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText("Casey North · G, NYK")).toBeTruthy();
   });
 });
