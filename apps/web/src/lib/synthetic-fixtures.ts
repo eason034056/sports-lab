@@ -1,4 +1,4 @@
-import { resolveSnapshot, roundTenth } from "./derive";
+import { roundTenth } from "./derive";
 import {
   gamePointSchema,
   gamelogSchema,
@@ -6,7 +6,6 @@ import {
   marketSchema,
   slateSchema,
   type BookQuote,
-  type Freshness,
   type GamePoint,
   type Gamelog,
   type GateReport,
@@ -314,43 +313,21 @@ export function booksFor(line: number | null): BookQuote[] {
   }));
 }
 
-export function syntheticGamePoint(gameId: string, point: SnapshotPoint): GamePoint {
-  const slate = syntheticSlate();
-  const game = slate.games.find((item) => item.game_id === gameId) ?? slate.games[0];
+export function syntheticGamePoint(gameId: string, point: SnapshotPoint, slate: Slate = syntheticSlate()): GamePoint {
+  const game = slate.games.find((item) => item.game_id === gameId);
   if (!game) {
-    throw new Error("synthetic slate has no games");
+    throw new Error(`no sample game ${gameId}`);
   }
-  const resolved = resolveSnapshot(
-    slate.props.filter((prop) => prop.game_id === game.game_id),
-    point,
-  );
-  const freshness: Freshness =
-    resolved.kind === "exact"
-      ? { kind: "fresh" }
-      : {
-          kind: "stale",
-          reason: `The ${point} run missed.`,
-          requested_point: point,
-          served_point: resolved.kind === "fallback" ? resolved.served : "12h",
-          served_date_et: slate.date_et,
-        };
   return gamePointSchema.parse({
+    ...game,
     sample: true,
-    game_id: game.game_id,
     date_et: slate.date_et,
     snapshot_point: point,
     as_of: slate.as_of,
-    freshness,
-    away_abbr: game.away_abbr,
-    home_abbr: game.home_abbr,
-    away_name: game.away_name,
-    home_name: game.home_name,
-    tip_et: game.tip_et,
-    props: resolved.props.map((prop) => ({
-      ...prop,
-      snapshot_point: point,
-      books: booksFor(prop.line),
-    })),
+    freshness: { kind: "fresh" },
+    props: slate.props
+      .filter((prop) => prop.game_id === gameId && prop.snapshot_point === point)
+      .map((prop) => ({ ...prop, books: booksFor(prop.line) })),
   });
 }
 

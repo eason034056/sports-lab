@@ -8,12 +8,7 @@ export type LineState =
   | { kind: "unposted" }
   | { kind: "posted"; line: number; edge: number; lean: "over" | "under" | "push" };
 
-export type PointResolution<T> =
-  | { kind: "exact"; point: SnapshotPoint; props: T[] }
-  | { kind: "fallback"; requested: SnapshotPoint; served: SnapshotPoint; props: T[] }
-  | { kind: "empty"; requested: SnapshotPoint; props: [] };
-
-const FALLBACK_ORDER = ["1h", "3h", "6h", "12h"] as const satisfies readonly SnapshotPoint[];
+const NEWEST_FIRST = ["1h", "3h", "6h", "12h"] as const satisfies readonly SnapshotPoint[];
 
 export function roundTenth(value: number): number {
   const rounded = (Math.sign(value) * Math.floor(Math.abs(value) * 10 + 0.5 + 1e-12)) / 10;
@@ -35,26 +30,6 @@ export function absoluteEdge(input: LineFacts): number | null {
     return null;
   }
   return Math.abs(state.edge);
-}
-
-export function rankByAbsoluteEdge<T extends LineFacts & { prop_id: string }>(rows: readonly T[]): T[] {
-  return [...rows].sort((left, right) => {
-    const leftEdge = absoluteEdge(left);
-    const rightEdge = absoluteEdge(right);
-    if (leftEdge === null && rightEdge === null) {
-      return left.prop_id.localeCompare(right.prop_id);
-    }
-    if (leftEdge === null) {
-      return 1;
-    }
-    if (rightEdge === null) {
-      return -1;
-    }
-    if (leftEdge !== rightEdge) {
-      return rightEdge - leftEdge;
-    }
-    return left.prop_id.localeCompare(right.prop_id);
-  });
 }
 
 type RankTier = "spread" | "edge-only" | "unposted";
@@ -123,7 +98,7 @@ function latestPoints(props: readonly SnapshotRow[]): Map<string, SnapshotPoint>
   const latest = new Map<string, SnapshotPoint>();
   for (const prop of props) {
     const current = latest.get(prop.game_id);
-    if (current === undefined || FALLBACK_ORDER.indexOf(prop.snapshot_point) < FALLBACK_ORDER.indexOf(current)) {
+    if (current === undefined || NEWEST_FIRST.indexOf(prop.snapshot_point) < NEWEST_FIRST.indexOf(current)) {
       latest.set(prop.game_id, prop.snapshot_point);
     }
   }
@@ -141,28 +116,6 @@ export function latestPoint(props: readonly SnapshotRow[], gameId: string): Snap
 export function latestByGame<T extends SnapshotRow>(props: readonly T[]): T[] {
   const latest = latestPoints(props);
   return props.filter((prop) => latest.get(prop.game_id) === prop.snapshot_point);
-}
-
-export function resolveSnapshot<T extends { snapshot_point: SnapshotPoint }>(
-  props: readonly T[],
-  requested: SnapshotPoint,
-): PointResolution<T> {
-  const direct = props.filter((prop) => prop.snapshot_point === requested);
-  if (direct.length > 0) {
-    return { kind: "exact", point: requested, props: direct };
-  }
-  const start = FALLBACK_ORDER.indexOf(requested);
-  for (let index = start + 1; index < FALLBACK_ORDER.length; index += 1) {
-    const served = FALLBACK_ORDER[index];
-    if (served === undefined) {
-      continue;
-    }
-    const earlier = props.filter((prop) => prop.snapshot_point === served);
-    if (earlier.length > 0) {
-      return { kind: "fallback", requested, served, props: earlier };
-    }
-  }
-  return { kind: "empty", requested, props: [] };
 }
 
 export function formatEdge(edge: number): string {
@@ -189,15 +142,6 @@ export function formatLean(lean: "over" | "under" | "push"): string {
 
 function part(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
   return parts.find((item) => item.type === type)?.value ?? "";
-}
-
-export function formatAsOf(iso: string): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    month: "short",
-    day: "numeric",
-  }).formatToParts(new Date(iso));
-  return `as of ${part(parts, "month")} ${part(parts, "day")}, ${formatUpdated(iso)}`;
 }
 
 export function formatUpdated(iso: string): string {
@@ -257,4 +201,16 @@ export function formatEventDate(dateEt: string): string {
     timeZone: "America/New_York",
   }).format(date);
   return `${weekday} · ${month} ${day}`;
+}
+
+export function formatGameDay(dateEt: string): string {
+  if (!isCalendarDate(dateEt)) {
+    return dateEt;
+  }
+  return new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "America/New_York",
+  }).format(new Date(`${dateEt}T12:00:00-05:00`));
 }

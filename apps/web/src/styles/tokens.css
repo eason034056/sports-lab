@@ -35,6 +35,7 @@
   --page-gap: clamp(20px, 3vw, 32px);
   --header-height: 68px;
   --tab-bar-height: calc(67px + env(safe-area-inset-bottom, 0px));
+  --slip-bar-height: 69px;
 }
 
 @media (max-width: 800px) {

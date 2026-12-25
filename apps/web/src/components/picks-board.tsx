@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
+import { useMemo, useRef, useState, type ReactElement, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 
@@ -12,13 +12,14 @@ import {
   rankByStandardizedEdge,
   type Side,
 } from "../lib/derive";
-import { MARKET_LABELS, MARKET_SHORT_LABELS, MORE_MARKETS, POSITIONS, PRIMARY_MARKETS } from "../lib/domain";
+import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
 import { foldName } from "../lib/player-names";
-import { readText, toRead } from "../lib/reads";
+import { propText, toRead } from "../lib/reads";
 import { positionSchema, type Game, type GateReport, type MarketId, type Position, type Prop, type Slate } from "../lib/schema";
 import { buildSlipItem, useSlip } from "../lib/slip";
 import { BoardStamp } from "./board-stamp";
+import { Chip, MarketChips } from "./chips";
 import { UnvalidatedTag } from "./unvalidated-tag";
 
 const TOP_PICKS = 50;
@@ -45,15 +46,6 @@ function filterPicks(ranked: readonly Prop[], { side, market, position, query }:
       (position === "all" || prop.position === position) &&
       foldName(`${prop.player} ${prop.team}`).includes(typed),
   );
-}
-
-function propText(prop: Prop): string {
-  const label = MARKET_LABELS[prop.market];
-  const read = toRead(prop);
-  if (read) {
-    return readText(read, label);
-  }
-  return prop.line === null ? `No line yet · ${label}` : `No side at ${prop.line.toFixed(1)} ${label}`;
 }
 
 export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | null }): ReactElement {
@@ -133,8 +125,6 @@ function PickFilters({
   filters: Filters;
   onChange: (change: Partial<Filters>) => void;
 }): ReactElement {
-  const [showMore, setShowMore] = useState(false);
-  const markets = [...PRIMARY_MARKETS, ...MORE_MARKETS.filter((id) => showMore || id === filters.market)];
   return (
     <div className="pick-filters">
       <div className="pick-chips" role="group" aria-label="Side">
@@ -148,14 +138,7 @@ function PickFilters({
         <Chip pressed={filters.market === "all"} onClick={() => onChange({ market: "all" })}>
           ALL
         </Chip>
-        {markets.map((market) => (
-          <Chip key={market} pressed={filters.market === market} onClick={() => onChange({ market })}>
-            {MARKET_SHORT_LABELS[market]}
-          </Chip>
-        ))}
-        <button type="button" className="chip" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}>
-          {showMore ? "Less" : "More"}
-        </button>
+        <MarketChips value={filters.market} onChange={(market) => onChange({ market })} />
       </div>
       <div className="pick-find">
         <input
@@ -255,21 +238,5 @@ function PickRow({
         </button>
       ) : null}
     </li>
-  );
-}
-
-function Chip({
-  pressed,
-  onClick,
-  children,
-}: {
-  pressed: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}): ReactElement {
-  return (
-    <button type="button" className={pressed ? "chip chip-on" : "chip"} aria-pressed={pressed} onClick={onClick}>
-      {children}
-    </button>
   );
 }

@@ -13,6 +13,8 @@ export type SlipApi = {
   count: number;
   has: (propId: string) => boolean;
   toggle: (item: SlipItem) => void;
+  /** Add a pick, or replace the one saved for the same prop. */
+  save: (item: SlipItem) => void;
   remove: (propId: string) => void;
   clear: () => void;
 };
@@ -74,6 +76,13 @@ export function SlipProvider({ children }: { children: ReactNode }): ReactElemen
           }
           return [...current, item];
         });
+      },
+      save: (item: SlipItem) => {
+        setItems((current) =>
+          current.some((saved) => saved.propId === item.propId)
+            ? current.map((saved) => (saved.propId === item.propId ? item : saved))
+            : [...current, item],
+        );
       },
       remove: (propId: string) => {
         setItems((current) =>

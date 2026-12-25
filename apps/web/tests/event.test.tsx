@@ -40,16 +40,22 @@ function stats(): string[] {
     .map((button) => button.textContent ?? "");
 }
 
-function players(): string[] {
-  return within(screen.getByRole("list", { name: "2 · Player" }))
-    .getAllByRole("button")
-    .map((button) => button.getAttribute("aria-label") ?? "");
+function playerCards(): HTMLElement[] {
+  return within(screen.getByRole("list", { name: "2 · Player" })).getAllByRole("button");
 }
 
-function chosenPlayer(): string | null {
-  return within(screen.getByRole("list", { name: "2 · Player" }))
-    .getByRole("button", { pressed: true })
-    .getAttribute("aria-label");
+function nameOn(card: HTMLElement): string {
+  return card.querySelector(".player-name")?.textContent ?? "";
+}
+
+function players(): string[] {
+  return playerCards().map(nameOn);
+}
+
+function chosenPlayers(): string[] {
+  return playerCards()
+    .filter((card) => card.getAttribute("aria-pressed") === "true")
+    .map(nameOn);
 }
 
 function saved(): Record<string, unknown>[] {
@@ -131,15 +137,21 @@ describe("newest snapshot", () => {
 
   it("does not list a player the newest snapshot dropped", () => {
     renderEvent({ gameId: "syn-cle-orl" });
-    expect(players().map((name) => name.split(",")[0])).toEqual(["Jordan Hale", "Alexander Kingsley-Rowan"]);
+    expect(players()).toEqual(["Alexander Kingsley-Rowan", "Jordan Hale"]);
+  });
+
+  it("says nothing about a missing player when the link names none", () => {
+    renderEvent();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("says so when a link names a player who is no longer listed", async () => {
     const user = userEvent.setup();
     renderEvent({ gameId: "syn-cle-orl", initialPlayer: "Morgan Peak" });
     const notice = screen.getByRole("status");
-    expect(notice.textContent).toBe("No points pick for that player in the latest update. Showing Jordan Hale.");
-    expect(document.body.textContent).not.toContain("Morgan Peak");
+    expect(notice.textContent).toBe("No points pick for that player in the latest update. Showing Alexander Kingsley-Rowan.");
+    expect(players()).not.toContain("Morgan Peak");
+    expect(read().textContent).not.toContain("Morgan Peak");
     await user.click(screen.getByRole("button", { name: /^Jordan Hale/ }));
     expect(screen.queryByRole("status")).toBeNull();
   });
@@ -162,7 +174,7 @@ describe("choosing a stat", () => {
     renderEvent({ initialMarket: "stl", initialPlayer: "Riley West" });
     expect(stats()).toHaveLength(11);
     expect(screen.getByRole("button", { name: "STL", pressed: true })).toBeTruthy();
-    expect(chosenPlayer()).toMatch(/^Riley West, /);
+    expect(chosenPlayers()).toEqual(["Riley West"]);
     await user.click(screen.getByRole("button", { name: "Less" }));
     expect(stats()).toEqual(["PTS", "REB", "AST", "3PM", "PRA", "STL", "More"]);
   });
@@ -171,7 +183,7 @@ describe("choosing a stat", () => {
     const user = userEvent.setup();
     renderEvent({ initialPlayer: "Riley West" });
     await user.click(screen.getByRole("button", { name: "REB" }));
-    expect(chosenPlayer()).toBe("Riley West, Under 7.5 rebounds");
+    expect(chosenPlayers()).toEqual(["Riley West"]);
     expect(headline()).toBe("Under 7.5 rebounds");
   });
 
@@ -201,12 +213,8 @@ describe("choosing a player", () => {
         { game_id: "syn-bos-nyk", player: "Steady Edge", prediction: 22, std_10: 2 },
       ),
     });
-    expect(players()).toEqual([
-      "Steady Edge, Under 24.5 points",
-      "Big Edge, Over 24.5 points",
-      "No Line, No line yet · points",
-    ]);
-    expect(chosenPlayer()).toMatch(/^Steady Edge/);
+    expect(players()).toEqual(["Steady Edge", "Big Edge", "No Line"]);
+    expect(chosenPlayers()).toEqual(["Steady Edge"]);
   });
 
   it("shows each line and lean", () => {
@@ -218,15 +226,16 @@ describe("choosing a player", () => {
         { game_id: "syn-bos-nyk", player: "Di Waiting", line: null },
       ),
     });
-    const cells = within(screen.getByRole("list", { name: "2 · Player" }))
-      .getAllByRole("button")
-      .map((button) => [...button.children].map((cell) => cell.textContent));
-    expect(cells).toEqual([
-      ["Bo UnderG · MIN", "24.5", "U -4.5"],
-      ["Ann OverF-C · BOS", "24.5", "O +3.5"],
-      ["Cy EvenG · MIN", "24.5", "0.0"],
-      ["Di WaitingG · MIN", "—", "No line"],
-    ]);
+    for (const name of [
+      "Bo Under G · MIN 24.5 Under -4.5",
+      "Ann Over F-C · BOS 24.5 Over +3.5",
+      "Cy Even G · MIN 24.5 0.0",
+      "Di Waiting G · MIN No line",
+    ]) {
+      expect(screen.getByRole("button", { name }), name).toBeTruthy();
+    }
+    const letters = playerCards().map((card) => [nameOn(card), card.querySelector("[aria-hidden]")?.textContent]);
+    expect(Object.fromEntries(letters)).toEqual({ "Bo Under": "U", "Ann Over": "O" });
   });
 
   it("changes the read, the game log, and the prices together", async () => {
@@ -234,11 +243,12 @@ describe("choosing a player", () => {
     renderEvent();
     expect(headline()).toBe("Over 26.5 points");
     await user.click(screen.getByRole("button", { name: /^Riley West/ }));
-    expect(chosenPlayer()).toMatch(/^Riley West/);
+    expect(chosenPlayers()).toEqual(["Riley West"]);
     expect(read().textContent).toContain("Riley West · G, BOS");
     expect(headline()).toBe("Over 26.0 points");
     expect(section("Game log").textContent).toContain("Parker Ellis");
     expect(section("Sportsbook prices").textContent).toContain("No-vig consensus over 26.0");
+    expect(within(section("Sportsbook prices")).getByRole("row", { name: /^DraftKings/ }).textContent).toContain("26.0");
   });
 });
 
@@ -261,6 +271,17 @@ describe("our read", () => {
       ["", "Projection+4.5 vs line 26.5", "", "31.0", "Our read"],
     ]);
     expect(within(read()).getByText("1 of 3 other signals agree.")).toBeTruthy();
+    const meters = [...read().querySelectorAll(".signal-meter")].map((meter) => meter.querySelector("span")?.style.width);
+    expect(meters).toEqual(["50%", "70%", "38%", undefined]);
+  });
+
+  it("says when no other signal has data", () => {
+    renderEvent({
+      slate: slateWith({ game_id: "syn-bos-nyk", l10_hits: 0, l10_n: 0 }),
+      prices: { kind: "not-posted" },
+      gamelogs: [],
+    });
+    expect(within(read()).getByText("No other signals to compare yet.")).toBeTruthy();
   });
 
   it("names a signal without data instead of calling it neutral", () => {
@@ -329,7 +350,7 @@ describe("adding to the slip", () => {
       }),
     ]);
     expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2);
-    const added = within(read()).getByRole("button", { name: "Over 26.5 in slip: remove Casey North points" });
+    const added = within(read()).getByRole("button", { name: "Over 26.5 in slip: Casey North points, remove" });
     expect(added.textContent).toBe("✓ Over 26.5 in slip");
     await user.click(added);
     expect(saved()).toEqual([]);
@@ -342,10 +363,14 @@ describe("adding to the slip", () => {
     await user.click(within(read()).getByRole("button", { name: "Under instead: Casey North points" }));
     expect(saved()).toEqual([expect.objectContaining({ propId: "casey-north-pts-3h", lean: "Under", line: 26.5 })]);
     expect(within(read()).getByRole("button", { name: /^Add Over 26.5 to slip/ })).toBeTruthy();
-    const under = within(read()).getByRole("button", { name: "Under in slip: remove Casey North points" });
+    const under = within(read()).getByRole("button", { name: "Under in slip: Casey North points, remove" });
     expect(under.textContent).toBe("✓ Under in slip");
+    expect(within(read()).getByRole("button", { name: /^Add Over/ }).textContent).toBe("Add Over 26.5 to slip");
     await user.click(within(read()).getByRole("button", { name: /^Add Over 26.5 to slip/ }));
     expect(saved()).toEqual([expect.objectContaining({ lean: "Over" })]);
+    await user.click(within(read()).getByRole("button", { name: /^Under instead/ }));
+    await user.click(within(read()).getByRole("button", { name: /^Under in slip/ }));
+    expect(saved()).toEqual([]);
   });
 
   it("keeps a saved pick in its place when the side changes", async () => {
@@ -387,7 +412,9 @@ describe("adding to the slip", () => {
     renderEvent({ initialMarket: "fg3m", initialPlayer: "Casey North" });
     await waitFor(() => expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2));
     expect(saved()).toEqual([item]);
-    await user.click(within(read()).getByRole("button", { name: "Over 2.5 in slip: remove Casey North threes" }));
+    const name = "Over 2.5 in slip: Casey North threes, remove";
+    expect(within(screen.getByTestId("slip-bar")).getByRole("button", { name })).toBeTruthy();
+    await user.click(within(read()).getByRole("button", { name }));
     expect(saved()).toEqual([]);
   });
 });
@@ -420,6 +447,7 @@ describe("sportsbook prices", () => {
         kind: "ready",
         value: {
           ...game,
+          sample: true,
           date_et: slate.date_et,
           snapshot_point: "3h",
           as_of: slate.as_of,
@@ -470,7 +498,9 @@ describe("sections on a phone", () => {
     expect(screen.queryByRole("table")).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Odds" }));
     expect(screen.getByRole("tab", { name: "Odds", selected: true })).toBeTruthy();
-    expect(within(screen.getByRole("tabpanel", { name: "Odds" })).getByText("DraftKings")).toBeTruthy();
+    const odds = screen.getByRole("tabpanel", { name: "Odds" });
+    expect(within(odds).getByText("DraftKings")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Odds" }).getAttribute("aria-controls")).toBe(odds.id);
     expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
   });
 
@@ -534,7 +564,8 @@ describe("event route", () => {
     navigationState.search = "gameId=syn-sas-dal&market=stl&player=Taylor+Moss";
     renderRoute();
     expect(await screen.findByRole("heading", { level: 1, name: "Spurs @ Mavericks" })).toBeTruthy();
-    expect(chosenPlayer()).toBe("Taylor Moss, Over 1.0 steals");
+    expect(chosenPlayers()).toEqual(["Taylor Moss"]);
+    expect(headline()).toBe("Over 1.0 steals");
     expect(screen.getByRole("button", { name: "STL", pressed: true })).toBeTruthy();
     expect(within(section("Sportsbook prices")).getByText("DraftKings")).toBeTruthy();
   });
@@ -545,6 +576,16 @@ describe("event route", () => {
     await screen.findByRole("heading", { level: 1 });
     expect(headline()).toBe("Under 27.5 points");
     expect(read().textContent).toContain("Edge -5.5");
+  });
+
+  it("loads the game log of each team", async () => {
+    navigationState.search = "gameId=syn-bos-nyk&market=pts";
+    const user = userEvent.setup();
+    renderRoute();
+    for (const name of ["Casey North", "Riley West"]) {
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${name}`) }));
+      expect(within(section("Game log")).getAllByTestId("log-row"), name).toHaveLength(10);
+    }
   });
 
   it("says when the data is a sample", async () => {

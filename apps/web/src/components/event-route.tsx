@@ -1,28 +1,28 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { useCallback, type ReactElement } from "react";
 import { useSearchParams } from "next/navigation";
 
+import { latestPoint } from "../lib/derive";
 import { findSlateGame, readEventQuery } from "../lib/event-query";
 import { loadBoard, loadGamePoint, loadGamelog, type LoadProblem, type Loaded } from "../lib/load-public";
-import type { Game, GamePoint, Gamelog, GateReport, Slate, SnapshotPoint } from "../lib/schema";
+import type { Game, GamePoint, Gamelog, GateReport, Slate } from "../lib/schema";
 import { useLoad } from "../lib/use-load";
 import { EventBoard } from "./event-board";
 import { LoadNotice } from "./load-notice";
 import { StateCard } from "./state-card";
 
-type EventShell = {
+type EventFiles = {
   slate: Slate;
   gate: GateReport | null;
   game: Game;
+  prices: Loaded<GamePoint>;
   gamelogs: readonly Gamelog[];
 };
 
-type EventView =
-  | { kind: "missing" }
-  | { kind: "ready"; shell: EventShell }
-  | { kind: LoadProblem };
+type EventView = { kind: "missing" } | { kind: "ready"; files: EventFiles } | { kind: LoadProblem };
 
+/** The slate has every read. The game file adds the sportsbook prices, so the page opens without it. */
 async function loadEvent(gameId: string | null): Promise<EventView> {
   const loaded = await loadBoard();
   if (loaded.kind !== "ready") {
@@ -33,39 +33,21 @@ async function loadEvent(gameId: string | null): Promise<EventView> {
   if (found.kind === "missing") {
     return { kind: "missing" };
   }
-  const logs = await Promise.all([
-    loadGamelog(slate.date_et, found.game.away_abbr),
-    loadGamelog(slate.date_et, found.game.home_abbr),
+  const { game } = found;
+  const point = latestPoint(slate.props, game.game_id);
+  const [prices, ...logs] = await Promise.all([
+    point ? loadGamePoint(game.game_id, point) : ({ kind: "not-posted" } as const),
+    loadGamelog(slate.date_et, game.away_abbr),
+    loadGamelog(slate.date_et, game.home_abbr),
   ]);
   const gamelogs = logs.flatMap((log) => (log.kind === "ready" ? [log.value] : []));
-  return { kind: "ready", shell: { slate, gate, game: found.game, gamelogs } };
+  return { kind: "ready", files: { slate, gate, game, prices, gamelogs } };
 }
 
 export function EventRoute(): ReactElement {
-  const params = useSearchParams();
-  const query = readEventQuery(params);
-  const [point, setPoint] = useState<SnapshotPoint>(query.point ?? "3h");
-  const load = useCallback(() => loadEvent(query.gameId), [query.gameId]);
+  const { gameId, market, player } = readEventQuery(useSearchParams());
+  const load = useCallback(() => loadEvent(gameId), [gameId]);
   const { view, retry } = useLoad(load);
-  const [gamePoint, setGamePoint] = useState<Loaded<GamePoint> | null>(null);
-
-  useEffect(() => {
-    if (view.kind !== "ready") {
-      return;
-    }
-    let alive = true;
-    setGamePoint(null);
-    void loadGamePoint(view.shell.game.game_id, point)
-      .catch((): Loaded<GamePoint> => ({ kind: "invalid" }))
-      .then((loaded) => {
-        if (alive) {
-          setGamePoint(loaded);
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [view, point]);
 
   if (view.kind === "loading") {
     return <p className="loading">Loading event…</p>;
@@ -86,18 +68,5 @@ export function EventRoute(): ReactElement {
   if (view.kind !== "ready") {
     return <LoadNotice problem={view.kind} onRetry={retry} />;
   }
-  return (
-    <EventBoard
-      slate={view.shell.slate}
-      gate={view.shell.gate}
-      game={view.shell.game}
-      point={point}
-      onPoint={setPoint}
-      gamePoint={gamePoint?.kind === "ready" ? gamePoint.value : null}
-      problem={gamePoint && gamePoint.kind !== "ready" ? gamePoint.kind : null}
-      gamelogs={view.shell.gamelogs}
-      initialMarket={query.market ?? "pts"}
-      initialPlayer={query.player}
-    />
-  );
+  return <EventBoard {...view.files} initialMarket={market ?? "pts"} initialPlayer={player} />;
 }
