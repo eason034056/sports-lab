@@ -34,3 +34,15 @@ const NICKNAMES: ReadonlyMap<string, string> = new Map([
 export function teamNickname(abbr: string, publishedName: string): string {
   return NICKNAMES.get(abbr) ?? publishedName;
 }
+
+/** Nicknames too wide for one side of a game card, in the form fans already use. */
+const SHORT_NAMES: ReadonlyMap<string, string> = new Map([
+  ["CLE", "Cavs"],
+  ["DAL", "Mavs"],
+  ["MIN", "Wolves"],
+  ["POR", "Blazers"],
+]);
+
+export function teamShortName(abbr: string, publishedName: string): string {
+  return SHORT_NAMES.get(abbr) ?? teamNickname(abbr, publishedName);
+}
