@@ -124,6 +124,10 @@
   white-space: nowrap;
 }
 
+.big-edge span {
+  margin-right: 4px;
+}
+
 .big-edge b {
   font: 700 30px/1 var(--font-mono);
   color: var(--accent);

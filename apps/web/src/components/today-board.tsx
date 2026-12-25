@@ -9,7 +9,7 @@ import {
   rankByStandardizedEdge,
   type Side,
 } from "../lib/derive";
-import { MARKET_LABELS } from "../lib/domain";
+import { MARKET_SHORT_LABELS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
 import { lastName } from "../lib/player-names";
 import type { Game, Prop, Slate } from "../lib/schema";
@@ -32,7 +32,7 @@ function toRead(prop: Prop): Read | null {
 }
 
 function readText({ prop, side, line }: Read): string {
-  return `${formatLean(side)} ${line.toFixed(1)} ${MARKET_LABELS[prop.market]}`;
+  return `${formatLean(side)} ${line.toFixed(1)} ${MARKET_SHORT_LABELS[prop.market]}`;
 }
 
 export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
@@ -49,10 +49,10 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
       <section className="hero">
         <div className="hero-copy">
           <BoardStamp slate={slate} showGames />
-          <h1>Tonight's best reads</h1>
+          <h1>Tonight’s best reads</h1>
           <p className="hero-note">
-            Edge is our projection minus the median sportsbook line. Reads rank higher when the edge is big for how much
-            that stat usually varies. Start here, or open any game.
+            Edge is our projection minus the median sportsbook line. Bigger edges on steadier stats rank first. Start
+            here, or open any game.
           </p>
         </div>
         <a className="button-accent all-picks" href="/picks/">{`All ${pickCount}picks →`}</a>
@@ -68,7 +68,7 @@ export function TodayBoard({ slate }: { slate: Slate }): ReactElement {
             ))}
           </div>
         ) : (
-          <p className="top-empty">No top reads yet. Open a game to see our projections.</p>
+          <p className="top-empty">No top reads yet. Check back closer to tip-off.</p>
         )}
       </section>
       <section className="games">

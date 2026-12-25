@@ -58,6 +58,7 @@ describe("top reads", () => {
       />,
     );
     expect(topPlayers()).toEqual(["Small Steady", "Middle", "Big Raw"]);
+    expect(screen.getAllByText(/^#\d$/).map((rank) => rank.textContent)).toEqual(["#1", "#2", "#3"]);
   });
 
   it("uses each game's newest snapshot, even when games are at different points", () => {
@@ -92,7 +93,7 @@ describe("top reads", () => {
     render(<TodayBoard slate={slateWith({ prediction: 22, line: 27.5, l10_hits: 3, l10_pushes: 1 })} />);
     const lane = card("Drew Lane");
     expect(within(lane).getByText("DEN @ MIN · 8:00 PM")).toBeTruthy();
-    expect(within(lane).getByText("Under 27.5 points")).toBeTruthy();
+    expect(within(lane).getByText("Under 27.5 PTS")).toBeTruthy();
     expect(within(lane).getByText("-5.5")).toBeTruthy();
     expect(within(lane).getByText("Edge")).toBeTruthy();
     expect(within(lane).getByText("L10 6/10")).toBeTruthy();
@@ -150,7 +151,7 @@ describe("game cards", () => {
       />,
     );
     const wolves = screen.getByRole("link", { name: /Nuggets.*Wolves/ });
-    expect(within(wolves).getByText("Jackson Over 6.5 rebounds")).toBeTruthy();
+    expect(within(wolves).getByText("Jackson Over 6.5 REB")).toBeTruthy();
     expect(within(wolves).getByText("+2.5")).toBeTruthy();
     expect(query(wolves)).toEqual({ gameId: "syn-den-min", market: "reb", player: "Jaren Jackson Jr." });
   });
@@ -194,7 +195,7 @@ describe("Today page", () => {
         }}
       />,
     );
-    expect(screen.getByRole("heading", { level: 1, name: "Tonight's best reads" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Tonight’s best reads" })).toBeTruthy();
     expect(screen.getByText("TUE · NOV 10 · 6 GAMES · UPDATED 9:42 AM ET")).toBeTruthy();
     expect(screen.getByText(/Times in ET/)).toBeTruthy();
     expect(screen.queryAllByRole("button")).toEqual([]);
