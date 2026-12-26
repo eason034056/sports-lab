@@ -8,14 +8,12 @@ import {
   gamelogPath,
   gatePath,
   latestSlatePath,
-  slatePath,
 } from "../src/lib/paths";
 import {
   loadGamePoint,
   loadGamelog,
   loadGate,
   loadLatestSlate,
-  loadSlateByDate,
   type JsonFetch,
   type Loaded,
 } from "../src/lib/load-public";
@@ -47,7 +45,6 @@ function fetchRoutes(routes: Record<string, Response | number>): JsonFetch {
 describe("public paths", () => {
   it("builds the versioned public URLs", () => {
     expect(latestSlatePath()).toBe("/data/v1/public/latest/slate.json");
-    expect(slatePath("2026-11-10")).toBe("/data/v1/public/slates/2026-11-10.json");
     expect(gamePointPath("syn-bos-nyk", "6h")).toBe("/data/v1/public/games/syn-bos-nyk/6h.json");
     expect(currentGamePointPath("syn-bos-nyk", "6h")).toBe(
       "/data/v1/public/latest/games/syn-bos-nyk/6h.json",
@@ -57,7 +54,7 @@ describe("public paths", () => {
   });
 
   it("refuses path pieces that could escape the public prefix", () => {
-    expect(() => slatePath("../secrets")).toThrow(/date/);
+    expect(() => gamelogPath("../secrets", "NYK")).toThrow(/date/);
     expect(() => gamePointPath("syn bos", "6h")).toThrow(/game/);
     expect(() => gamelogPath("2026-11-09", "../NYK")).toThrow(/team/);
   });
@@ -86,13 +83,8 @@ function droppedBody(): Response {
 describe("loaders", () => {
   it("reads every published file", async () => {
     const slate = await loadLatestSlate(fetchRoutes({ [latestSlatePath()]: fixtureResponse("slate.json") }));
+    expect(valueOf(slate).date_et).toBe("2026-11-10");
     expect(valueOf(slate).props[0]?.player).toBe("Casey North");
-
-    const dated = await loadSlateByDate(
-      "2026-11-10",
-      fetchRoutes({ [slatePath("2026-11-10")]: fixtureResponse("slate.json") }),
-    );
-    expect(valueOf(dated).date_et).toBe("2026-11-10");
 
     const gate = await loadGate(fetchRoutes({ [gatePath()]: fixtureResponse("gate.json") }));
     expect(valueOf(gate).cells).toHaveLength(40);
@@ -180,7 +172,6 @@ describe("sample data", () => {
   it("serves every loader from fixtures when the build flag is on", async () => {
     vi.stubEnv("NEXT_PUBLIC_SAMPLE_DATA", "1");
     expect(valueOf(await loadLatestSlate(neverFetch)).sample).toBe(true);
-    expect(valueOf(await loadSlateByDate("2026-11-10", neverFetch)).sample).toBe(true);
     expect(valueOf(await loadGamePoint("syn-bos-nyk", "3h", neverFetch)).sample).toBe(true);
     expect(valueOf(await loadGate(neverFetch)).sample).toBe(true);
     expect(valueOf(await loadGamelog("2026-11-10", "NYK", neverFetch)).sample).toBe(true);

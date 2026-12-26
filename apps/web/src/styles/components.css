@@ -167,7 +167,6 @@
 }
 
 .sample-banner,
-.empty,
 .loading {
   margin: 0;
   background: var(--surface);

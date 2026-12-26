@@ -4,7 +4,6 @@ import {
   gamelogPath,
   gatePath,
   latestSlatePath,
-  slatePath,
 } from "./paths";
 import {
   gamePointSchema,
@@ -69,17 +68,6 @@ export async function loadLatestSlate(fetchImpl: JsonFetch = defaultFetch): Prom
     return sample;
   }
   return loadPublished(latestSlatePath(), slateSchema, fetchImpl);
-}
-
-export async function loadSlateByDate(
-  dateEt: string,
-  fetchImpl: JsonFetch = defaultFetch,
-): Promise<Loaded<Slate>> {
-  const sample = await loadSample((fixtures) => fixtures.syntheticSlate());
-  if (sample) {
-    return sample;
-  }
-  return loadPublished(slatePath(dateEt), slateSchema, fetchImpl);
 }
 
 export async function loadGamePoint(
