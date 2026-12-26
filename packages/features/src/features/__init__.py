@@ -1,6 +1,7 @@
 """Point-in-time features for full-game player props."""
 
 from features.builder import (
+    active_roster_player_ids,
     build_features,
     build_roster_features,
     build_roster_features_for_cutoffs,
@@ -18,6 +19,7 @@ from features.contract import (
 __all__ = [
     "FEATURE_NAMES",
     "MARKET_COMPONENTS",
+    "active_roster_player_ids",
     "FeatureMap",
     "FeatureRow",
     "RosterFeatureRow",

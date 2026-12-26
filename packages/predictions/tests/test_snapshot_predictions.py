@@ -163,6 +163,7 @@ def _slate(conn: object, tip: datetime = TIP, *, game_id: int = 100) -> None:
     _player(conn, 13, 3, "Silent")
     _game(conn, 1, PRIOR_TIP, home=1, away=3)
     _box(conn, 1, 10, VISIBLE, pts=10)
+    _box(conn, 1, 11, VISIBLE, pts=8)
     _game(conn, game_id, tip)
     for point in SNAPSHOT_POINTS:
         stamp = _as_of(tip, point) - timedelta(minutes=1)
@@ -505,6 +506,7 @@ def _bare(conn: object) -> None:
     _player(conn, 11, 2, "Away")
     _game(conn, 1, PRIOR_TIP)
     _box(conn, 1, 10, VISIBLE, pts=10)
+    _box(conn, 1, 11, VISIBLE, pts=8)
     _game(conn, 100, TIP)
 
 

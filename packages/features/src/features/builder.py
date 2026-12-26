@@ -33,6 +33,17 @@ and ``is_b2b`` is ``1.0`` when that gap is at most one day.
 that id is the home or away team of the game. ``team_games_played`` counts
 prior visible games in which at least one such row exists.
 
+Roster candidates for one game at ``as_of`` are the union of three sets.
+A player whose current ``players.team_id`` is the home or away club is
+included when that player has a visible ``player_game_stats`` row in the
+target game's ``season`` on a different game. A matched
+``injury_report_rows.player_id`` is included when the selected report is
+``ok`` and the row's ``team_id`` is one of those two clubs. A player with
+a visible ``odds_median`` row for that ``game_id`` and ``snapshot_point``
+is included even when ``players.team_id`` is a third club. Opening night,
+with no prior box in the new season, still keeps the injury-report and
+lined players.
+
 Injury features: ``ok`` reads ``injury_report_rows`` for the selected
 report. ``empty_valid`` sets ``injury_report_available`` to ``1.0`` and
 every count and flag to ``0.0``, including when stray rows are stored.
@@ -213,6 +224,68 @@ def build_features(
     return tuple(rows)
 
 
+_ACTIVE_SEASON_SQL = """
+SELECT DISTINCT p.player_id
+FROM players p
+JOIN player_game_stats pgs ON pgs.player_id = p.player_id
+JOIN games g ON g.game_id = pgs.game_id
+JOIN games target ON target.game_id = %(game_id)s
+WHERE p.team_id IN (%(home)s, %(away)s)
+  AND g.season = %(season)s
+  AND g.game_id <> %(game_id)s
+  AND g.tip_utc < target.tip_utc
+  AND pgs.available_at <= %(as_of)s
+  AND g.available_at <= %(as_of)s
+"""
+
+_INJURY_CANDIDATE_SQL = """
+SELECT DISTINCT player_id
+FROM injury_report_rows
+WHERE report_id = %(report_id)s
+  AND team_id IN (%(home)s, %(away)s)
+  AND player_id IS NOT NULL
+"""
+
+
+def active_roster_player_ids(
+    conn: Any,
+    *,
+    game_id: int,
+    home_team_id: int,
+    away_team_id: int,
+    season: str,
+    as_of: datetime,
+) -> list[int]:
+    """Return current-season and injury-report candidates for one game.
+
+    A current ``players.team_id`` on the home or away club is not enough.
+    The player needs a visible box in ``season`` on another game, or a
+    matched row on the injury report selected at ``as_of``. Lined players
+    are added by the caller from ``odds_median``.
+    """
+    as_of_utc = _require_utc(as_of)
+    params = {
+        "game_id": int(game_id),
+        "home": int(home_team_id),
+        "away": int(away_team_id),
+        "season": season,
+        "as_of": as_of_utc,
+    }
+    found = {int(row["player_id"]) for row in conn.execute(_ACTIVE_SEASON_SQL, params).fetchall()}
+    report = select_injury_report_as_of(conn, as_of_utc)
+    if report is not None and report.parse_status == "ok":
+        injury_params = {
+            "report_id": report.report_id,
+            "home": int(home_team_id),
+            "away": int(away_team_id),
+        }
+        found.update(
+            int(row["player_id"])
+            for row in conn.execute(_INJURY_CANDIDATE_SQL, injury_params).fetchall()
+        )
+    return sorted(found)
+
+
 def build_roster_features(
     conn: Any,
     game_id: int,
@@ -228,10 +301,11 @@ def build_roster_features(
     line. This function keeps the same history rules and fills the players
     who have no median yet.
 
-    The player universe is every ``players`` row whose current ``team_id``
-    is the target game's home or away team. ``extra_player_ids`` adds other
-    players, such as someone with a visible line whose current team is
-    neither club. Those extras are not part of the no-line universe.
+    The player universe is the dated active candidate roster: current-season
+    players on the two clubs, matched injury-report players for those clubs,
+    and players with a visible median for this game and snapshot.
+    ``extra_player_ids`` adds other players the caller already knows about.
+    Those extras are not part of the no-line universe.
 
     History rules, compared as UTC instants:
 
@@ -649,10 +723,7 @@ class _History:
         game = self.games.get(game_id)
         if game is None:
             raise ValueError(f"game {game_id} is not visible at as_of")
-        clubs = {game.home_team_id, game.away_team_id}
-        player_ids = [
-            player_id for player_id, team_id in self.player_team.items() if team_id in clubs
-        ]
+        player_ids = sorted(self._candidate_ids(game, snapshot_point))
         seen = set(player_ids)
         for player_id in extra_player_ids:
             if player_id in seen:
@@ -684,6 +755,34 @@ class _History:
                     )
                 )
         return rows
+
+    def _candidate_ids(self, game: _Game, snapshot_point: str) -> set[int]:
+        clubs = {game.home_team_id, game.away_team_id}
+        found: set[int] = set()
+        for player_id, team_id in self.player_team.items():
+            if team_id in clubs and self._played_this_season(player_id, game):
+                found.add(player_id)
+        for row in self.injury_rows:
+            raw_id = row["player_id"]
+            if raw_id is None or int(row["team_id"]) not in clubs:
+                continue
+            player_id = int(raw_id)
+            if player_id in self.player_team:
+                found.add(player_id)
+        for quote in self.quotes:
+            if quote.game.game_id == game.game_id and quote.snapshot_point == snapshot_point:
+                if quote.player_id in self.player_team:
+                    found.add(quote.player_id)
+        return found
+
+    def _played_this_season(self, player_id: int, target: _Game) -> bool:
+        for box in self.boxes_by_player.get(player_id, ()):
+            prior = self.games.get(box.game_id)
+            if prior is None or prior.game_id == target.game_id:
+                continue
+            if prior.season == target.season and prior.tip_utc < target.tip_utc:
+                return True
+        return False
 
     def _played(self, player_id: int, target: _Game) -> list[tuple[_Game, _Box]]:
         key = (player_id, target.game_id)
@@ -984,6 +1083,9 @@ class _RosterWalk:
         self.boxes_by_player: dict[int, list[_Box]] = {}
         self.boxes_by_game: dict[int, list[_Box]] = {}
         self.games_by_team: dict[int, list[_Game]] = {}
+        self.odds_index = 0
+        self.pending_odds: list[Mapping[str, Any]] = []
+        self.visible_odds: list[Mapping[str, Any]] = []
         self.history: _History | None = None
         self.as_of: datetime | None = None
 
@@ -996,6 +1098,7 @@ class _RosterWalk:
         injury_rows: list[Mapping[str, Any]] = []
         if injury_status == "ok" and report is not None:
             injury_rows = list(self.archive.injury_rows.get(int(report["report_id"]), ()))
+        quotes = _quotes_visible_at(self.visible_odds, self.games, as_of)
         if self.history is None:
             self.history = _History(
                 as_of,
@@ -1003,13 +1106,14 @@ class _RosterWalk:
                 self.boxes_by_player,
                 self.boxes_by_game,
                 self.player_team,
-                [],
+                quotes,
                 injury_status,
                 injury_rows,
             )
             self.history.games_by_team = self.games_by_team
         else:
             self.history.as_of = as_of
+            self.history.quotes = quotes
             self.history.injury_status = injury_status
             self.history.injury_rows = injury_rows
             if grew:
@@ -1040,16 +1144,34 @@ class _RosterWalk:
                 grew = True
             else:
                 self.pending_stats.append(row)
+        odds = self.archive.odds
+        while self.odds_index < len(odds):
+            row = odds[self.odds_index]
+            if row["_available_at"] > as_of:
+                break
+            self.odds_index += 1
+            if int(row["game_id"]) in self.games:
+                self.visible_odds.append(row)
+                grew = True
+            else:
+                self.pending_odds.append(row)
         return grew
 
     def _flush_pending(self) -> None:
-        kept: list[Mapping[str, Any]] = []
+        kept_stats: list[Mapping[str, Any]] = []
         for row in self.pending_stats:
             if int(row["game_id"]) in self.games:
                 self._add_box(row)
             else:
-                kept.append(row)
-        self.pending_stats = kept
+                kept_stats.append(row)
+        self.pending_stats = kept_stats
+        kept_odds: list[Mapping[str, Any]] = []
+        for row in self.pending_odds:
+            if int(row["game_id"]) in self.games:
+                self.visible_odds.append(row)
+            else:
+                kept_odds.append(row)
+        self.pending_odds = kept_odds
 
     def _add_game(self, row: Mapping[str, Any]) -> None:
         game = _Game(
@@ -1176,6 +1298,27 @@ def _with_utc(row: Mapping[str, Any], *fields: str) -> dict[str, Any]:
     for field in fields:
         copied[f"_{field}"] = _utc(row[field])
     return copied
+
+
+def _quotes_visible_at(
+    odds_rows: Sequence[Mapping[str, Any]],
+    games: Mapping[int, _Game],
+    as_of: datetime,
+) -> list[_Quote]:
+    grouped: dict[tuple[int, int, str, str], list[Mapping[str, Any]]] = {}
+    for row in odds_rows:
+        game_id = int(row["game_id"])
+        game = games.get(game_id)
+        if game is None or game.tip_utc <= as_of:
+            continue
+        key = (
+            game_id,
+            int(row["player_id"]),
+            str(row["market"]),
+            str(row["snapshot_point"]),
+        )
+        grouped.setdefault(key, []).append(row)
+    return [_Quote(max(group, key=_quote_sort_key)) for group in grouped.values()]
 
 
 def _history_from_rows(
