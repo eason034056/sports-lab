@@ -52,6 +52,18 @@ function drawCard(context: CanvasRenderingContext2D, card: ShareCard): void {
     context.fillText(text, align === "left" ? PADDING : right, y, WIDTH - 2 * PADDING - (align === "left" ? EDGE_WIDTH : 0));
   }
 
+  /** Kerning squeezes "27.5" until it reads as 275. Text drawn in separate pieces is not kerned. */
+  function writePick(text: string, y: number): void {
+    context.font = FONTS.text;
+    context.fillStyle = COLORS.soft;
+    context.textAlign = "left";
+    let left = PADDING;
+    for (const piece of text.split(/(\.)/)) {
+      context.fillText(piece, left, y);
+      left += context.measureText(piece).width;
+    }
+  }
+
   context.textBaseline = "middle";
   context.fillStyle = COLORS.background;
   context.fillRect(0, 0, WIDTH, height);
@@ -65,7 +77,7 @@ function drawCard(context: CanvasRenderingContext2D, card: ShareCard): void {
     context.fillRect(PADDING, top, WIDTH - 2 * PADDING, 1);
     write(pick.player, "player", COLORS.text, top + 19.5);
     if (pick.text) {
-      write(pick.text, "text", COLORS.soft, top + 37.5);
+      writePick(pick.text, top + 37.5);
     }
     if (pick.edge) {
       write(pick.edge, "edge", COLORS.accent, top + 19.5, "right");

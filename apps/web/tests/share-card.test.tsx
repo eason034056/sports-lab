@@ -16,13 +16,17 @@ const CARD: ShareCard = {
 
 const PNG = "image/png";
 
-let drawn: string[];
+let drawn: { text: string; left: number }[];
 let downloads: { name: string; href: string }[];
 let clipboard: { [type: string]: Promise<Blob> }[];
 let shared: File[];
 
 function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
+}
+
+function drawnText(): string[] {
+  return drawn.map(({ text }) => text);
 }
 
 function status(): string | null {
@@ -42,8 +46,16 @@ function stubBrowser({ encode = (type = "") => `data:${type};base64,${btoa(`a ${
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () =>
       new Proxy({} as Record<string | symbol, unknown>, {
-        get: (target, key) =>
-          target[key] ?? (key === "fillText" ? (text: string) => drawn.push(text) : () => undefined),
+        get: (target, key) => {
+          switch (key) {
+            case "fillText":
+              return (text: string, left: number) => drawn.push({ text, left });
+            case "measureText":
+              return (text: string) => ({ width: text.length });
+            default:
+              return target[key] ?? (() => undefined);
+          }
+        },
       }) as unknown as CanvasRenderingContext2D,
   );
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(encode);
@@ -95,19 +107,37 @@ describe("the share card image", () => {
     await user.click(button("Download PNG"));
     expect(downloads).toEqual([{ name: SHARE_FILE_NAME, href: "blob:card" }]);
     expect(status()).toBe("Image downloaded.");
-    expect(drawn).toEqual([
+    expect(drawnText()).toEqual([
       SHARE_TITLE,
       "NOV 10",
       "Casey North",
-      "Over 26.5 points",
+      "Over 26",
+      ".",
+      "5 points",
       "+4.5",
       "Edge",
       "Drew Lane",
-      "Under 27.5 points",
+      "Under 27",
+      ".",
+      "5 points",
       "Jordan Hale threes",
       SHARE_FOOTER,
     ]);
-    expect(screen.getByRole("region", { name: "Share card preview" }).textContent).toBe(drawn.join(""));
+    expect(screen.getByRole("region", { name: "Share card preview" }).textContent).toBe(drawnText().join(""));
+  });
+
+  it("keeps the decimal point apart from the digits beside it", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    render(<SharePanel card={{ date: null, picks: [{ player: "Casey North", text: "Over 26.5 points", edge: null }] }} />);
+    await user.click(button("Download PNG"));
+    const [, player, whole, point, rest] = drawn;
+    const start = player?.left ?? NaN;
+    expect([whole, point, rest]).toEqual([
+      { text: "Over 26", left: start },
+      { text: ".", left: start + "Over 26".length },
+      { text: "5 points", left: start + "Over 26.".length },
+    ]);
   });
 
   it("leaves the date out when there is none", async () => {
@@ -115,7 +145,7 @@ describe("the share card image", () => {
     stubBrowser();
     render(<SharePanel card={{ date: null, picks: [] }} />);
     await user.click(button("Download PNG"));
-    expect(drawn).toEqual([SHARE_TITLE, SHARE_FOOTER]);
+    expect(drawnText()).toEqual([SHARE_TITLE, SHARE_FOOTER]);
     expect(document.querySelector(".share-date")).toBeNull();
   });
 
@@ -136,7 +166,7 @@ describe("the share card image", () => {
     expect(drawn).toEqual([]);
     finish();
     await waitFor(() => expect(status()).toBe("Image downloaded."));
-    expect(drawn).toContain("Casey North");
+    expect(drawnText()).toContain("Casey North");
   });
 
   it("copies the image to the clipboard", async () => {
