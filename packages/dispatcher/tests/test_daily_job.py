@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from botocore.exceptions import ClientError
 from gamelog.publish import TEAM_CACHE_CONTROL
+
+LATEST_GAMELOG_CACHE_CONTROL = "public, max-age=60"
 from gamelog.teams import NBA_TEAMS
 from ingest.bdl_client import BdlError
 
@@ -409,9 +411,8 @@ def test_publish_public_uploads_cloudfront_gamelog_and_prediction_keys(
         bucket="public-bucket",
         models_bucket="models-bucket",
     )
-    slate_date = "2026-01-16"
     expected = set(PREDICTION_FILES) | {
-        f"data/v1/public/gamelog/{slate_date}/{team}.json" for team in NBA_TEAMS
+        f"data/v1/public/latest/gamelog/{team}.json" for team in NBA_TEAMS
     }
     keys = {str(call["Key"]) for call in s3.puts}
     assert keys == expected
@@ -420,11 +421,12 @@ def test_publish_public_uploads_cloudfront_gamelog_and_prediction_keys(
     assert "gamelog/manifest.json" not in keys
     assert "data/v1/public/gamelog/manifest.json" not in keys
     for team in NBA_TEAMS:
-        key = f"data/v1/public/gamelog/{slate_date}/{team}.json"
+        key = f"data/v1/public/latest/gamelog/{team}.json"
         call = next(item for item in s3.puts if item["Key"] == key)
         assert call["Bucket"] == "public-bucket"
         assert call["ContentType"] == "application/json"
-        assert call["CacheControl"] == TEAM_CACHE_CONTROL
+        assert call["CacheControl"] == LATEST_GAMELOG_CACHE_CONTROL
+        assert call["CacheControl"] != TEAM_CACHE_CONTROL
         assert isinstance(call["Body"], bytes)
         assert b'"team": "' + team.encode("ascii") + b'"' in call["Body"]
 

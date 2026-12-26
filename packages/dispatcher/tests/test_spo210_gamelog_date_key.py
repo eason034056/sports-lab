@@ -1,9 +1,9 @@
-"""SPO-210: public game logs use the slate date key the Event page requests."""
+"""SPO-210: public game logs use the dateless latest key the Event page requests."""
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,16 +11,16 @@ import pytest
 from gamelog.teams import NBA_TEAMS
 from test_daily_job import NOW, FakeConn, FakeS3
 
-# 13:00 UTC on 16 Jan 2026 is 08:00 EST, so today ET is 16 Jan and yesterday is 15 Jan.
-TODAY_ET = "2026-01-16"
+# 13:00 UTC on 16 Jan 2026 is 08:00 EST, so yesterday ET is 15 Jan 2026.
 YESTERDAY_ET = "2026-01-15"
-NEXT_SLATE_ET = "2026-01-17"
+TODAY_ET = "2026-01-16"
+LATEST_CACHE = "public, max-age=60"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _frontend_gamelog_key(date_et: str, team: str) -> str:
-    """S3 object key the site fetches for one club on ``slate.date_et``."""
-    return f"data/v1/public/gamelog/{date_et}/{team}.json"
+def _frontend_gamelog_key(team: str) -> str:
+    """S3 object key the site fetches for one club."""
+    return f"data/v1/public/latest/gamelog/{team}.json"
 
 
 def _write_slate_tree(output_dir: Path, date_et: str) -> None:
@@ -36,11 +36,6 @@ def _write_slate_tree(output_dir: Path, date_et: str) -> None:
         path.write_bytes(body)
 
 
-class _Publication:
-    def __init__(self, date_et: str) -> None:
-        self.date_et = date_et
-
-
 def _stub_published_slate(
     monkeypatch: pytest.MonkeyPatch,
     date_et: str,
@@ -52,10 +47,9 @@ def _stub_published_slate(
         *,
         now: datetime,
         version: str | None = None,
-    ) -> _Publication:
+    ) -> None:
         del conn, now, version
         _write_slate_tree(Path(output_dir), date_et)
-        return _Publication(date_et)
 
     def fake_load_log_rows(conn: Any, through: date) -> list[Any]:
         del conn
@@ -66,7 +60,7 @@ def _stub_published_slate(
     monkeypatch.setattr("gamelog.query.load_log_rows", fake_load_log_rows)
 
 
-def _publish(monkeypatch: pytest.MonkeyPatch, s3: FakeS3) -> int:
+def _publish(s3: FakeS3) -> int:
     from dispatcher.daily_job import _publish_public
 
     return _publish_public(
@@ -78,52 +72,54 @@ def _publish(monkeypatch: pytest.MonkeyPatch, s3: FakeS3) -> int:
     )
 
 
-def test_today_et_is_the_eastern_calendar_date() -> None:
-    """The fallback publish date is today in America/New_York, not yesterday."""
-    from dispatcher.daily_job import today_et
+def test_public_gamelog_key_is_dateless() -> None:
+    """The shared helper names the mutable latest pointer, not a slate date."""
+    from gamelog.publish import public_gamelog_key
 
-    assert today_et(NOW).isoformat() == TODAY_ET
-    late = datetime(2026, 1, 16, 3, 0, tzinfo=UTC)  # 15 Jan 22:00 EST
-    assert today_et(late).isoformat() == "2026-01-15"
+    assert public_gamelog_key("POR") == "data/v1/public/latest/gamelog/POR.json"
 
 
-def test_publish_public_writes_gamelogs_under_slate_date_et(
+def test_publish_public_writes_dateless_latest_gamelog_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Team logs land on slate.date_et. Box scores still load through yesterday."""
+    """Team logs land on latest/gamelog. Box scores still load through yesterday."""
     loaded_through: list[date] = []
     _stub_published_slate(monkeypatch, TODAY_ET, loaded_through)
     s3 = FakeS3()
-    _publish(monkeypatch, s3)
+    _publish(s3)
 
     keys = {str(call["Key"]) for call in s3.puts}
     for team in NBA_TEAMS:
-        assert _frontend_gamelog_key(TODAY_ET, team) in keys
-        assert _frontend_gamelog_key(YESTERDAY_ET, team) not in keys
+        key = _frontend_gamelog_key(team)
+        assert key in keys
+        assert f"data/v1/public/gamelog/{TODAY_ET}/{team}.json" not in keys
+        assert f"data/v1/public/gamelog/{YESTERDAY_ET}/{team}.json" not in keys
+        call = next(item for item in s3.puts if item["Key"] == key)
+        assert call["CacheControl"] == LATEST_CACHE
+        assert "immutable" not in str(call["CacheControl"])
     assert loaded_through == [date.fromisoformat(YESTERDAY_ET)]
 
 
-def test_publish_public_uses_published_slate_date_when_latest_is_not_today(
+def test_publish_public_keeps_the_same_key_when_slate_date_is_not_today(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When latest slate.date_et is the next game day, logs use that date key."""
+    """A next-day slate still publishes logs under the dateless latest key."""
     loaded_through: list[date] = []
-    _stub_published_slate(monkeypatch, NEXT_SLATE_ET, loaded_through)
+    _stub_published_slate(monkeypatch, "2026-01-17", loaded_through)
     s3 = FakeS3()
-    _publish(monkeypatch, s3)
+    _publish(s3)
 
     keys = {str(call["Key"]) for call in s3.puts}
     for team in NBA_TEAMS:
-        assert _frontend_gamelog_key(NEXT_SLATE_ET, team) in keys
-        assert _frontend_gamelog_key(TODAY_ET, team) not in keys
-        assert _frontend_gamelog_key(YESTERDAY_ET, team) not in keys
+        assert _frontend_gamelog_key(team) in keys
+        assert f"data/v1/public/gamelog/2026-01-17/{team}.json" not in keys
     assert loaded_through == [date.fromisoformat(YESTERDAY_ET)]
 
 
-def test_skipped_predictions_publish_gamelogs_under_today_et(
+def test_skipped_predictions_still_publish_dateless_gamelogs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No active predictions still publishes logs under today_et, not yesterday."""
+    """No active predictions still publishes logs under latest/gamelog."""
     loaded_through: list[date] = []
 
     def fake_publish_predictions(
@@ -144,36 +140,36 @@ def test_skipped_predictions_publish_gamelogs_under_today_et(
     monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
     monkeypatch.setattr("gamelog.query.load_log_rows", fake_load_log_rows)
     s3 = FakeS3()
-    _publish(monkeypatch, s3)
+    _publish(s3)
 
     keys = {str(call["Key"]) for call in s3.puts}
     for team in NBA_TEAMS:
-        assert _frontend_gamelog_key(TODAY_ET, team) in keys
-        assert _frontend_gamelog_key(YESTERDAY_ET, team) not in keys
+        key = _frontend_gamelog_key(team)
+        assert key in keys
+        call = next(item for item in s3.puts if item["Key"] == key)
+        assert call["CacheControl"] == LATEST_CACHE
     assert loaded_through == [date.fromisoformat(YESTERDAY_ET)]
 
 
-def test_published_gamelog_key_matches_frontend_slate_date_et(
+def test_published_gamelog_key_matches_frontend_latest_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Published S3 keys equal the Event page path for the published slate.date_et."""
+    """Published S3 keys equal the Event page path with no date segment."""
     loaded_through: list[date] = []
     _stub_published_slate(monkeypatch, TODAY_ET, loaded_through)
     s3 = FakeS3()
-    _publish(monkeypatch, s3)
+    _publish(s3)
 
     event_route = (REPO_ROOT / "apps/web/src/components/event-route.tsx").read_text(
         encoding="utf-8"
     )
     paths = (REPO_ROOT / "apps/web/src/lib/paths.ts").read_text(encoding="utf-8")
-    assert "loadGamelog(slate.date_et, game.away_abbr)" in event_route
-    assert "loadGamelog(slate.date_et, game.home_abbr)" in event_route
-    assert "`/data/v1/public/gamelog/${through}/${team}.json`" in paths
+    assert "loadGamelog(game.away_abbr)" in event_route
+    assert "loadGamelog(game.home_abbr)" in event_route
+    assert "`/data/v1/public/latest/gamelog/${team}.json`" in paths
 
     keys = {str(call["Key"]) for call in s3.puts}
     for team in ("POR", "NYK"):
-        frontend_path = f"/data/v1/public/gamelog/{TODAY_ET}/{team}.json"
-        published_key = frontend_path.lstrip("/")
-        assert published_key in keys
-        assert f"data/v1/public/gamelog/{YESTERDAY_ET}/{team}.json" not in keys
+        frontend_path = f"/data/v1/public/latest/gamelog/{team}.json"
+        assert frontend_path.lstrip("/") in keys
     assert loaded_through == [date.fromisoformat(YESTERDAY_ET)]
