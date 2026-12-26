@@ -74,10 +74,10 @@ def _insert_prediction(conn: psycopg.Connection, player_id: int, model_version: 
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
-            model_version, prediction, line, edge, gate_open, status
+            model_version, prediction, line, edge, status
         ) VALUES (
             100, %s, 'pts', '12h', %s, %s,
-            %s, 26, 25.5, 0.5, TRUE, 'active'
+            %s, 26, 25.5, 0.5, 'active'
         )
         """,
         (player_id, TIP, TIP, model_version),

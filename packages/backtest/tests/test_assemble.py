@@ -63,7 +63,7 @@ def test_pipeline_writes_report_without_touching_the_site(tmp_path: Path) -> Non
     assert "gate" not in board.lower()
 
 
-def test_pipeline_writes_market_gate_and_leaves_gate_open(conn: object, tmp_path: Path) -> None:
+def test_pipeline_writes_market_gate_and_leaves_predictions(conn: object, tmp_path: Path) -> None:
     tip = datetime(2025, 11, 13, 0, 0, tzinfo=UTC)
     conn.execute(  # type: ignore[attr-defined]
         """
@@ -101,10 +101,10 @@ def test_pipeline_writes_market_gate_and_leaves_gate_open(conn: object, tmp_path
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
-            model_version, prediction, line, edge, gate_open, status
+            model_version, prediction, line, edge, status
         ) VALUES (
             11, 101, 'pts', '12h', %s, %s,
-            'gate-model', 28.0, 27.5, 0.5, false, 'active'
+            'gate-model', 28.0, 27.5, 0.5, 'active'
         )
         """,
         (tip, tip.replace(hour=12)),
@@ -121,6 +121,7 @@ def test_pipeline_writes_market_gate_and_leaves_gate_open(conn: object, tmp_path
     stored = conn.execute("SELECT count(*) AS n FROM market_gate").fetchone()  # type: ignore[attr-defined]
     assert stored["n"] == 40
     snapshot = conn.execute(  # type: ignore[attr-defined]
-        "SELECT gate_open FROM prediction_snapshots WHERE game_id = 11"
+        "SELECT prediction, status FROM prediction_snapshots WHERE game_id = 11"
     ).fetchone()
-    assert snapshot["gate_open"] is False
+    assert snapshot["prediction"] == 28.0
+    assert snapshot["status"] == "active"

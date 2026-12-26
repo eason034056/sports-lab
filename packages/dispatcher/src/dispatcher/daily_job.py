@@ -268,14 +268,19 @@ def _publish_public(
     bucket: str,
     models_bucket: str,
 ) -> int:
-    """Build prediction JSON and team game logs, then upload them."""
+    """Build prediction JSON and team game logs, then upload them.
+
+    Box scores load through ``yesterday_et(now)``. Team files upload under
+    the dateless ``latest/gamelog`` pointer.
+    """
     from gamelog.build import build_team_log, parse_through
     from gamelog.publish import (
-        TEAM_CACHE_CONTROL,
+        LATEST_CACHE_CONTROL,
         build_manifest,
         default_version,
         documents_from,
         dumps,
+        public_gamelog_key,
     )
     from gamelog.query import load_log_rows
     from gamelog.schema import validate_publication
@@ -302,17 +307,16 @@ def _publish_public(
     version = default_version(through, now)
     manifest = build_manifest(version, through.isoformat())
     validate_publication(documents, manifest)
-    through_label = through.isoformat()
     for team in NBA_TEAMS:
         s3.put_object(
             Bucket=bucket,
-            Key=f"data/v1/public/gamelog/{through_label}/{team}.json",
+            Key=public_gamelog_key(team),
             Body=dumps(documents[team]).encode("utf-8"),
             ContentType="application/json",
-            CacheControl=TEAM_CACHE_CONTROL,
+            CacheControl=LATEST_CACHE_CONTROL,
         )
         uploaded += 1
-    print(f"publish gamelog through={through_label} version={version} teams={len(documents)}")
+    print(f"publish gamelog through={through.isoformat()} version={version} teams={len(documents)}")
     return uploaded
 
 

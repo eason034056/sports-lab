@@ -125,7 +125,6 @@ def insert_snapshot(
     tip: datetime = TIP,
     prediction: float = 28.5,
     line: Decimal | None = Decimal("25.5"),
-    gate_open: bool = False,
     status: str = "active",
 ) -> None:
     edge = None if line is None else float(prediction) - float(line)
@@ -133,11 +132,11 @@ def insert_snapshot(
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc,
-            as_of, model_version, prediction, line, edge, gate_open, status
+            as_of, model_version, prediction, line, edge, status
         ) VALUES (
             %(game_id)s, %(player_id)s, %(market)s, %(point)s, %(tip)s,
             %(as_of)s, %(version)s, %(prediction)s, %(line)s, %(edge)s,
-            %(gate_open)s, %(status)s
+            %(status)s
         )
         """,
         {
@@ -151,7 +150,6 @@ def insert_snapshot(
             "prediction": prediction,
             "line": line,
             "edge": edge,
-            "gate_open": gate_open,
             "status": status,
         },
     )
@@ -337,7 +335,7 @@ def seed_active_slate(conn: object, *, include_null_line: bool = True) -> None:
             line: Decimal | None = Decimal("25.5")
             if include_null_line and market == "fg3m":
                 line = None
-            insert_snapshot(conn, market=market, point=point, line=line, gate_open=False)
+            insert_snapshot(conn, market=market, point=point, line=line)
             insert_snapshot(
                 conn,
                 market=market,

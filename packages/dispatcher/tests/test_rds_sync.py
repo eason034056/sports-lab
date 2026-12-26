@@ -295,10 +295,10 @@ def _insert_prediction(conn: object, game_id: int, tip: datetime, status: str) -
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
-            model_version, prediction, line, edge, gate_open, status
+            model_version, prediction, line, edge, status
         ) VALUES (
             %s, 9001, 'pts', '12h', %s, %s,
-            'pts-synthetic', 20.0, 19.5, 0.5, TRUE, %s
+            'pts-synthetic', 20.0, 19.5, 0.5, %s
         )
         """,
         (game_id, tip, tip, status),

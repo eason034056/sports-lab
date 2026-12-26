@@ -18,6 +18,7 @@ from gamelog.publish import (
     S3Target,
     build_manifest,
     documents_from,
+    public_gamelog_key,
 )
 from gamelog.schema import GameLogSchemaError, validate_team_log
 from gamelog.teams import NBA_TEAMS
@@ -250,3 +251,8 @@ def test_s3_prefix_rejects_parent_segments() -> None:
     """A prefix of .. must not be turned into a key above the bucket root."""
     with pytest.raises(PublishPathError):
         S3Target(_FakeS3(), "public-data", "../secret")
+
+
+def test_public_gamelog_key_is_the_latest_pointer() -> None:
+    """CloudFront team files sit under the mutable latest prefix."""
+    assert public_gamelog_key("POR") == "data/v1/public/latest/gamelog/POR.json"

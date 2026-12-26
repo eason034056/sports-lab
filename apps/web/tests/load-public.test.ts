@@ -50,13 +50,12 @@ describe("public paths", () => {
       "/data/v1/public/latest/games/syn-bos-nyk/6h.json",
     );
     expect(gatePath()).toBe("/data/v1/public/gate.json");
-    expect(gamelogPath("2026-11-09", "NYK")).toBe("/data/v1/public/gamelog/2026-11-09/NYK.json");
+    expect(gamelogPath("NYK")).toBe("/data/v1/public/latest/gamelog/NYK.json");
   });
 
   it("refuses path pieces that could escape the public prefix", () => {
-    expect(() => gamelogPath("../secrets", "NYK")).toThrow(/date/);
     expect(() => gamePointPath("syn bos", "6h")).toThrow(/game/);
-    expect(() => gamelogPath("2026-11-09", "../NYK")).toThrow(/team/);
+    expect(() => gamelogPath("../NYK")).toThrow(/team/);
   });
 });
 
@@ -90,9 +89,8 @@ describe("loaders", () => {
     expect(valueOf(gate).cells).toHaveLength(40);
 
     const log = await loadGamelog(
-      "2026-11-09",
       "NYK",
-      fetchRoutes({ [gamelogPath("2026-11-09", "NYK")]: fixtureResponse("gamelog.json") }),
+      fetchRoutes({ [gamelogPath("NYK")]: fixtureResponse("gamelog.json") }),
     );
     expect(valueOf(log).team).toBe("NYK");
   });
@@ -174,7 +172,7 @@ describe("sample data", () => {
     expect(valueOf(await loadLatestSlate(neverFetch)).sample).toBe(true);
     expect(valueOf(await loadGamePoint("syn-bos-nyk", "3h", neverFetch)).sample).toBe(true);
     expect(valueOf(await loadGate(neverFetch)).sample).toBe(true);
-    expect(valueOf(await loadGamelog("2026-11-10", "NYK", neverFetch)).sample).toBe(true);
+    expect(valueOf(await loadGamelog("NYK", neverFetch)).sample).toBe(true);
   });
 
   it.each(["", "0", "true"])("stays off when the flag is %j", async (flag) => {

@@ -16,19 +16,14 @@ Preseason is left out. A status of ``Final`` or ``Final/OT`` counts as
 complete. A null status is kept so a historical row that never stored one
 still publishes. ``Scheduled`` does not.
 
-``player_game_stats`` has no ``team_id`` column. The only club stored for a
-player is ``players.team_id``, the current club. ``load_log_rows`` stamps
-that abbreviation on every row, and ``build_team_log`` keeps the row only
-when that club is home or away in the game. Until the box score records the
-club the player actually suited up for:
-
-- a pre-trade game against the current club is misfiled onto the current
-  club, with that club's home flag and opponent;
-- a pre-trade game against any other club is omitted, because the current
-  club did not play.
-
-A per-game ``team_id`` plus a backfill belongs in a later ticket. This
-publisher does not migrate the schema.
+``team`` is the player's current club, ``players.team_id``. The Event page
+loads ``/data/v1/public/latest/gamelog/<CURRENT_TEAM>.json``, so a traded
+player has to appear on that file. ``played_for`` is
+``COALESCE(player_game_stats.team_id, players.team_id)``: the club from
+that box score when it is stored, otherwise the current club.
+``build_team_log`` uses ``played_for`` for ``home`` and ``opponent``. A
+NULL ``player_game_stats.team_id`` whose current club did not play that
+game is left unmatched, the same safe drop as before the backfill.
 """
 
 from __future__ import annotations
@@ -46,6 +41,7 @@ SELECT p.player_id,
        p.full_name AS player,
        p.position,
        t.abbreviation AS team,
+       played.abbreviation AS played_for,
        g.game_id,
        g.game_date_et AS date_et,
        home.abbreviation AS home_abbr,
@@ -62,6 +58,7 @@ FROM player_game_stats pgs
 JOIN games g ON g.game_id = pgs.game_id
 JOIN players p ON p.player_id = pgs.player_id
 LEFT JOIN teams t ON t.team_id = p.team_id
+LEFT JOIN teams played ON played.team_id = COALESCE(pgs.team_id, p.team_id)
 JOIN teams home ON home.team_id = g.home_team_id
 JOIN teams away ON away.team_id = g.away_team_id
 WHERE g.game_date_et <= %(through)s
@@ -100,11 +97,10 @@ def load_log_rows(conn: Any, through: date) -> list[dict[str, Any]]:
     ``conn`` must yield dict rows, the same convention the feature builder
     uses. The list is ordered by Eastern date, game id, and player id.
 
-    ``team`` on each row is ``players.team_id``, not the club from that
-    game. ``player_game_stats`` has no per-game ``team_id``. A traded
-    player's pre-trade game against his current club is misfiled onto that
-    current club. A pre-trade game against any other club is omitted. Both
-    stay wrong until the box score stores the club he played for.
+    ``team`` on each row is the current ``players.team_id``. ``played_for``
+    is the club from that game, ``COALESCE(pgs.team_id, p.team_id)``. A
+    traded player's pre-trade games stay on the current club's file, with
+    ``home`` and ``opponent`` taken from ``played_for``.
     """
     cursor = conn.execute(
         _SQL,

@@ -37,8 +37,8 @@ async function loadEvent(gameId: string | null): Promise<EventView> {
   const point = latestPoint(slate.props, game.game_id);
   const [prices, ...logs] = await Promise.all([
     point ? loadGamePoint(game.game_id, point) : ({ kind: "not-posted" } as const),
-    loadGamelog(slate.date_et, game.away_abbr),
-    loadGamelog(slate.date_et, game.home_abbr),
+    loadGamelog(game.away_abbr),
+    loadGamelog(game.home_abbr),
   ]);
   const gamelogs = logs.flatMap((log) => (log.kind === "ready" ? [log.value] : []));
   return { kind: "ready", files: { slate, gate, game, prices, gamelogs } };

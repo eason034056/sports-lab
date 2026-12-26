@@ -35,7 +35,7 @@ npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c aler
 uv run python -c "from db.migrate import upgrade; import os; upgrade(os.environ['DATABASE_URL'])"
 ```
 
-- [ ] Confirm `alembic_version` is `0005_prediction_line_nullable`.
+- [ ] Confirm `alembic_version` is `0007_drop_prediction_gate_open`.
 
 ## 2. Production RDS backfill
 
