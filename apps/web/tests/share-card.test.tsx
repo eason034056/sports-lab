@@ -1,0 +1,187 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { SharePanel } from "../src/components/share-panel";
+import { SHARE_FILE_NAME, SHARE_FOOTER, SHARE_TITLE, type ShareCard } from "../src/lib/share-card";
+
+const CARD: ShareCard = {
+  date: "NOV 10",
+  picks: [
+    { player: "Casey North", text: "Over 26.5 points", edge: "+4.5" },
+    { player: "Drew Lane", text: "Under 27.5 points", edge: null },
+    { player: "Jordan Hale threes", text: null, edge: null },
+  ],
+};
+
+const PNG = "image/png";
+
+let drawn: string[];
+let downloads: { name: string; href: string }[];
+let clipboard: { [type: string]: Promise<Blob> }[];
+let shared: File[];
+
+function button(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+function status(): string | null {
+  return screen.getByRole("status").textContent;
+}
+
+function stubBrowser({ blob = new Blob(["png"], { type: PNG }) as Blob | null, share = async () => undefined } = {}): void {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    () =>
+      new Proxy({} as Record<string | symbol, unknown>, {
+        get: (target, key) =>
+          target[key] ?? (key === "fillText" ? (text: string) => drawn.push(text) : () => undefined),
+      }) as unknown as CanvasRenderingContext2D,
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(blob));
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push({ name: this.download, href: this.href });
+  });
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:card", revokeObjectURL: () => undefined }));
+  vi.stubGlobal(
+    "ClipboardItem",
+    class {
+      constructor(items: { [type: string]: Promise<Blob> }) {
+        clipboard.push(items);
+      }
+    },
+  );
+  vi.stubGlobal(
+    "navigator",
+    Object.assign(Object.create(navigator) as Navigator, {
+      clipboard: { write: async () => undefined },
+      canShare: () => true,
+      share: async ({ files }: { files: File[] }) => {
+        await share();
+        shared.push(...files);
+      },
+    }),
+  );
+}
+
+beforeEach(() => {
+  drawn = [];
+  downloads = [];
+  clipboard = [];
+  shared = [];
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("the share card image", () => {
+  it("downloads with the same text as the preview", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Download PNG"));
+    expect(downloads).toEqual([{ name: SHARE_FILE_NAME, href: "blob:card" }]);
+    expect(status()).toBe("Image downloaded.");
+    expect(drawn).toEqual([
+      SHARE_TITLE,
+      "NOV 10",
+      "Casey North",
+      "Over 26.5 points",
+      "+4.5",
+      "Edge",
+      "Drew Lane",
+      "Under 27.5 points",
+      "Jordan Hale threes",
+      SHARE_FOOTER,
+    ]);
+    expect(screen.getByRole("region", { name: "Share card preview" }).textContent).toBe(drawn.join(""));
+  });
+
+  it("waits for the fonts before it draws", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    const load = vi.spyOn(document.fonts, "load").mockImplementation(async (font) => {
+      expect(drawn).toEqual([]);
+      if (font.includes("Mono")) {
+        throw new DOMException("offline", "NetworkError");
+      }
+      return [];
+    });
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Download PNG"));
+    expect(load).toHaveBeenCalled();
+    expect(drawn).toContain("Casey North");
+    expect(status()).toBe("Image downloaded.");
+  });
+
+  it("copies the image to the clipboard", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Copy image"));
+    expect((await clipboard[0]?.[PNG])?.type).toBe(PNG);
+    expect(status()).toBe("Image copied.");
+  });
+
+  it("hands the image to the share sheet, which confirms on its own", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Share"));
+    expect(shared.map(({ name, type }) => [name, type])).toEqual([[SHARE_FILE_NAME, PNG]]);
+    expect(status()).toBe("");
+  });
+
+  it("says nothing when the visitor closes the share sheet", async () => {
+    const user = userEvent.setup();
+    stubBrowser({
+      share: async () => {
+        throw new DOMException("closed", "AbortError");
+      },
+    });
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Share"));
+    expect(status()).toBe("");
+  });
+
+  it("offers the download when sharing fails", async () => {
+    const user = userEvent.setup();
+    stubBrowser({
+      share: async () => {
+        throw new DOMException("no", "NotAllowedError");
+      },
+    });
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Share"));
+    expect(status()).toBe("The image couldn't be shared. Try Download PNG.");
+  });
+
+  it("offers the download when copying fails", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    vi.spyOn(navigator.clipboard, "write").mockRejectedValue(new DOMException("no", "NotAllowedError"));
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Copy image"));
+    expect(status()).toBe("The image couldn't be copied. Try Download PNG.");
+  });
+
+  it("says so when the browser cannot draw it", async () => {
+    const user = userEvent.setup();
+    stubBrowser({ blob: null });
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Download PNG"));
+    expect(downloads).toEqual([]);
+    expect(status()).toBe("This browser couldn't make the image.");
+  });
+
+  it("clears an old message when the next try starts", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    render(<SharePanel card={CARD} />);
+    await user.click(button("Download PNG"));
+    await user.click(button("Share"));
+    expect(status()).toBe("");
+  });
+});

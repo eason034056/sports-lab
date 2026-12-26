@@ -340,13 +340,14 @@ describe("adding to the slip", () => {
     await user.click(add);
     expect(saved()).toEqual([
       expect.objectContaining({
-        propId: "casey-north-pts-3h",
+        propId: "casey-north-pts",
         player: "Casey North",
         lean: "Over",
         line: 26.5,
         edge: 4.5,
         point: "3h",
         matchup: "BOS @ NYK",
+        dateEt: "2026-11-10",
       }),
     ]);
     expect(screen.getAllByRole("link", { name: "Bet Slip 1 saved" })).toHaveLength(2);
@@ -361,7 +362,7 @@ describe("adding to the slip", () => {
     renderEvent();
     await user.click(within(read()).getByRole("button", { name: /^Add Over 26.5 to slip/ }));
     await user.click(within(read()).getByRole("button", { name: "Under instead: Casey North points" }));
-    expect(saved()).toEqual([expect.objectContaining({ propId: "casey-north-pts-3h", lean: "Under", line: 26.5 })]);
+    expect(saved()).toEqual([expect.objectContaining({ propId: "casey-north-pts", lean: "Under", line: 26.5 })]);
     expect(within(read()).getByRole("button", { name: /^Add Over 26.5 to slip/ })).toBeTruthy();
     const under = within(read()).getByRole("button", { name: "Under in slip: Casey North points, remove" });
     expect(under.textContent).toBe("✓ Under in slip");
@@ -394,6 +395,17 @@ describe("adding to the slip", () => {
     );
     renderEvent();
     expect(within(read()).getByRole("button", { name: /^Over 25.5 in slip/ })).toBeTruthy();
+  });
+
+  it("recognizes a pick that was saved at an earlier snapshot", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      SLIP_STORAGE_KEY,
+      JSON.stringify([{ propId: "casey-north-pts-12h", label: "Casey North points", lean: "Over", line: 25.5 }]),
+    );
+    renderEvent();
+    await user.click(within(read()).getByRole("button", { name: /^Over 25.5 in slip/ }));
+    expect(saved()).toEqual([]);
   });
 
   it("treats a pick saved without a side as the side we read", () => {
