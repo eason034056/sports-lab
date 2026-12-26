@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Slate } from "../src/lib/schema";
 import { syntheticSlate } from "../src/lib/synthetic-fixtures";
 import { expectAccessible, fullSeason, gateWithNoPasses, openPage, publishBoard, SPURS_BEHIND } from "./board";
-import { collisions, digitSpacing, DESKTOP_WIDTHS, PHONE_WIDTHS, showWholePage, tightDecimals } from "./layout";
+import { collisions, digitSpacing, DESKTOP_WIDTHS, PHONE_WIDTHS, showWholePage, tightDecimals, wordSpacing } from "./layout";
 
 const CASEY = "/event/?gameId=syn-bos-nyk&market=pts&player=Casey+North";
 
@@ -303,6 +303,15 @@ test("gives every decimal on the page room for its point", async ({ page }) => {
     await openPage(page, `/event/?gameId=syn-bos-nyk&market=${market}&player=Casey+North`);
     await expect(page.locator(".read-summary")).toHaveText(market === "pts" ? /signals agree/ : /We project 3.5 threes/);
     expect(await tightDecimals(page.locator(".event-head, .event-select, .event-panels, .slip-bar"))).toEqual([]);
+  }
+});
+
+test("keeps the words of the game summary apart", async ({ page }) => {
+  await publishBoard(page);
+  await openPage(page, CASEY);
+  await openLog(page);
+  for (const selector of [".log-detail-game", ".log-detail-facts", ".log-stat-note"]) {
+    expect(Math.min(...(await wordSpacing(page.locator(selector)))), selector).toBeGreaterThan(0.25);
   }
 });
 

@@ -102,6 +102,22 @@ export async function digitSpacing(lines: Locator): Promise<number[]> {
   );
 }
 
+/** The narrowest space in each text, in ems. Below about 0.25 small words run together on a 1x screen. */
+export async function wordSpacing(lines: Locator): Promise<number[]> {
+  return lines.evaluateAll((elements) =>
+    elements.map((element) => {
+      const text = element.firstChild as Text;
+      const spaces = [...text.data.matchAll(/ /g)].map(({ index }) => {
+        const space = document.createRange();
+        space.setStart(text, index);
+        space.setEnd(text, index + 1);
+        return space.getBoundingClientRect().width;
+      });
+      return Math.min(...spaces) / parseFloat(getComputedStyle(element).fontSize);
+    }),
+  );
+}
+
 /** Text in the body font whose decimal point could disappear, because its digits are not tabular. */
 export async function tightDecimals(area: Locator): Promise<string[]> {
   return area.evaluateAll((elements) =>
