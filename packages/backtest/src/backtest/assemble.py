@@ -5,8 +5,7 @@ and snapshot. The close is ``closing_line`` of every pre-tip median for that
 game, player, and market. A prediction with no snapshot line is left out.
 Only ``2025-26`` rows enter the gate. 2023-24 and 2024-25 select the model
 and are not mixed into the exam. The pipeline then scores the 40 combos and
-writes the gate files. It does not publish the site gate and does not
-change ``gate_open``.
+writes the gate files. It does not publish the site gate.
 """
 
 from __future__ import annotations

@@ -75,12 +75,11 @@ def test_null_line_and_edge_stay_null_in_json(conn: object, tmp_path: Path) -> N
     assert all("p_over" not in prop for prop in game["props"])
 
 
-def test_gate_open_false_still_publishes_every_row(conn: object, tmp_path: Path) -> None:
+def test_every_stored_row_still_publishes(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
     publish_predictions(conn, tmp_path, now=NOW, version="v1")
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     assert slate["props"]
-    assert all(prop["gate_open"] is False for prop in slate["props"])
     combos = {(prop["market"], prop["snapshot_point"]) for prop in slate["props"]}
     expected = {(market, point) for market in MARKETS for point in SNAPSHOT_POINTS}
     assert combos == expected

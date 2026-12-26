@@ -186,7 +186,7 @@ def _rows(conn: object, game_id: int = 100) -> list[dict]:
         conn.execute(  # type: ignore[attr-defined]
             """
             SELECT game_id, player_id, market, snapshot_point, tip_utc,
-                   as_of, model_version, prediction, line, edge, gate_open, status
+                   as_of, model_version, prediction, line, edge, status
             FROM prediction_snapshots
             WHERE game_id = %(game_id)s
             ORDER BY tip_utc, player_id, market, snapshot_point
@@ -219,7 +219,6 @@ def _write(conn: object, bundles: object, point: str, now: datetime, **kwargs: o
         point,
         now=now,
         store=bundles.store,
-        gate=kwargs.pop("gate", None),
     )
 
 
@@ -257,7 +256,6 @@ def test_writes_every_market_and_snapshot_point(conn: object, model_bundles: obj
         assert isinstance(row["prediction"], float)
         assert math.isfinite(row["prediction"])
         assert row["status"] == "active"
-        assert row["gate_open"] is False
         assert row["model_version"] == f"{row['market']}-v1"
         assert row["as_of"] == _as_of(TIP, row["snapshot_point"])
         if row["player_id"] == 11:
@@ -357,19 +355,16 @@ def test_four_points_keep_the_first_model_version(conn: object, model_bundles: o
     assert {row["model_version"] for row in rows if row["market"] == "reb"} == {"reb-v1"}
 
 
-def test_gate_open_is_false_and_rows_stay(conn: object, model_bundles: object) -> None:
-    """A closed gate is stored and does not remove the row. A passed gate is only a flag."""
+def test_every_market_row_stays_after_the_write(conn: object, model_bundles: object) -> None:
+    """A snapshot write keeps every scored market. Gate decisions live in market_gate."""
     _slate(conn)
     _register_all(conn, model_bundles)
     now = _as_of(TIP, "12h") + timedelta(minutes=5)
-    gate = {("pts", "12h"): True, ("reb", "12h"): False}
-    written = _write(conn, model_bundles, "12h", now, gate=gate)
+    written = _write(conn, model_bundles, "12h", now)
     assert written
     rows = _rows(conn)
     assert {row["player_id"] for row in rows} == {10, 11, 12}
     assert {row["market"] for row in rows if row["player_id"] == 11} == set(MARKETS)
-    assert all(row["gate_open"] is True for row in rows if row["market"] == "pts")
-    assert all(row["gate_open"] is False for row in rows if row["market"] != "pts")
 
 
 def test_late_information_does_not_change_the_prediction(
@@ -573,7 +568,6 @@ def test_rerun_fills_a_null_line_without_a_new_row(conn: object, model_bundles: 
     assert after["edge"] == 27.5
     assert after["model_version"] == before["model_version"]
     assert after["as_of"] == before["as_of"]
-    assert after["gate_open"] == before["gate_open"]
     assert after["status"] == "active"
 
 
@@ -667,7 +661,6 @@ def test_restored_tip_fills_a_null_line_and_the_old_tip_stays_empty(
     assert restored["prediction"] == original["prediction"]
     assert restored["model_version"] == original["model_version"]
     assert restored["as_of"] == original["as_of"]
-    assert restored["gate_open"] is False
 
 
 class _ScoreRow:

@@ -137,7 +137,6 @@ EXPECTED_COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
         "prediction": ("double precision", "NO"),
         "line": ("numeric", "YES"),
         "edge": ("double precision", "YES"),
-        "gate_open": ("boolean", "NO"),
         "status": ("text", "NO"),
     },
     "market_gate": {
@@ -748,10 +747,10 @@ def _insert_prediction(
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc,
-            as_of, model_version, prediction, line, edge, gate_open, status
+            as_of, model_version, prediction, line, edge, status
         ) VALUES (
             100, %s, 'pts', %s, %s,
-            %s, %s, 26.0, 25.5, 0.5, TRUE, %s
+            %s, %s, 26.0, 25.5, 0.5, %s
         )
         """,
         (player_id, snapshot_point, tip, tip, model_version, status),
