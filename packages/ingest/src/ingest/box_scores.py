@@ -49,6 +49,7 @@ class ParsedStat:
     last_name: str
     position: str | None
     team_id: int | None
+    player_team_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ def content_hash(stat: ParsedStat) -> str:
         fg3m=stat.fg3m,
         stl=stat.stl,
         blk=stat.blk,
+        team_id=stat.team_id,
     )
 
 
@@ -205,7 +207,8 @@ def _parse_player(raw: Mapping[str, Any], game: StoredGame, side_team: int | Non
     player_id = player.get("id")
     if type(player_id) is not int:
         raise InvalidStatError("player id is missing")
-    team_id = player.get("team_id") if type(player.get("team_id")) is int else side_team
+    player_team_id = player.get("team_id") if type(player.get("team_id")) is int else None
+    team_id = side_team if side_team is not None else player_team_id
     position = player.get("position")
     values = {name: parse_counting(raw.get(name), name) for name in _COUNTING}
     return ParsedStat(
@@ -224,6 +227,7 @@ def _parse_player(raw: Mapping[str, Any], game: StoredGame, side_team: int | Non
         last_name=str(player.get("last_name") or ""),
         position=None if position is None else str(position),
         team_id=team_id,
+        player_team_id=player_team_id if player_team_id is not None else side_team,
     )
 
 
@@ -277,6 +281,7 @@ def _write(
             "fg3m": row.fg3m,
             "stl": row.stl,
             "blk": row.blk,
+            "team_id": row.team_id,
         }
         if result.outcome == "inserted":
             inserted += 1
@@ -305,6 +310,7 @@ def _to_stat(row: ParsedStat, available_at: datetime) -> PlayerGameStat:
         stl=row.stl,
         blk=row.blk,
         available_at=available_at,
+        team_id=row.team_id,
     )
 
 
@@ -329,7 +335,7 @@ def _upsert_player(conn: Any, row: ParsedStat) -> None:
                 row.last_name,
                 full_name,
                 row.position,
-                row.team_id,
+                row.player_team_id if row.player_team_id is not None else row.team_id,
             ),
         )
 
@@ -365,7 +371,7 @@ def _existing_stats(conn: Any, game_ids: Sequence[int]) -> dict[tuple[int, int],
         cur.execute(
             """
             SELECT game_id, player_id, game_date_et, starter,
-                   "min" AS minutes, pts, reb, ast, fg3m, stl, blk
+                   "min" AS minutes, pts, reb, ast, fg3m, stl, blk, team_id
             FROM player_game_stats
             WHERE game_id = ANY(%s)
             """,
@@ -408,6 +414,7 @@ def _hash_db(row: Mapping[str, Any]) -> str:
         fg3m=row["fg3m"],
         stl=row["stl"],
         blk=row["blk"],
+        team_id=row.get("team_id"),
     )
 
 
@@ -424,6 +431,7 @@ def _hash_fields(**fields: Any) -> str:
         "fg3m": canonical_number(fields["fg3m"]),
         "stl": canonical_number(fields["stl"]),
         "blk": canonical_number(fields["blk"]),
+        "team_id": fields.get("team_id"),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

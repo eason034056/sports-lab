@@ -722,11 +722,10 @@ def _parse_stat(raw: Mapping[str, Any], tip: StoredTip, known_teams: set[int]) -
     player_id = player.get("id")
     if type(player_id) is not int:
         raise InvalidStatError("player id is missing")
-    team_id = player.get("team_id") if type(player.get("team_id")) is int else None
-    if team_id is None:
-        side = raw.get("team") if isinstance(raw.get("team"), dict) else {}
-        if type(side.get("id")) is int:
-            team_id = side.get("id")
+    player_team_id = player.get("team_id") if type(player.get("team_id")) is int else None
+    side = raw.get("team") if isinstance(raw.get("team"), dict) else {}
+    game_team_id = side.get("id") if type(side.get("id")) is int else None
+    team_id = game_team_id if game_team_id is not None else player_team_id
     if team_id is not None and team_id not in known_teams:
         raise InvalidStatError("player team is not on the game")
     values = {name: parse_counting(raw.get(name), name) for name in _COUNTING}
@@ -747,6 +746,7 @@ def _parse_stat(raw: Mapping[str, Any], tip: StoredTip, known_teams: set[int]) -
         last_name=str(player.get("last_name") or ""),
         position=None if position is None else str(position),
         team_id=team_id,
+        player_team_id=player_team_id if player_team_id is not None else game_team_id,
     )
 
 
@@ -1318,6 +1318,7 @@ def _to_player_stat(row: ParsedStat, tip: StoredTip, buffer: timedelta) -> Playe
         stl=row.stl,
         blk=row.blk,
         available_at=estimated_stat_available_at(tip.tip_utc, buffer),
+        team_id=row.team_id,
     )
 
 
@@ -1342,7 +1343,7 @@ def _upsert_player(conn: Any, row: ParsedStat) -> None:
                 row.last_name,
                 full_name,
                 row.position,
-                row.team_id,
+                row.player_team_id if row.player_team_id is not None else row.team_id,
             ),
         )
 

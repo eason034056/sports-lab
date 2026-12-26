@@ -167,6 +167,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="publish the thirty team game-log JSON files",
     )
     add_arguments(logs)
+    sub.add_parser(
+        "backfill-stat-teams",
+        help="fill NULL player_game_stats.team_id from BallDontLie season stats",
+    )
     return parser
 
 
@@ -254,6 +258,13 @@ def main(
             from gamelog.cli import execute
 
             return execute(args, conn=conn, s3_client=s3_client, now=clock)
+        if args.command == "backfill-stat-teams":
+            return _run_stat_team_backfill(
+                client=client,
+                conn=conn,
+                now=clock,
+                commit=commit,
+            )
         if args.command == "injury-as-of":
             return _run_injury_as_of(args, conn)
         if args.command == "injury-report":
@@ -315,6 +326,27 @@ def main(
             conn.close()
         if owns_client and client is not None:
             client.close()
+
+
+def _run_stat_team_backfill(
+    *,
+    client: Any | None,
+    conn: Any | None,
+    now: datetime,
+    commit: bool,
+) -> int:
+    """Fill NULL player_game_stats.team_id values. Return 0 when the run finishes."""
+    from ingest.stat_team_backfill import run_stat_team_backfill_now
+
+    if client is None or conn is None:
+        print("database connection is not configured", file=sys.stderr)
+        return 2
+    report = run_stat_team_backfill_now(conn, client, now=now, commit=commit)
+    print(
+        f"updated={report['updated']} skipped={report['skipped']} "
+        f"fetched={report['fetched']} remaining_null={report['remaining_null']}"
+    )
+    return 0
 
 
 def _run_backfill(

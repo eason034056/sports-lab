@@ -94,6 +94,7 @@ def _stat(
     *,
     pts: float = 10,
     starter: bool | None = True,
+    team_id: int | None = None,
 ) -> None:
     game_date = conn.execute(  # type: ignore[attr-defined]
         "SELECT game_date_et FROM games WHERE game_id = %(game_id)s",
@@ -103,10 +104,10 @@ def _stat(
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
         ) VALUES (
             %(game_id)s, %(player_id)s, %(game_date_et)s, %(starter)s, %(minutes)s,
-            %(pts)s, 1, 1, 1, 0, 0, %(available_at)s
+            %(pts)s, 1, 1, 1, 0, 0, %(available_at)s, %(team_id)s
         )
         """,
         {
@@ -117,6 +118,7 @@ def _stat(
             "pts": pts,
             "starter": starter,
             "available_at": available_at,
+            "team_id": team_id,
         },
     )
 
@@ -125,14 +127,14 @@ def _names(logs: dict, team: str) -> list[str]:
     return [player.player for player in logs[team].players]
 
 
-def test_traded_player_keeps_only_games_the_current_team_played(conn: object) -> None:
-    """Moving team_id to a club that did not play drops the old game."""
+def test_traded_player_keeps_pre_trade_games_on_the_current_team_log(conn: object) -> None:
+    """A stored per-game club keeps the old game on the current club's file."""
     _team(conn, 1, "BOS")
     _team(conn, 2, "NYK")
     _team(conn, 3, "LAL")
     _player(conn, 10, 1, "Casey", "North")
     _game(conn, 100, TIP, 1, 2, TIP)
-    _stat(conn, 100, 10, 30, TIP, pts=18)
+    _stat(conn, 100, 10, 30, TIP, pts=18, team_id=1)
     logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
     assert _names(logs, "BOS") == ["Casey North"]
     assert logs["BOS"].players[0].games[0]["home"] is True
@@ -143,25 +145,29 @@ def test_traded_player_keeps_only_games_the_current_team_played(conn: object) ->
     moved = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
     assert _names(moved, "BOS") == []
     assert _names(moved, "NYK") == []
-    assert _names(moved, "LAL") == []
+    assert _names(moved, "LAL") == ["Casey North"]
+    pre_trade = moved["LAL"].players[0].games[0]
+    assert pre_trade["home"] is True
+    assert pre_trade["opponent"] == "NYK"
+    assert pre_trade["stats"]["pts"] == 18
 
     later_tip = datetime(2026, 3, 6, 23, 0, tzinfo=UTC)
     _game(conn, 101, later_tip, 3, 1, later_tip)
-    _stat(conn, 101, 10, 28, later_tip, pts=22)
+    _stat(conn, 101, 10, 28, later_tip, pts=22, team_id=3)
     current = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
     assert _names(current, "LAL") == ["Casey North"]
-    game = current["LAL"].players[0].games[0]
-    assert game["home"] is True
-    assert game["opponent"] == "BOS"
-    assert game["stats"]["pts"] == 22
+    games = current["LAL"].players[0].games
+    assert [game["date_et"] for game in games] == ["2026-03-07", "2026-03-06"]
+    assert games[0]["home"] is True
+    assert games[0]["opponent"] == "NYK"
+    assert games[0]["stats"]["pts"] == 18
+    assert games[1]["home"] is True
+    assert games[1]["opponent"] == "BOS"
+    assert games[1]["stats"]["pts"] == 22
 
 
-def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> None:
-    """player_game_stats has no team_id, so a game vs the new club lands on it.
-
-    Casey plays for BOS against LAL, then players.team_id moves to LAL.
-    The same row is filed on LAL. A schema change is out of scope here.
-    """
+def test_pre_trade_game_against_the_current_club_keeps_the_old_venue(conn: object) -> None:
+    """Casey played at home for BOS versus LAL. After the trade the opponent is LAL."""
     columns = conn.execute(  # type: ignore[attr-defined]
         """
         SELECT column_name
@@ -171,7 +177,7 @@ def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> No
         """
     ).fetchall()
     names = [row["column_name"] for row in columns]
-    assert "team_id" not in names
+    assert "team_id" in names
     assert names == [
         "game_id",
         "player_id",
@@ -185,6 +191,7 @@ def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> No
         "stl",
         "blk",
         "available_at",
+        "team_id",
     ]
 
     _team(conn, 1, "BOS")
@@ -192,7 +199,7 @@ def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> No
     _player(conn, 10, 1, "Casey", "North")
     tip = datetime(2026, 3, 5, 23, 0, tzinfo=UTC)
     _game(conn, 110, tip, 1, 3, tip)
-    _stat(conn, 110, 10, 30, tip, pts=19)
+    _stat(conn, 110, 10, 30, tip, pts=19, team_id=1)
     before = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
     assert _names(before, "BOS") == ["Casey North"]
     original = before["BOS"].players[0].games[0]
@@ -203,11 +210,11 @@ def test_pre_trade_game_against_the_current_club_is_misfiled(conn: object) -> No
     after = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
     assert _names(after, "BOS") == []
     assert _names(after, "LAL") == ["Casey North"]
-    misfiled = after["LAL"].players[0].games[0]
-    assert misfiled["date_et"] == "2026-03-05"
-    assert misfiled["home"] is False
-    assert misfiled["opponent"] == "BOS"
-    assert misfiled["stats"]["pts"] == 19
+    kept = after["LAL"].players[0].games[0]
+    assert kept["date_et"] == "2026-03-05"
+    assert kept["home"] is True
+    assert kept["opponent"] == "LAL"
+    assert kept["stats"]["pts"] == 19
 
 
 def test_dst_boundary_uses_the_eastern_date_of_the_tip(conn: object) -> None:

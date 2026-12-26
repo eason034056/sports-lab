@@ -5,14 +5,15 @@ clock. Pass the rows that were knowable on ``through`` and the Eastern date
 those rows stop at. The return value always has one entry for every club in
 ``NBA_TEAMS``, including a club with no games.
 
-A row is filed on ``team`` only when that abbreviation is the home or away
-club of the game. ``home`` is true when ``team`` is ``home_abbr``, and
-``opponent`` is the other club. A trade is a change of ``team`` between rows
-for the same ``player_id``: each row stays with the club named on that row,
-and a row whose club did not play that game is dropped instead of inventing
-a venue. ``player_game_stats`` has no per-game ``team_id``. ``load_log_rows``
-stamps the current ``players.team_id``, so a pre-trade game against that
-club is misfiled onto it and a pre-trade game against anyone else is omitted.
+A row is grouped on ``team``, the player's current club, so the Event page
+finds that player on ``gamelog/<CURRENT_TEAM>.json``. ``home`` and
+``opponent`` use ``played_for`` when the row carries it, otherwise ``team``.
+``played_for`` is the club from that box score. ``home`` is true when that
+club is ``home_abbr``, and ``opponent`` is the other club. A pre-trade game
+against the current club therefore keeps the old club's home flag, and the
+opponent is the current club. A row whose venue club is neither home nor
+away is dropped instead of inventing a venue. When ``played_for`` is missing
+and ``team`` did not play, the row is dropped the same way.
 
 Zero-minute rows are kept. ``playedOn`` in ``game-log.ts`` treats
 ``minutes > 0`` as played and a missing date as a DNP, so the file has to
@@ -230,14 +231,18 @@ def _parse_row(row: Mapping[str, Any], through: date) -> _Kept | None:
     team = _abbr(row.get("team"))
     if team not in _TEAM_SET:
         return None
+    played_for = _abbr(row.get("played_for")) if "played_for" in row else None
+    venue = played_for if played_for is not None else team
+    if venue not in _TEAM_SET:
+        return None
     home_abbr = _abbr(row.get("home_abbr"))
     away_abbr = _abbr(row.get("away_abbr"))
     if home_abbr is None or away_abbr is None or home_abbr == away_abbr:
         return None
-    if team == home_abbr:
+    if venue == home_abbr:
         home = True
         opponent = away_abbr
-    elif team == away_abbr:
+    elif venue == away_abbr:
         home = False
         opponent = home_abbr
     else:
