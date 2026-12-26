@@ -1,4 +1,5 @@
 import { formatLean, lineState, type Side } from "./derive";
+import { MARKET_LABELS } from "./domain";
 import type { Prop } from "./schema";
 
 /** A prop where the projection is on one side of a posted line. */
@@ -14,4 +15,13 @@ export function toRead(prop: Prop): Read | null {
 
 export function readText({ side, line }: Read, market: string): string {
   return `${formatLean(side)} ${line.toFixed(1)} ${market}`;
+}
+
+export function propText(prop: Prop): string {
+  const label = MARKET_LABELS[prop.market];
+  const read = toRead(prop);
+  if (read) {
+    return readText(read, label);
+  }
+  return prop.line === null ? `No line yet · ${label}` : `No side at ${prop.line.toFixed(1)} ${label}`;
 }

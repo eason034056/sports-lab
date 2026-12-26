@@ -1,18 +1,9 @@
-import {
-  marketSchema,
-  snapshotPointSchema,
-  type Game,
-  type GamePoint,
-  type MarketId,
-  type Slate,
-  type SnapshotPoint,
-} from "./schema";
+import { marketSchema, type Game, type MarketId, type Slate } from "./schema";
 
 export type EventQuery = {
   gameId: string | null;
   player: string | null;
   market: MarketId | null;
-  point: SnapshotPoint | null;
 };
 
 function present(value: string | null): string | null {
@@ -25,12 +16,10 @@ function present(value: string | null): string | null {
 
 export function readEventQuery(params: URLSearchParams): EventQuery {
   const market = marketSchema.safeParse(params.get("market"));
-  const point = snapshotPointSchema.safeParse(params.get("point"));
   return {
     gameId: present(params.get("gameId")) ?? present(params.get("game")),
     player: present(params.get("player")),
     market: market.success ? market.data : null,
-    point: point.success ? point.data : null,
   };
 }
 
@@ -50,19 +39,4 @@ export function findSlateGame(
     return { kind: "missing", gameId };
   }
   return { kind: "found", game };
-}
-
-export function staleSnapshotCopy(point: SnapshotPoint, gamePoint: GamePoint): string | null {
-  if (gamePoint.snapshot_point !== point || gamePoint.freshness.kind !== "stale") {
-    return null;
-  }
-  const freshness = gamePoint.freshness;
-  return `Stale fallback. ${freshness.reason} Showing ${freshness.served_point} from ${freshness.served_date_et}.`;
-}
-
-export function renderedSnapshotPoint(point: SnapshotPoint, gamePoint: GamePoint): SnapshotPoint {
-  if (gamePoint.snapshot_point === point && gamePoint.freshness.kind === "stale") {
-    return gamePoint.freshness.served_point;
-  }
-  return point;
 }

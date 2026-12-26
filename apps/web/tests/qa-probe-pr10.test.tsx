@@ -7,7 +7,7 @@ import {
   formatEdge,
   formatSlateKicker,
   lineState,
-  rankByAbsoluteEdge,
+  rankByStandardizedEdge,
   roundTenth,
 } from "../src/lib/derive";
 import { gamelogSchema, slateSchema } from "../src/lib/schema";
@@ -43,7 +43,7 @@ describe("PR 10 defect probes", () => {
       { prop_id: "a", prediction: 6.5, line: 6.75 },
       { prop_id: "b", prediction: 7, line: 6.75 },
     ];
-    expect(rankByAbsoluteEdge(rows).map((row) => row.prop_id)).toEqual(["a", "b"]);
+    expect(rankByStandardizedEdge(rows).map((row) => row.prop_id)).toEqual(["a", "b"]);
   });
 
   it("rejects date_et values that are not real calendar dates", () => {
