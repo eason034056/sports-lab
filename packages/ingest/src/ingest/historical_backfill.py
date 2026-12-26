@@ -1318,6 +1318,7 @@ def _to_player_stat(row: ParsedStat, tip: StoredTip, buffer: timedelta) -> Playe
         stl=row.stl,
         blk=row.blk,
         available_at=estimated_stat_available_at(tip.tip_utc, buffer),
+        team_id=row.team_id,
     )
 
 

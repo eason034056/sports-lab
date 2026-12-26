@@ -96,6 +96,7 @@ def content_hash(stat: ParsedStat) -> str:
         fg3m=stat.fg3m,
         stl=stat.stl,
         blk=stat.blk,
+        team_id=stat.team_id,
     )
 
 
@@ -277,6 +278,7 @@ def _write(
             "fg3m": row.fg3m,
             "stl": row.stl,
             "blk": row.blk,
+            "team_id": row.team_id,
         }
         if result.outcome == "inserted":
             inserted += 1
@@ -305,6 +307,7 @@ def _to_stat(row: ParsedStat, available_at: datetime) -> PlayerGameStat:
         stl=row.stl,
         blk=row.blk,
         available_at=available_at,
+        team_id=row.team_id,
     )
 
 
@@ -365,7 +368,7 @@ def _existing_stats(conn: Any, game_ids: Sequence[int]) -> dict[tuple[int, int],
         cur.execute(
             """
             SELECT game_id, player_id, game_date_et, starter,
-                   "min" AS minutes, pts, reb, ast, fg3m, stl, blk
+                   "min" AS minutes, pts, reb, ast, fg3m, stl, blk, team_id
             FROM player_game_stats
             WHERE game_id = ANY(%s)
             """,
@@ -408,6 +411,7 @@ def _hash_db(row: Mapping[str, Any]) -> str:
         fg3m=row["fg3m"],
         stl=row["stl"],
         blk=row["blk"],
+        team_id=row.get("team_id"),
     )
 
 
@@ -424,6 +428,7 @@ def _hash_fields(**fields: Any) -> str:
         "fg3m": canonical_number(fields["fg3m"]),
         "stl": canonical_number(fields["stl"]),
         "blk": canonical_number(fields["blk"]),
+        "team_id": fields.get("team_id"),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

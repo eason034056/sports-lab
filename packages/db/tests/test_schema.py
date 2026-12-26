@@ -50,6 +50,7 @@ EXPECTED_COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
         "stl": ("numeric", "YES"),
         "blk": ("numeric", "YES"),
         "available_at": ("timestamp with time zone", "NO"),
+        "team_id": ("bigint", "YES"),
     },
     "stats_quarantine": {
         "player_id": ("bigint", "NO"),

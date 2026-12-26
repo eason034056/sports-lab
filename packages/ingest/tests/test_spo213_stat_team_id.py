@@ -26,9 +26,7 @@ def test_box_score_ingest_stores_the_side_team_on_player_game_stats(conn) -> Non
     fake = _load(conn, [game()], {(GAME_DATE, "regular"): [box()]})
     diff = ingest_box_scores(conn, fake, [GAME_DATE], available_at=NOW)
     assert diff.inserted == 1
-    row = conn.execute(
-        "SELECT team_id FROM player_game_stats WHERE player_id = 9001"
-    ).fetchone()
+    row = conn.execute("SELECT team_id FROM player_game_stats WHERE player_id = 9001").fetchone()
     assert row["team_id"] == 501
 
 
@@ -40,9 +38,7 @@ def test_box_score_reingest_fills_a_null_team_id_when_the_hash_matches(conn) -> 
     second = ingest_box_scores(conn, fake, [GAME_DATE], available_at=NOW)
     assert second.unchanged == 0
     assert second.updated == 1
-    row = conn.execute(
-        "SELECT team_id FROM player_game_stats WHERE player_id = 9001"
-    ).fetchone()
+    row = conn.execute("SELECT team_id FROM player_game_stats WHERE player_id = 9001").fetchone()
     assert row["team_id"] == 501
 
 
@@ -109,9 +105,9 @@ def _seed_null_team_row(conn) -> None:
         """,
         (NOW, NOW),
     )
-    game_date = conn.execute(
-        "SELECT game_date_et FROM games WHERE game_id = 7001"
-    ).fetchone()["game_date_et"]
+    game_date = conn.execute("SELECT game_date_et FROM games WHERE game_id = 7001").fetchone()[
+        "game_date_et"
+    ]
     conn.execute(
         """
         INSERT INTO player_game_stats (
@@ -148,9 +144,7 @@ def test_stat_team_backfill_fills_null_rows_and_is_idempotent(conn) -> None:
     ).fetchone()
     assert stored["team_id"] == 501
 
-    conn.execute(
-        "UPDATE players SET team_id = 502 WHERE player_id = 9001"
-    )
+    conn.execute("UPDATE players SET team_id = 502 WHERE player_id = 9001")
     second = run_stat_team_backfill(conn, source, seasons=[2025], commit=False)
     assert second["updated"] == 0
     kept = conn.execute(

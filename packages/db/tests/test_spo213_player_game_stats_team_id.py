@@ -15,7 +15,9 @@ HEAD = "0006_player_game_stats_team_id"
 PREVIOUS = "0005_prediction_line_nullable"
 
 
-def _stat(*, game_id: int, player_id: int, game_date: object, team_id: int | None) -> PlayerGameStat:
+def _stat(
+    *, game_id: int, player_id: int, game_date: object, team_id: int | None
+) -> PlayerGameStat:
     return PlayerGameStat(
         game_id=game_id,
         player_id=player_id,

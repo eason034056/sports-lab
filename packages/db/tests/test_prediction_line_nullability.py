@@ -23,7 +23,7 @@ def _error_text(exc: BaseException) -> str:
     return "\n".join(parts)
 
 
-HEAD = "0005_prediction_line_nullable"
+HEAD = "0006_player_game_stats_team_id"
 PREVIOUS = "0004_bdl_opening_props"
 
 

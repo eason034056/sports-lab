@@ -39,6 +39,8 @@ class PlayerGameStat:
     ``minutes`` maps to column ``min``. Pass ``Decimal('0')`` for a
     zero-minute row. ``starter`` is ``None`` when the source did not say
     whether the player started. ``game_date_et`` must be the game's ET date.
+    ``team_id`` is the club from that box score. ``None`` leaves a stored
+    club in place on update and writes NULL on insert.
     """
 
     game_id: int
@@ -53,6 +55,7 @@ class PlayerGameStat:
     stl: Decimal | None
     blk: Decimal | None
     available_at: datetime
+    team_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,7 @@ def payload_for(stat: PlayerGameStat) -> dict[str, Any]:
         "stl": _number(stat.stl),
         "blk": _number(stat.blk),
         "available_at": stat.available_at.isoformat(),
+        "team_id": stat.team_id,
     }
 
 
@@ -124,6 +128,7 @@ def _bind(stat: PlayerGameStat) -> dict[str, Any]:
         "stl": stat.stl,
         "blk": stat.blk,
         "available_at": stat.available_at,
+        "team_id": stat.team_id,
     }
 
 
@@ -132,10 +137,11 @@ def _insert(cur: psycopg.Cursor[Any], stat: PlayerGameStat) -> None:
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
         ) VALUES (
             %(game_id)s, %(player_id)s, %(game_date_et)s, %(starter)s, %(minutes)s,
-            %(pts)s, %(reb)s, %(ast)s, %(fg3m)s, %(stl)s, %(blk)s, %(available_at)s
+            %(pts)s, %(reb)s, %(ast)s, %(fg3m)s, %(stl)s, %(blk)s, %(available_at)s,
+            %(team_id)s
         )
         """,
         _bind(stat),
@@ -160,7 +166,8 @@ def _update(cur: psycopg.Cursor[Any], stat: PlayerGameStat) -> None:
             fg3m = %(fg3m)s,
             stl = %(stl)s,
             blk = %(blk)s,
-            available_at = GREATEST(player_game_stats.available_at, %(available_at)s)
+            available_at = GREATEST(player_game_stats.available_at, %(available_at)s),
+            team_id = COALESCE(%(team_id)s, player_game_stats.team_id)
         WHERE game_id = %(game_id)s AND player_id = %(player_id)s
         """,
         _bind(stat),
