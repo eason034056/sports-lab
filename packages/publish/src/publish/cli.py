@@ -37,9 +37,14 @@ def main(
     connect: Callable[[], Any] | None = None,
     now: datetime | None = None,
 ) -> int:
-    """Publish active predictions to ``--output-dir``."""
+    """Publish active predictions to ``--output-dir``, or run ``verify``."""
+    argv_list = list(argv) if argv is not None else sys.argv[1:]
+    if argv_list[:1] == ["verify"]:
+        from publish.invariants import verify_main
+
+        return verify_main(argv_list[1:])
     try:
-        args = build_parser().parse_args(list(argv) if argv is not None else None)
+        args = build_parser().parse_args(argv_list)
     except SystemExit as exc:
         return int(exc.code or 0)
     clock = now if now is not None else datetime.now(UTC)
