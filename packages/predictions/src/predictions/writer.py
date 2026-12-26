@@ -22,7 +22,12 @@ from decimal import Decimal
 from typing import Any
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
-from features import MARKET_COMPONENTS, assert_line_free, build_roster_features
+from features import (
+    MARKET_COMPONENTS,
+    active_roster_player_ids,
+    assert_line_free,
+    build_roster_features,
+)
 from models import load_registered_model
 
 _POINT_HOURS = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
@@ -155,7 +160,14 @@ def _write_point(
     as_of = target_at(snapshot_point, tip)
     game_id = int(game["game_id"])
     lines = _median_lines(conn, game_id, snapshot_point, tip, now)
-    roster_ids = _roster_ids(conn, int(game["home_team_id"]), int(game["away_team_id"]))
+    roster_ids = active_roster_player_ids(
+        conn,
+        game_id=game_id,
+        home_team_id=int(game["home_team_id"]),
+        away_team_id=int(game["away_team_id"]),
+        season=str(game["season"]),
+        as_of=as_of,
+    )
     quoted_ids = {player_id for player_id, _market in lines}
     extra = sorted(quoted_ids - set(roster_ids))
     feature_rows = build_roster_features(
@@ -379,20 +391,6 @@ def _median_lines(
     return lines
 
 
-def _roster_ids(conn: Any, home_team_id: int, away_team_id: int) -> list[int]:
-    """Players whose current team is the home or away club of this game."""
-    rows = conn.execute(
-        """
-        SELECT player_id
-        FROM players
-        WHERE team_id IN (%(home)s, %(away)s)
-        ORDER BY player_id
-        """,
-        {"home": home_team_id, "away": away_team_id},
-    ).fetchall()
-    return [int(row["player_id"]) for row in rows]
-
-
 def _resolve_versions(
     conn: Any,
     game_id: int,
@@ -452,7 +450,7 @@ def _points_to_write(
 def _lock_game(conn: Any, game_id: int) -> Mapping[str, Any]:
     row = conn.execute(
         """
-        SELECT game_id, tip_utc, home_team_id, away_team_id
+        SELECT game_id, tip_utc, home_team_id, away_team_id, season
         FROM games
         WHERE game_id = %(game_id)s
         FOR UPDATE
