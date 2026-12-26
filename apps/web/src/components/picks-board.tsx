@@ -194,7 +194,7 @@ function PickRow({
         <span className="pick-rank">{String(rank).padStart(2, "0")}</span>
         <span className="team-badge">{prop.team}</span>
         <div className="pick-name">
-          <a ref={linkRef} href={eventHref(prop.game_id, prop)} aria-label={`${prop.player}, ${text}`}>
+          <a ref={linkRef} href={eventHref(prop.game_id, prop, "picks")} aria-label={`${prop.player}, ${text}`}>
             {prop.player}
           </a>
           {game ? <p className="pick-game">{`${game.away_abbr} @ ${game.home_abbr} · ${game.tip_et}`}</p> : null}

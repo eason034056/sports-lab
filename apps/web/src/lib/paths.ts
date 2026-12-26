@@ -1,10 +1,18 @@
+import type { EventOrigin } from "./event-query";
 import type { MarketId, SnapshotPoint } from "./schema";
 
 const GAME_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TEAM = /^[A-Z]{2,4}$/;
 
-export function eventHref(gameId: string, read?: { market: MarketId; player: string }): string {
+export function eventHref(
+  gameId: string,
+  read?: { market: MarketId; player: string },
+  from: EventOrigin = "today",
+): string {
   const params = new URLSearchParams(read ? { gameId, market: read.market, player: read.player } : { gameId });
+  if (from !== "today") {
+    params.set("from", from);
+  }
   return `/event/?${params.toString()}`;
 }
 
