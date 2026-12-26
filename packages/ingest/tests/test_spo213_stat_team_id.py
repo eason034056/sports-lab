@@ -83,9 +83,10 @@ def test_historical_backfill_keeps_current_club_on_players_and_game_club_on_stat
 ) -> None:
     """``team.id`` is the club for that game. ``player.team_id`` stays the roster club."""
     source = DryRunSource()
-    row = source._stats["regular"][0]
-    row["player"]["team_id"] = 502
-    row["team"] = {"id": 501}
+    for row in source._stats["regular"]:
+        if row["player"]["id"] == 91001:
+            row["player"]["team_id"] = 502
+            row["team"] = {"id": 501}
     report = tmp_path / "report.json"
     checkpoint = tmp_path / "checkpoint.json"
     run_backfill(

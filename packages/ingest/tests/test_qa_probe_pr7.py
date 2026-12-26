@@ -182,8 +182,8 @@ def test_player_identity_updates_when_the_stat_hash_matches(conn: object) -> Non
     stored = conn.execute(  # type: ignore[attr-defined]
         "SELECT team_id FROM player_game_stats WHERE player_id = 9001"
     ).fetchone()
-    assert diff.updated == 1
-    assert stored["team_id"] == 502
+    assert diff.unchanged == 1
+    assert stored["team_id"] == 501
     assert player == {"team_id": 502, "full_name": "Alexis Zerone"}
 
 

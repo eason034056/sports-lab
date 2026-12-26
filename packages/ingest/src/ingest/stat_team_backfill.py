@@ -6,9 +6,11 @@ command runs. Only ``WHERE team_id IS NULL`` is updated, so a second run
 does not rewrite a club that is already stored.
 
 The source is ``/v1/stats`` through ``season_stats``, the same payload the
-historical backfill already parses. Each row carries ``player.team_id`` or
-``team.id``. The command does not copy ``players.team_id``: that is the
-player's current club, which is wrong for a game played before a trade.
+historical backfill already parses. Each row carries ``team.id`` for the
+club in that game and ``player.team_id`` for the player's current club.
+The command prefers ``team.id``. It does not copy ``players.team_id``:
+that is the player's current club, which is wrong for a game played
+before a trade.
 
 There is no raw S3 archive of box scores in this repository. A SQL fallback
 from the current club would stamp traded players with the wrong team, so
@@ -26,13 +28,13 @@ from ingest.historical_backfill import BACKFILL_SEASON_TYPES, season_starts
 
 
 def _team_id_from_stat(raw: Mapping[str, Any]) -> int | None:
-    """Read the club on one stats row. Prefer ``player.team_id``, then ``team.id``."""
-    player = raw.get("player") if isinstance(raw.get("player"), dict) else {}
-    if type(player.get("team_id")) is int:
-        return player["team_id"]
+    """Read the club on one stats row. Prefer ``team.id``, then ``player.team_id``."""
     side = raw.get("team") if isinstance(raw.get("team"), dict) else {}
     if type(side.get("id")) is int:
         return side["id"]
+    player = raw.get("player") if isinstance(raw.get("player"), dict) else {}
+    if type(player.get("team_id")) is int:
+        return player["team_id"]
     return None
 
 
@@ -142,8 +144,14 @@ def _fill_null_team(conn: Any, game_id: int, player_id: int, team_id: int) -> in
             WHERE game_id = %s
               AND player_id = %s
               AND team_id IS NULL
+              AND EXISTS (
+                    SELECT 1
+                    FROM games g
+                    WHERE g.game_id = player_game_stats.game_id
+                      AND %s IN (g.home_team_id, g.away_team_id)
+                  )
             """,
-            (team_id, game_id, player_id),
+            (team_id, game_id, player_id, team_id),
         )
         return int(cur.rowcount)
 

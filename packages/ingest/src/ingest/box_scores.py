@@ -49,6 +49,7 @@ class ParsedStat:
     last_name: str
     position: str | None
     team_id: int | None
+    player_team_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -206,7 +207,8 @@ def _parse_player(raw: Mapping[str, Any], game: StoredGame, side_team: int | Non
     player_id = player.get("id")
     if type(player_id) is not int:
         raise InvalidStatError("player id is missing")
-    team_id = player.get("team_id") if type(player.get("team_id")) is int else side_team
+    player_team_id = player.get("team_id") if type(player.get("team_id")) is int else None
+    team_id = side_team if side_team is not None else player_team_id
     position = player.get("position")
     values = {name: parse_counting(raw.get(name), name) for name in _COUNTING}
     return ParsedStat(
@@ -225,6 +227,7 @@ def _parse_player(raw: Mapping[str, Any], game: StoredGame, side_team: int | Non
         last_name=str(player.get("last_name") or ""),
         position=None if position is None else str(position),
         team_id=team_id,
+        player_team_id=player_team_id if player_team_id is not None else side_team,
     )
 
 
@@ -332,7 +335,7 @@ def _upsert_player(conn: Any, row: ParsedStat) -> None:
                 row.last_name,
                 full_name,
                 row.position,
-                row.team_id,
+                row.player_team_id if row.player_team_id is not None else row.team_id,
             ),
         )
 
