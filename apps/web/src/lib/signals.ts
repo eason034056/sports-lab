@@ -22,19 +22,22 @@ export type SignalInput = {
   season: readonly LoggedGame[];
 };
 
-type Thresholds = { supports: number; against: number };
+type JudgedSignal = { label: string; supports: number; against: number };
 
-const MARKET_THRESHOLDS: Thresholds = { supports: 52, against: 48 };
-const LAST_TEN_THRESHOLDS: Thresholds = { supports: 60, against: 40 };
-const SEASON_THRESHOLDS: Thresholds = { supports: 55, against: 45 };
+/** The percents at which each signal supports our read or goes against it. Between them it is neutral. */
+export const JUDGED_SIGNALS = {
+  market: { label: "Market price", supports: 52, against: 48 },
+  last10: { label: "Last 10 games", supports: 60, against: 40 },
+  season: { label: "Season hit rate", supports: 55, against: 45 },
+} as const satisfies Partial<Record<Signal["id"], JudgedSignal>>;
 
 const NO_DATA = { value: "—", share: null, verdict: "unknown" } as const;
 
-function judge(percent: number, thresholds: Thresholds): Verdict {
-  if (percent >= thresholds.supports) {
+function judge(percent: number, { supports, against }: JudgedSignal): Verdict {
+  if (percent >= supports) {
     return "supports";
   }
-  return percent <= thresholds.against ? "against" : "neutral";
+  return percent <= against ? "against" : "neutral";
 }
 
 function wholePercent(share: number): number {
@@ -59,7 +62,7 @@ export function seasonForSide(
 }
 
 function marketSignal({ side, prop, books }: SignalInput): Signal {
-  const row = { id: "market", label: "Market price" } as const;
+  const row = { id: "market", label: JUDGED_SIGNALS.market.label } as const;
   const price = marketPrice(books, prop.line);
   if (price === null) {
     return { ...row, ...NO_DATA, detail: `No book prices both sides at ${prop.line.toFixed(1)}` };
@@ -70,12 +73,12 @@ function marketSignal({ side, prop, books }: SignalInput): Signal {
     detail: `No-vig ${side} price, ${price.books} ${price.books === 1 ? "book" : "books"}`,
     value: `${percent}%`,
     share: percent,
-    verdict: judge(percent, MARKET_THRESHOLDS),
+    verdict: judge(percent, JUDGED_SIGNALS.market),
   };
 }
 
 function lastTenSignal({ side, prop }: SignalInput): Signal {
-  const row = { id: "last10", label: "Last 10 games" } as const;
+  const row = { id: "last10", label: JUDGED_SIGNALS.last10.label } as const;
   const record = lastTenForSide(prop, side);
   if (record === null) {
     return { ...row, ...NO_DATA, detail: "No record at this line yet" };
@@ -86,12 +89,12 @@ function lastTenSignal({ side, prop }: SignalInput): Signal {
     detail: `${formatLean(side)} ${prop.line.toFixed(1)} in ${record.hits} of ${record.n}`,
     value: `${record.hits}/${record.n}`,
     share: Math.round(share),
-    verdict: judge(share, LAST_TEN_THRESHOLDS),
+    verdict: judge(share, JUDGED_SIGNALS.last10),
   };
 }
 
 function seasonSignal({ side, prop, season }: SignalInput): Signal {
-  const row = { id: "season", label: "Season hit rate" } as const;
+  const row = { id: "season", label: JUDGED_SIGNALS.season.label } as const;
   const record = seasonForSide(season, prop.market, prop.line, side);
   if (record === null) {
     return { ...row, ...NO_DATA, detail: "No games logged this season" };
@@ -102,7 +105,7 @@ function seasonSignal({ side, prop, season }: SignalInput): Signal {
     detail: `Season avg ${record.average.toFixed(1)} vs line ${prop.line.toFixed(1)}`,
     value: `${percent}%`,
     share: percent,
-    verdict: judge(percent, SEASON_THRESHOLDS),
+    verdict: judge(percent, JUDGED_SIGNALS.season),
   };
 }
 

@@ -340,7 +340,7 @@ export function syntheticGate(): GateReport {
         market,
         snapshot_point: point,
         passed: !missed,
-        n: missed ? 0 : 40,
+        n: missed ? 0 : 1240,
         hit_rate: missed ? null : 0.55,
       });
     }
