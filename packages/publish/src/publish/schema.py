@@ -1,7 +1,8 @@
-"""JSON Schema for published slates and game snapshot files."""
+"""JSON Schema for the published slates, game snapshot files, and gate report."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
@@ -37,7 +38,9 @@ _PROP_FIELDS: dict[str, Any] = {
     "edge": _NULLABLE_NUMBER,
     "gate_open": {"type": "boolean"},
     "l10_hits": {"type": "integer", "minimum": 0},
+    "l10_pushes": {"type": "integer", "minimum": 0},
     "l10_n": {"type": "integer", "minimum": 0},
+    "std_10": {"type": ["number", "null"], "minimum": 0},
     "as_of": {"type": "string", "minLength": 1},
 }
 
@@ -155,6 +158,31 @@ GAME_POINT_SCHEMA: dict[str, Any] = {
     },
 }
 
+_GATE_CELL: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["market", "snapshot_point", "passed", "n", "hit_rate"],
+    "properties": {
+        "market": {"type": "string", "enum": list(MARKETS)},
+        "snapshot_point": {"type": "string", "enum": list(SNAPSHOT_POINTS)},
+        "passed": {"type": "boolean"},
+        "n": {"type": "integer", "minimum": 0},
+        "hit_rate": _NULLABLE_NUMBER,
+    },
+}
+
+GATE_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["sample", "as_of", "cells"],
+    "properties": {
+        "sample": {"const": False},
+        "as_of": {"type": "string", "minLength": 1},
+        "cells": {"type": "array", "items": _GATE_CELL},
+    },
+}
+
 _SLATE_VALIDATOR = Draft202012Validator(
     SLATE_SCHEMA,
     format_checker=Draft202012Validator.FORMAT_CHECKER,
@@ -163,6 +191,7 @@ _GAME_VALIDATOR = Draft202012Validator(
     GAME_POINT_SCHEMA,
     format_checker=Draft202012Validator.FORMAT_CHECKER,
 )
+_GATE_VALIDATOR = Draft202012Validator(GATE_SCHEMA)
 
 
 class PublishSchemaError(ValueError):
@@ -192,6 +221,16 @@ def validate_game_point(document: Mapping[str, Any]) -> None:
             raise PublishSchemaError("form row has no matching prop")
         if item["as_of"] != prop["as_of"] or item["line"] != prop["line"]:
             raise PublishSchemaError("form as_of and line must match the prediction")
+
+
+def validate_gate(document: Mapping[str, Any]) -> None:
+    """Raise ``PublishSchemaError`` unless every market and point appears once."""
+    _raise(_GATE_VALIDATOR, document, "gate")
+    listed = Counter((cell["market"], cell["snapshot_point"]) for cell in document["cells"])
+    for market in MARKETS:
+        for point in SNAPSHOT_POINTS:
+            if listed[(market, point)] != 1:
+                raise PublishSchemaError(f"gate must list {market} {point} exactly once")
 
 
 def _reject_probability(document: Mapping[str, Any]) -> None:

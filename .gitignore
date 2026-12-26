@@ -42,6 +42,7 @@ dist/
 .next/
 out/
 .turbo/
+test-results/
 
 # Data files - ALL BLOCKED
 *.csv

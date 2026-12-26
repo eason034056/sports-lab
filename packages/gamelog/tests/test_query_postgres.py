@@ -93,6 +93,7 @@ def _stat(
     available_at: datetime,
     *,
     pts: float = 10,
+    starter: bool | None = True,
 ) -> None:
     game_date = conn.execute(  # type: ignore[attr-defined]
         "SELECT game_date_et FROM games WHERE game_id = %(game_id)s",
@@ -104,7 +105,7 @@ def _stat(
             game_id, player_id, game_date_et, starter, "min",
             pts, reb, ast, fg3m, stl, blk, available_at
         ) VALUES (
-            %(game_id)s, %(player_id)s, %(game_date_et)s, true, %(minutes)s,
+            %(game_id)s, %(player_id)s, %(game_date_et)s, %(starter)s, %(minutes)s,
             %(pts)s, 1, 1, 1, 0, 0, %(available_at)s
         )
         """,
@@ -114,6 +115,7 @@ def _stat(
             "game_date_et": game_date,
             "minutes": minutes,
             "pts": pts,
+            "starter": starter,
             "available_at": available_at,
         },
     )
@@ -284,6 +286,21 @@ def test_scheduled_preseason_and_prior_season_rows_are_omitted(conn: object) -> 
     assert by_name["Quinn Vale"].games[0]["stats"]["pts"] == 21
     assert by_name["Avery Stone"].form["pts"].l10_n == 1
     assert by_name["Avery Stone"].form["pts"].l10_pushes == 1
+
+
+def test_starter_flag_reaches_the_team_file(conn: object) -> None:
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    _player(conn, 11, 1, "Eden", "Brooks")
+    _player(conn, 12, 1, "Micah", "Lang")
+    _game(conn, 500, TIP, 1, 2, TIP)
+    _stat(conn, 500, 10, 30, TIP, starter=True)
+    _stat(conn, 500, 11, 12, TIP, starter=False)
+    _stat(conn, 500, 12, 20, TIP, starter=None)
+    document = documents_from(build_team_log(load_log_rows(conn, THROUGH), THROUGH))["BOS"]
+    flags = {player["player"]: player["games"][0]["starter"] for player in document["players"]}
+    assert flags == {"Casey North": True, "Eden Brooks": False, "Micah Lang": None}
 
 
 def test_publish_writes_thirty_files_from_postgres(conn: object, tmp_path: Path) -> None:

@@ -1,42 +1,20 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 
-import { loadGate, loadLatestSlate } from "../lib/load-public";
-import type { GateReport, Slate } from "../lib/schema";
+import { loadBoard } from "../lib/load-public";
+import { useLoad } from "../lib/use-load";
+import { LoadNotice } from "./load-notice";
 import { PicksBoard } from "./picks-board";
 
-type LoadState =
-  | { kind: "loading" }
-  | { kind: "ready"; slate: Slate; gate: GateReport }
-  | { kind: "error" };
-
 export function PicksPage(): ReactElement {
-  const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const { view, retry } = useLoad(loadBoard);
 
-  useEffect(() => {
-    let alive = true;
-    void Promise.all([loadLatestSlate(), loadGate()])
-      .then(([slate, gate]) => {
-        if (alive) {
-          setState({ kind: "ready", slate: slate.value, gate: gate.value });
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setState({ kind: "error" });
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  if (state.kind === "loading") {
+  if (view.kind === "loading") {
     return <p className="loading">Loading picks…</p>;
   }
-  if (state.kind === "error") {
-    return <p className="loading">The published board could not be read.</p>;
+  if (view.kind !== "ready") {
+    return <LoadNotice problem={view.kind} onRetry={retry} />;
   }
-  return <PicksBoard slate={state.slate} gate={state.gate} />;
+  return <PicksBoard slate={view.value.slate} gate={view.value.gate} />;
 }

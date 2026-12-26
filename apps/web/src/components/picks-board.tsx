@@ -1,210 +1,237 @@
 "use client";
 
-import { useState, type ReactElement } from "react";
+import { useMemo, useRef, useState, type ReactElement, type Ref } from "react";
+import { flushSync } from "react-dom";
+import { z } from "zod";
 
-import { openMarkets } from "../lib/board-rules";
-import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import {
-  formatAsOf,
   formatEdge,
-  formatLean,
+  lastTenForSide,
+  latestByGame,
   lineState,
-  rankByAbsoluteEdge,
-  resolveSnapshot,
+  rankByStandardizedEdge,
+  type Side,
 } from "../lib/derive";
+import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
-import type { GateReport, MarketId, Position, Prop, Slate, SnapshotPoint } from "../lib/schema";
-import { buildSlipItem, useSlip } from "../lib/slip";
-import { SnapshotSwitcher } from "./snapshot-switcher";
+import { foldName } from "../lib/player-names";
+import { propText, toRead } from "../lib/reads";
+import { positionSchema, type Game, type GateReport, type MarketId, type Position, type Prop, type Slate } from "../lib/schema";
+import { useSlip } from "../lib/slip";
+import { sideOf, slipItem } from "../lib/slip-types";
+import { BoardStamp } from "./board-stamp";
+import { Chip, MarketChips } from "./chips";
+import { UnvalidatedTag } from "./unvalidated-tag";
 
-type LeanFilter = "all" | "over" | "under";
+const TOP_PICKS = 50;
 
-function gateSentence(closed: number): string {
-  const cells = closed === 1 ? "1 gate cell is closed" : `${closed} gate cells are closed`;
-  return `${cells}. Every market stays on this board.`;
+const SIDES = { all: "All", over: "Over", under: "Under" } as const satisfies Record<Side | "all", string>;
+
+type Filters = {
+  side: Side | "all";
+  market: MarketId | "all";
+  position: Position | "all";
+  query: string;
+};
+
+const positionFilterSchema = positionSchema.or(z.literal("all"));
+
+const NO_FILTERS: Filters = { side: "all", market: "all", position: "all", query: "" };
+
+function filterPicks(ranked: readonly Prop[], { side, market, position, query }: Filters): Prop[] {
+  const typed = foldName(query);
+  return ranked.filter(
+    (prop) =>
+      (side === "all" || toRead(prop)?.side === side) &&
+      (market === "all" || prop.market === market) &&
+      (position === "all" || prop.position === position) &&
+      foldName(`${prop.player} ${prop.team}`).includes(typed),
+  );
 }
 
-function matches(prop: Prop, position: Position | "all", market: MarketId | "all", lean: LeanFilter, query: string): boolean {
-  if (position !== "all" && prop.position !== position) {
-    return false;
-  }
-  if (market !== "all" && prop.market !== market) {
-    return false;
-  }
-  const state = lineState(prop);
-  if (lean !== "all" && (state.kind !== "posted" || state.lean !== lean)) {
-    return false;
-  }
-  const needle = query.trim().toLowerCase();
-  if (needle.length > 0 && !`${prop.player} ${prop.team}`.toLowerCase().includes(needle)) {
-    return false;
-  }
-  return true;
-}
+export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | null }): ReactElement {
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [showAll, setShowAll] = useState(false);
+  const firstHidden = useRef<HTMLAnchorElement>(null);
+  const ranked = useMemo(() => rankByStandardizedEdge(latestByGame(slate.props)), [slate]);
+  const picks = filterPicks(ranked, filters);
+  const shown = showAll ? picks : picks.slice(0, TOP_PICKS);
 
-export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport }): ReactElement {
-  const slip = useSlip();
-  const [point, setPoint] = useState<SnapshotPoint>("3h");
-  const [position, setPosition] = useState<Position | "all">("all");
-  const [lean, setLean] = useState<LeanFilter>("all");
-  const [market, setMarket] = useState<MarketId | "all">("all");
-  const [query, setQuery] = useState("");
-  const resolved = resolveSnapshot(slate.props, point);
-  const rows = rankByAbsoluteEdge(resolved.props).filter((prop) => matches(prop, position, market, lean, query));
-  const closed = gate.cells.filter((cell) => !cell.passed).length;
-  const markets = openMarkets(gate);
+  function filterBy(change: Partial<Filters>): void {
+    setFilters((current) => ({ ...current, ...change }));
+    setShowAll(false);
+  }
+
+  function showEveryPick(): void {
+    flushSync(() => setShowAll(true));
+    firstHidden.current?.focus();
+  }
 
   return (
-    <div className="stack">
-      <div className="page-head">
-        <div>
-          <p className="kicker kicker-soft">{formatAsOf(slate.as_of)}</p>
+    <div className="picks">
+      <header className="picks-head">
+        <div className="picks-intro">
+          <BoardStamp slate={slate} />
           <h1>Daily Picks</h1>
-          <p className="muted">
-            All 10 markets stay on the board, ranked by the absolute edge between the prediction and the median line.
-          </p>
+          <p className="picks-lead">Every prop on the board. Bigger edges on steadier stats rank first.</p>
         </div>
-        <SnapshotSwitcher value={point} onChange={setPoint} />
+        <p className="picks-count" role="status">
+          <b>{picks.length.toLocaleString("en-US")}</b> {picks.length === 1 ? "pick" : "picks"}
+        </p>
+      </header>
+      <PickFilters filters={filters} onChange={filterBy} />
+      {picks.length === 0 ? (
+        <p className="picks-empty">
+          {ranked.length === 0
+            ? "No picks posted yet. Check back closer to tip-off."
+            : "No picks match these filters."}
+        </p>
+      ) : (
+        <ol className="pick-list">
+          {shown.map((prop, index) => (
+            <PickRow
+              key={prop.prop_id}
+              prop={prop}
+              rank={index + 1}
+              game={slate.games.find((game) => game.game_id === prop.game_id)}
+              dateEt={slate.date_et}
+              gate={gate}
+              linkRef={index === TOP_PICKS ? firstHidden : undefined}
+            />
+          ))}
+        </ol>
+      )}
+      {shown.length < picks.length ? (
+        <button type="button" className="show-all" onClick={showEveryPick}>
+          {`Show all ${picks.length.toLocaleString("en-US")} picks`}
+        </button>
+      ) : null}
+      <p className="picks-note">
+        Lines are the median across sportsbooks. Proj is our projection. L10 counts the last ten games that landed on the
+        same side.
+        {gate?.cells.some((cell) => !cell.passed) ? (
+          <>
+            {" "}
+            Unvalidated means the market has not passed our backtest at this snapshot. <a href="/method/">How we test</a>
+          </>
+        ) : null}
+      </p>
+    </div>
+  );
+}
+
+function PickFilters({
+  filters,
+  onChange,
+}: {
+  filters: Filters;
+  onChange: (change: Partial<Filters>) => void;
+}): ReactElement {
+  return (
+    <div className="pick-filters">
+      <div className="pick-chips" role="group" aria-label="Side">
+        {(Object.keys(SIDES) as (keyof typeof SIDES)[]).map((side) => (
+          <Chip key={side} pressed={filters.side === side} onClick={() => onChange({ side })}>
+            {SIDES[side]}
+          </Chip>
+        ))}
       </div>
-      <p className="gate-note">{gateSentence(closed)}</p>
-      <div className="filter-bar">
+      <div className="pick-chips pick-markets" role="group" aria-label="Market">
+        <Chip pressed={filters.market === "all"} onClick={() => onChange({ market: "all" })}>
+          ALL
+        </Chip>
+        <MarketChips value={filters.market} onChange={(market) => onChange({ market })} />
+      </div>
+      <div className="pick-find">
         <input
-          className="search"
           type="search"
           aria-label="Search players"
           placeholder="Search players"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-          }}
+          value={filters.query}
+          onChange={(event) => onChange({ query: event.target.value })}
         />
-        <div className="chip-row" role="group" aria-label="Position">
-          <Chip pressed={position === "all"} onClick={() => setPosition("all")}>
-            All
-          </Chip>
-          {POSITIONS.map((item) => (
-            <Chip key={item} pressed={position === item} onClick={() => setPosition(item)}>
-              {item}
-            </Chip>
+        <select
+          aria-label="Position"
+          value={filters.position}
+          onChange={(event) => onChange({ position: positionFilterSchema.parse(event.target.value) })}
+        >
+          <option value="all">All positions</option>
+          {POSITIONS.map((position) => (
+            <option key={position}>{position}</option>
           ))}
-        </div>
-        <div className="chip-row" role="group" aria-label="Lean">
-          <Chip pressed={lean === "all"} onClick={() => setLean("all")}>
-            All
-          </Chip>
-          <Chip pressed={lean === "over"} onClick={() => setLean("over")}>
-            Over
-          </Chip>
-          <Chip pressed={lean === "under"} onClick={() => setLean("under")}>
-            Under
-          </Chip>
-        </div>
-        <div className="chip-row" role="group" aria-label="Market">
-          <Chip pressed={market === "all"} onClick={() => setMarket("all")}>
-            All
-          </Chip>
-          {markets.map((id) => (
-            <Chip key={id} pressed={market === id} onClick={() => setMarket(id)}>
-              {MARKET_LABELS[id]}
-            </Chip>
-          ))}
-        </div>
-      </div>
-      {resolved.props.length === 0 ? (
-        <p className="empty">No picks posted for this snapshot yet.</p>
-      ) : rows.length === 0 ? (
-        <p className="empty">No picks match these filters.</p>
-      ) : null}
-      <div className="pick-list">
-        {rows.map((prop, index) => {
-          const state = lineState(prop);
-          const label = MARKET_LABELS[prop.market];
-          const game = slate.games.find((item) => item.game_id === prop.game_id);
-          const saved = slip.has(prop.prop_id);
-          const action = saved ? `Remove ${prop.player} ${label} from slip` : `Add ${prop.player} ${label} to slip`;
-          return (
-            <article key={prop.prop_id} className={saved ? "pick-row pick-saved" : "pick-row"} data-testid="pick-row">
-              <div className="pick-player">
-                <span className="rank-quiet">{String(index + 1).padStart(2, "0")}</span>
-                <span className="team-badge">{prop.team}</span>
-                <span>
-                  <a href={eventHref(prop.game_id)}>{prop.player}</a>
-                  <span className="pick-meta">
-                    {prop.position}
-                    {game ? ` · ${game.away_abbr} @ ${game.home_abbr} · ${game.tip_et}` : ""}
-                  </span>
-                </span>
-              </div>
-              <div className="pick-prop">
-                {state.kind === "posted" ? (
-                  <p>
-                    {formatLean(state.lean)} {state.line.toFixed(1)} {label}
-                  </p>
-                ) : (
-                  <p>Not yet posted · {label}</p>
-                )}
-                <p className="pick-facts">
-                  Pred {prop.prediction.toFixed(1)}
-                  {state.kind === "posted" ? ` · Line ${state.line.toFixed(1)} · Edge ${formatEdge(state.edge)}` : ""}
-                  {` · L10 ${prop.l10_hits}/${prop.l10_n}`}
-                </p>
-              </div>
-              <div className="pick-edge">
-                {state.kind === "posted" ? (
-                  <>
-                    <span className={`big-edge-ink edge-${state.lean}`}>{formatEdge(state.edge)}</span>
-                    <span className={`lean-pill lean-${state.lean}`}>{formatLean(state.lean)}</span>
-                  </>
-                ) : (
-                  <span className="lean-pill lean-push">Not yet posted</span>
-                )}
-              </div>
-              <button
-                type="button"
-                className={saved ? "slip-add slip-add-on" : "slip-add"}
-                aria-pressed={saved}
-                aria-label={action}
-                onClick={() => {
-                  const posted = state.kind === "posted" ? state : null;
-                  slip.toggle(
-                    buildSlipItem({
-                      propId: prop.prop_id,
-                      player: prop.player,
-                      market: prop.market,
-                      point: prop.snapshot_point,
-                      prediction: prop.prediction,
-                      team: prop.team,
-                      gameId: prop.game_id,
-                      line: posted ? posted.line : null,
-                      edge: posted ? posted.edge : null,
-                      lean: posted ? posted.lean : null,
-                      matchup: game ? `${game.away_abbr} @ ${game.home_abbr}` : undefined,
-                    }),
-                  );
-                }}
-              >
-                {saved ? "In slip" : "+ Slip"}
-              </button>
-            </article>
-          );
-        })}
+        </select>
       </div>
     </div>
   );
 }
 
-function Chip({
-  pressed,
-  onClick,
-  children,
+function PickRow({
+  prop,
+  rank,
+  game,
+  dateEt,
+  gate,
+  linkRef,
 }: {
-  pressed: boolean;
-  onClick: () => void;
-  children: string;
+  prop: Prop;
+  rank: number;
+  game: Game | undefined;
+  dateEt: string;
+  gate: GateReport | null;
+  linkRef: Ref<HTMLAnchorElement> | undefined;
 }): ReactElement {
+  const slip = useSlip();
+  const saved = slip.find(prop.prop_id);
+  const state = lineState(prop);
+  const read = toRead(prop);
+  const otherSide = read && saved?.lean && sideOf(saved.lean) !== read.side ? saved.lean : null;
+  const who = `${prop.player} ${MARKET_LABELS[prop.market]}`;
+  const lastTen = read ? lastTenForSide(prop, read.side) : null;
+  const text = propText(prop);
   return (
-    <button type="button" className={pressed ? "chip chip-on" : "chip"} aria-pressed={pressed} onClick={onClick}>
-      {children}
-    </button>
+    <li className={saved ? "pick-row pick-saved" : "pick-row"} data-testid="pick-row">
+      <div className="pick-who">
+        <span className="pick-rank">{String(rank).padStart(2, "0")}</span>
+        <span className="team-badge">{prop.team}</span>
+        <div className="pick-name">
+          <a ref={linkRef} href={eventHref(prop.game_id, prop)} aria-label={`${prop.player}, ${text}`}>
+            {prop.player}
+          </a>
+          {game ? <p className="pick-game">{`${game.away_abbr} @ ${game.home_abbr} · ${game.tip_et}`}</p> : null}
+        </div>
+      </div>
+      <div className="pick-what">
+        <p className="pick-text">{text}</p>
+        <div className="pick-tags">
+          {lastTen ? <span className="tag">{`L10 ${lastTen.hits}/${lastTen.n}`}</span> : null}
+          <span className="tag">{`Proj ${prop.prediction.toFixed(1)}`}</span>
+          <UnvalidatedTag gate={gate} market={prop.market} point={prop.snapshot_point} />
+        </div>
+      </div>
+      {state.kind === "posted" ? (
+        <p className="pick-edge">
+          <span>Edge</span> <b>{formatEdge(state.edge)}</b>
+        </p>
+      ) : null}
+      {saved ? (
+        <button
+          type="button"
+          className="slip-add slip-add-on"
+          aria-label={`${otherSide ? `${otherSide} in slip` : "In slip"}: remove ${who}`}
+          onClick={() => slip.remove(prop.prop_id)}
+        >
+          {`✓ ${otherSide ?? "In slip"}`}
+        </button>
+      ) : read ? (
+        <button
+          type="button"
+          className="slip-add"
+          aria-label={`Add ${who} to slip`}
+          onClick={() => slip.save(slipItem(read, read.side, game, dateEt))}
+        >
+          + Slip
+        </button>
+      ) : null}
+    </li>
   );
 }

@@ -1,0 +1,335 @@
+.slip {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+:where(.slip) p,
+:where(.share-card) h2 {
+  margin: 0;
+}
+
+.slip-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slip-head h1 {
+  margin: 0;
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1;
+  letter-spacing: -0.035em;
+}
+
+.slip-head p {
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.slip-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.slip-main {
+  flex: 3 1 420px;
+  min-width: 0;
+}
+
+.slip-side {
+  flex: 2 1 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.slip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.slip-pick {
+  display: grid;
+  grid-template:
+    "team what edge remove"
+    "team tags edge remove" / auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.slip-pick .team-badge {
+  grid-area: team;
+  width: 40px;
+  height: 40px;
+  margin-right: 14px;
+  font-size: 11px;
+}
+
+.slip-what {
+  grid-area: what;
+}
+
+.slip-player {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.slip-text {
+  margin-top: 2px;
+  color: var(--brand);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.slip-game {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  word-spacing: 0.1em;
+}
+
+.slip-game span {
+  white-space: nowrap;
+}
+
+.slip-game a {
+  position: relative;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* A finger needs more room than the word takes. */
+.slip-game a::after {
+  content: "";
+  position: absolute;
+  inset: -14px -12px;
+}
+
+.slip-tags {
+  grid-area: tags;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 8px;
+}
+
+.slip-tags .tag {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.slip-edge {
+  grid-area: edge;
+  padding-left: 14px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.slip-edge b {
+  display: block;
+  color: var(--brand);
+  font: 700 20px var(--font-mono);
+}
+
+.slip-remove {
+  grid-area: remove;
+  width: 36px;
+  height: 36px;
+  margin-left: 14px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.slip-remove:hover {
+  border-color: var(--against);
+  color: var(--against);
+}
+
+.slip-clear {
+  min-height: 44px;
+  margin-top: 16px;
+  padding: 11px 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--against);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.slip-clear:hover {
+  background: var(--against-tint);
+}
+
+.slip-note {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.slip-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(min-content, 1fr));
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.slip-summary b {
+  display: block;
+  color: var(--text);
+  font: 700 22px var(--font-mono);
+  white-space: nowrap;
+}
+
+.slip-summary p:last-child b {
+  color: var(--brand);
+}
+
+/* share-card.ts draws the same card. Change the sizes and colors in both. */
+.share-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px;
+  border-radius: 24px;
+  background: var(--brand);
+  color: var(--surface);
+}
+
+.share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.share-head h2 {
+  font-size: 18px;
+  line-height: 22px;
+}
+
+.share-date {
+  color: var(--accent);
+  font: 600 11px var(--font-mono);
+}
+
+.share-pick {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid rgb(255 255 255 / 16%);
+}
+
+.share-player {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 17px;
+}
+
+.share-text {
+  margin-top: 2px;
+  color: var(--on-brand-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+}
+
+.share-edge {
+  color: var(--accent);
+  font: 700 16px/17px var(--font-mono);
+  text-align: right;
+}
+
+.share-edge .share-text {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.share-foot {
+  color: #BFAEE3;
+  font: 500 10px/13px var(--font-mono);
+}
+
+.share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.share-action {
+  flex: 1;
+  min-width: max-content;
+  min-height: 44px;
+  padding: 12px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.share-action:hover {
+  border-color: var(--soft);
+}
+
+.share-action-main {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: var(--surface);
+  font-weight: 700;
+}
+
+.share-action-main:hover {
+  background: var(--brand-hover);
+}
+
+.share-message {
+  color: var(--text-quiet);
+  font-size: 13px;
+}
+
+@media (max-width: 800px) {
+  .slip-remove {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+/* A long last name does not fit next to the badge. The matchup still names the team. */
+@media (max-width: 379px) {
+  .slip-pick .team-badge {
+    display: none;
+  }
+}

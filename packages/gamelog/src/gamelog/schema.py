@@ -35,6 +35,7 @@ _GAME_SCHEMA: dict[str, Any] = {
         "opponent": {"type": "string", "minLength": 1},
         "home": {"type": "boolean"},
         "minutes": {"type": "number", "minimum": 0},
+        "starter": {"type": ["boolean", "null"]},
         "stats": _STAT_SCHEMA,
     },
 }

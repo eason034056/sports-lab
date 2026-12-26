@@ -28,26 +28,25 @@ function NavLinks({ placement }: { placement: "desktop" | "mobile" }): ReactElem
   const slip = useSlip();
   return (
     <>
-      {NAV_ITEMS.map((item) => {
-        const labelId = `${placement}-${item.label.toLowerCase().replace(/\s+/g, "-")}`;
-        return (
-          <a
-            key={item.href}
-            href={item.href}
-            className={placement === "desktop" ? "nav-link" : "tab-link"}
-            aria-current={isCurrent(item.href, pathname) ? "page" : undefined}
-            aria-labelledby={labelId}
-          >
-            {placement === "mobile" ? <span className="tab-mark" aria-hidden="true" /> : null}
-            <span id={labelId}>{item.label}</span>
+      {NAV_ITEMS.map((item) => (
+        <a
+          key={item.href}
+          href={item.href}
+          className={placement === "desktop" ? "nav-link" : "tab-link"}
+          aria-current={isCurrent(item.href, pathname) ? "page" : undefined}
+        >
+          {placement === "mobile" ? <span className="tab-mark" /> : null}
+          <span className="link-label">
+            {item.label}
             {item.label === "Bet Slip" && slip.count > 0 ? (
-              <span className="slip-badge" aria-label={`${slip.count} in slip`}>
-                {slip.count}
-              </span>
+              <>
+                {" "}
+                <span className="slip-badge">{slip.count}</span> <span className="sr-only">saved</span>
+              </>
             ) : null}
-          </a>
-        );
-      })}
+          </span>
+        </a>
+      ))}
     </>
   );
 }
@@ -58,8 +57,7 @@ export function SiteFrame({ children }: { children: ReactNode }): ReactElement {
       <header className="site-header">
         <div className="header-inner">
           <a className="brand" href="/">
-            <span className="brand-mark">NV</span>
-            <span className="brand-name">No-Vig</span>
+            <span className="brand-mark">SL</span> <span className="brand-name">SPORTS LAB</span>{" "}
             <span className="brand-league">NBA</span>
           </a>
           <nav className="desktop-nav" aria-label="Primary">

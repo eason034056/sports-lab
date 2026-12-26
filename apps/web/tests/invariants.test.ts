@@ -29,3 +29,14 @@ describe("v2 omissions", () => {
     expect(source).not.toMatch(/\bAgent\b/);
   });
 });
+
+describe("sample data stays out of production", () => {
+  it("only loads the fixtures on demand, from the public loader", () => {
+    const src = path.join(import.meta.dirname, "..", "src");
+    const importers = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file) && !file.includes("__tests__"))
+      .filter((file) => readFileSync(path.join(src, file), "utf8").includes("synthetic-fixtures"));
+    expect(importers).toEqual([path.join("lib", "load-public.ts")]);
+    expect(readFileSync(path.join(src, "lib", "load-public.ts"), "utf8")).not.toMatch(/from "\.\/synthetic-fixtures"/);
+  });
+});

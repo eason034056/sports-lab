@@ -83,6 +83,7 @@ class _Kept:
     opponent: str
     home: bool
     minutes: int | float
+    starter: bool | None
     stats: dict[str, int | float]
 
     @property
@@ -148,7 +149,7 @@ def to_document(log: TeamLog) -> dict[str, Any]:
 
     ``form`` and ``player_id`` are omitted on purpose. The frontend schema
     is strict, and the filters read ``date_et``, ``opponent``, ``home``,
-    ``minutes``, and ``stats`` only.
+    ``minutes``, ``starter``, and ``stats`` only.
     """
     players: list[dict[str, Any]] = []
     for player in log.players:
@@ -158,6 +159,7 @@ def to_document(log: TeamLog) -> dict[str, Any]:
                 "opponent": game["opponent"],
                 "home": game["home"],
                 "minutes": game["minutes"],
+                "starter": game["starter"],
                 "stats": {market: game["stats"][market] for market in STAT_COMPONENTS},
             }
             for game in player.games
@@ -182,6 +184,7 @@ def _player(items: list[_Kept]) -> PlayerLog:
             "opponent": item.opponent,
             "home": item.home,
             "minutes": item.minutes,
+            "starter": item.starter,
             "stats": dict(item.stats),
             "game_id": item.game_id,
         }
@@ -263,6 +266,7 @@ def _parse_row(row: Mapping[str, Any], through: date) -> _Kept | None:
         opponent=opponent,
         home=home,
         minutes=json_number(float(minutes)),
+        starter=_starter(row.get("starter")),
         stats=stats,
     )
 
@@ -285,6 +289,11 @@ def _position(value: object) -> str | None:
     if token in POSITIONS:
         return token
     return None
+
+
+def _starter(value: object) -> bool | None:
+    """Return the stored flag. Null means no lineup was recorded, not the bench."""
+    return value if isinstance(value, bool) else None
 
 
 def _abbr(value: object) -> str | None:
