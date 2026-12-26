@@ -142,18 +142,18 @@ describe("newest snapshot", () => {
 
   it("says nothing about a missing player when the link names none", () => {
     renderEvent();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/^No points pick/)).toBeNull();
   });
 
   it("says so when a link names a player who is no longer listed", async () => {
     const user = userEvent.setup();
     renderEvent({ gameId: "syn-cle-orl", initialPlayer: "Morgan Peak" });
-    const notice = screen.getByRole("status");
-    expect(notice.textContent).toBe("No points pick for that player in the latest update. Showing Alexander Kingsley-Rowan.");
+    const notice = "No points pick for that player in the latest update. Showing Alexander Kingsley-Rowan.";
+    expect(screen.getAllByRole("status").map((status) => status.textContent)).toContain(notice);
     expect(players()).not.toContain("Morgan Peak");
     expect(read().textContent).not.toContain("Morgan Peak");
     await user.click(screen.getByRole("button", { name: /^Jordan Hale/ }));
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/^No points pick/)).toBeNull();
   });
 });
 
@@ -529,10 +529,11 @@ describe("sections on a phone", () => {
     const user = userEvent.setup();
     renderEvent();
     await user.click(screen.getByRole("tab", { name: "Game log" }));
-    await user.click(screen.getByRole("button", { name: "Last 5" }));
+    await user.click(screen.getByRole("button", { name: "L5" }));
     await user.click(screen.getByRole("tab", { name: "Odds" }));
     await user.click(screen.getByRole("tab", { name: "Game log" }));
-    expect(screen.getAllByTestId("log-row")).toHaveLength(5);
+    expect(screen.getByRole("button", { name: "L5", pressed: true })).toBeTruthy();
+    expect(within(screen.getByRole("radiogroup")).getAllByRole("radio")).toHaveLength(5);
   });
 
   it("offers the same slip buttons in the bar at the bottom, with the player named", async () => {
@@ -584,7 +585,7 @@ describe("event route", () => {
     renderRoute();
     for (const name of ["Casey North", "Riley West"]) {
       await user.click(await screen.findByRole("button", { name: new RegExp(`^${name}`) }));
-      expect(within(section("Game log")).getAllByTestId("log-row"), name).toHaveLength(10);
+      expect(within(section("Game log")).getAllByRole("radio"), name).toHaveLength(10);
     }
   });
 

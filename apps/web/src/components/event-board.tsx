@@ -75,18 +75,16 @@ export function EventBoard({
                     />
                   }
                   log={
-                    <>
-                      <h2 id={sectionTitleId("log")}>Game log</h2>
-                      <EventGameLog
-                        key={prop.player}
-                        roster={roster}
-                        player={prop.player}
-                        market={prop.market}
-                        line={prop.line}
-                        prediction={prop.prediction}
-                        opponent={prop.team === game.away_abbr ? game.home_abbr : game.away_abbr}
-                      />
-                    </>
+                    <EventGameLog
+                      key={prop.player}
+                      roster={roster}
+                      player={prop.player}
+                      market={prop.market}
+                      line={prop.line}
+                      prediction={prop.prediction}
+                      opponent={prop.team === game.away_abbr ? game.home_abbr : game.away_abbr}
+                      titleId={sectionTitleId("log")}
+                    />
                   }
                   odds={
                     <EventPrices
