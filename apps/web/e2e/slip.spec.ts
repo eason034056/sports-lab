@@ -52,10 +52,13 @@ const SLIP: SlipItem[] = [
   },
 ];
 
-/** The longest name, matchup, number, and labels a pick can have. */
-const CROWDED: SlipItem[] = SLIP.map((item) => ({
+/** Enough picks for two-digit counts, with the longest name, matchup, number, and labels a pick can have. */
+const CROWDED: SlipItem[] = [
+  ...SLIP,
+  ...Array.from({ length: 17 }, (_, index) => ({ ...CASEY, propId: `extra-${index}`, lean: index < 10 ? ("Under" as const) : ("Over" as const) })),
+].map((item) => ({
   ...item,
-  player: "Giannis Antetokounmpo-Kingsley Jr.",
+  player: "Giannis Antetokounmpo",
   market: "rebounds",
   line: 112.5,
   edge: item.edge && item.edge > 0 ? 12.5 : -12.5,
@@ -125,7 +128,7 @@ test("copies the share card as an image", async ({ page, context }) => {
 test("keeps every pick readable at every width", async ({ page }, { project }) => {
   test.skip(project.name !== "1280", "this test sets its own widths");
   await openSlip(page, CROWDED);
-  await expect(page.locator(".slip-tags .tag")).toHaveCount(7);
+  await expect(page.locator(".slip-summary b")).toHaveText(["22", "11 / 11", /^\d$/]);
   for (const width of [...PHONE_WIDTHS, ...DESKTOP_WIDTHS]) {
     await page.setViewportSize({ width, height: 844 });
     const parts = [".team-badge", ".slip-player", ".slip-text", ".slip-game span", ".slip-game a", ".tag", ".slip-edge b", ".slip-edge span", ".slip-remove"];
@@ -136,7 +139,7 @@ test("keeps every pick readable at every width", async ({ page }, { project }) =
       ...(await collisions(page, ".share-actions", [".share-action"])),
     ];
     expect(found, `${width}px wide`).toEqual([]);
-    const cut = await page.locator(".share-action, .slip-summary b").evaluateAll((labels) =>
+    const cut = await page.locator(".slip-player, .slip-text, .slip-summary b, .share-action").evaluateAll((labels) =>
       labels.filter((label) => label.scrollWidth > label.clientWidth && label.clientWidth > 0).map((label) => label.textContent),
     );
     expect(cut, `${width}px wide`).toEqual([]);

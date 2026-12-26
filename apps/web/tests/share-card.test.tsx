@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -101,11 +101,22 @@ describe("the share card image", () => {
     expect(screen.getByRole("region", { name: "Share card preview" }).textContent).toBe(drawn.join(""));
   });
 
+  it("leaves the date out when there is none", async () => {
+    const user = userEvent.setup();
+    stubBrowser();
+    render(<SharePanel card={{ date: null, picks: [] }} />);
+    await user.click(button("Download PNG"));
+    expect(drawn).toEqual([SHARE_TITLE, SHARE_FOOTER]);
+    expect(document.querySelector(".share-date")).toBeNull();
+  });
+
   it("waits for the fonts before it draws", async () => {
     const user = userEvent.setup();
     stubBrowser();
-    const load = vi.spyOn(document.fonts, "load").mockImplementation(async (font) => {
-      expect(drawn).toEqual([]);
+    let finish: () => void = () => undefined;
+    const fonts = new Promise<void>((resolve) => (finish = resolve));
+    vi.spyOn(document.fonts, "load").mockImplementation(async (font) => {
+      await fonts;
       if (font.includes("Mono")) {
         throw new DOMException("offline", "NetworkError");
       }
@@ -113,9 +124,10 @@ describe("the share card image", () => {
     });
     render(<SharePanel card={CARD} />);
     await user.click(button("Download PNG"));
-    expect(load).toHaveBeenCalled();
+    expect(drawn).toEqual([]);
+    finish();
+    await waitFor(() => expect(status()).toBe("Image downloaded."));
     expect(drawn).toContain("Casey North");
-    expect(status()).toBe("Image downloaded.");
   });
 
   it("copies the image to the clipboard", async () => {
@@ -180,7 +192,7 @@ describe("the share card image", () => {
 
   it("clears an old message when the next try starts", async () => {
     const user = userEvent.setup();
-    stubBrowser();
+    stubBrowser({ share: () => new Promise(() => undefined) });
     render(<SharePanel card={CARD} />);
     await user.click(button("Download PNG"));
     await user.click(button("Share"));

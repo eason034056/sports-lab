@@ -17,7 +17,7 @@ describe("one identity for a prop all day", () => {
   it("leaves an ID without a snapshot alone", () => {
     expect(stablePropId("18447001-237-pts")).toBe("18447001-237-pts");
     expect(stablePropId("old-1")).toBe("old-1");
-    expect(stablePropId("3h-special")).toBe("3h-special");
+    expect(stablePropId("game-3h-pts")).toBe("game-3h-pts");
   });
 });
 

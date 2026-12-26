@@ -81,7 +81,9 @@ function parseItem(value: unknown): SlipItem | null {
   if (propId === undefined || typeof record.label !== "string") {
     return null;
   }
-  const fields = {
+  return {
+    propId: stablePropId(propId),
+    label: record.label,
     player: text(record.player),
     market: text(record.market),
     point: snapshot(record.point) ?? snapshot(record.snapshot),
@@ -93,9 +95,7 @@ function parseItem(value: unknown): SlipItem | null {
     gameId: text(record.gameId) ?? text(record.game_id),
     matchup: text(record.matchup),
     dateEt: calendarDate(record.dateEt),
-  } satisfies Partial<SlipItem>;
-  const readable = Object.fromEntries(Object.entries(fields).filter(([, field]) => field !== undefined));
-  return { propId: stablePropId(propId), label: record.label, ...readable };
+  };
 }
 
 function parseList(stored: string | null): unknown[] {

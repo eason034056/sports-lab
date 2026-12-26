@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SlipBoard, SlipPage } from "../src/components/slip-page";
@@ -191,7 +192,25 @@ describe("a saved pick", () => {
     renderSlip();
     const [pick] = picks();
     expect(pick?.textContent).toBe("Jordan Hale threesNot on tonight's board— Edge×");
+    expect(pick?.querySelector(".team-badge")).toBeNull();
     expect(within(shareCard()).getByText("Jordan Hale threes")).toBeTruthy();
+  });
+});
+
+describe("a pick from a version that saved less", () => {
+  const { matchup: _matchup, dateEt: _dateEt, ...older } = { ...casey, market: "pts" };
+
+  it("still names the market and opens it", () => {
+    seed(older);
+    renderSlip();
+    expect(picks()[0]?.textContent).toContain("Over 26.5 points7:30 PM · Details");
+    expect(screen.getByRole("link", { name: /^Details/ }).getAttribute("href")).toContain("market=pts");
+  });
+
+  it("shows the link alone when nothing else is known about the game", () => {
+    seed(older);
+    renderSlip({ kind: "unreachable" });
+    expect(picks()[0]?.textContent).toContain("Over 26.5 pointsDetails");
   });
 });
 
@@ -227,6 +246,12 @@ describe("the summary", () => {
     seed(casey, riley, lastWeek);
     renderSlip();
     expect(summary()).toBe("3 picks2 / 1 over / under1 line moved");
+  });
+
+  it("does not count a line that was taken down as moved", () => {
+    seed({ ...casey, propId: "casey-north-fg3m", market: "threes", line: 2.5, edge: 1 });
+    renderSlip();
+    expect(summary()).toContain("0 lines moved");
   });
 
   it("speaks of one pick in the singular", () => {
@@ -307,6 +332,19 @@ describe("the share card", () => {
 });
 
 describe("the slip page", () => {
+  it("does not call the slip empty before it has read it", () => {
+    const html = renderToString(
+      <SlipProvider>
+        <SlipBoard board={{ kind: "loading" }} />
+      </SlipProvider>,
+    );
+    expect(html).toContain("Loading saved picks…");
+    expect(html).not.toContain("Nothing saved yet");
+    seed(casey);
+    renderSlip();
+    expect(screen.queryByText("Loading saved picks…")).toBeNull();
+  });
+
   it("compares the slip with tonight's board once it loads", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(syntheticSlate()), { status: 200 }));
     seed(riley);

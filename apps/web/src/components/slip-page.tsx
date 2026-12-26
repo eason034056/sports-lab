@@ -19,7 +19,7 @@ export function SlipPage(): ReactElement {
   return <SlipBoard board={view} />;
 }
 
-/** The slip opens without the board. It only cannot say what changed. */
+/** The slip still opens when the board cannot load. It just cannot say what changed. */
 export function SlipBoard({ board }: { board: Board }): ReactElement {
   const slip = useSlip();
   const page = useRef<HTMLDivElement>(null);
@@ -134,14 +134,11 @@ function SlipPick({
   );
 }
 
-function SlipGame({ item, board, name }: { item: SlipItem; board: Board; name: string }): ReactElement | null {
+function SlipGame({ item, board, name }: { item: SlipItem; board: Board; name: string }): ReactElement {
   const game = board.kind === "ready" ? board.value.games.find(({ game_id }) => game_id === item.gameId) : undefined;
   const day = item.dateEt && board.kind !== "loading" ? formatGameDay(item.dateEt) : undefined;
   const facts = [item.matchup, game?.tip_et ?? day].filter((fact) => fact !== undefined);
   const href = board.kind === "ready" && !game ? null : slipHref(item);
-  if (facts.length === 0 && !href) {
-    return null;
-  }
   return (
     <p className="slip-game">
       {facts.map((fact, index) => (
