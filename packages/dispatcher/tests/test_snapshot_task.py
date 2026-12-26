@@ -14,12 +14,11 @@ import pytest
 from botocore.exceptions import ClientError
 from dispatcher.claims import claim_key
 from gamelog.publish import TEAM_CACHE_CONTROL
-
-LATEST_GAMELOG_CACHE_CONTROL = "public, max-age=60"
 from gamelog.teams import NBA_TEAMS
 from ingest.bdl_client import BdlError
 from injury_pdf import PdfRow, build_injury_pdf
 
+LATEST_GAMELOG_CACHE_CONTROL = "public, max-age=60"
 TIP = datetime(2026, 1, 15, 17, 0, tzinfo=UTC)
 NOW = datetime(2026, 1, 15, 5, 0, tzinfo=UTC)
 POINT = "12h"

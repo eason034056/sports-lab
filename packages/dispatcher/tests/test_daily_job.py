@@ -10,13 +10,12 @@ from zoneinfo import ZoneInfo
 import pytest
 from botocore.exceptions import ClientError
 from gamelog.publish import TEAM_CACHE_CONTROL
-
-LATEST_GAMELOG_CACHE_CONTROL = "public, max-age=60"
 from gamelog.teams import NBA_TEAMS
 from ingest.bdl_client import BdlError
 
 ET = ZoneInfo("America/New_York")
 NOW = datetime(2026, 1, 16, 13, 0, tzinfo=UTC)
+LATEST_GAMELOG_CACHE_CONTROL = "public, max-age=60"
 
 
 class _Cursor:
