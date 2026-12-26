@@ -13,13 +13,6 @@ export function latestSlatePath(): string {
   return "/data/v1/public/latest/slate.json";
 }
 
-export function slatePath(dateEt: string): string {
-  if (!DATE_ET.test(dateEt)) {
-    throw new Error(`invalid slate date: ${dateEt}`);
-  }
-  return `/data/v1/public/slates/${dateEt}.json`;
-}
-
 export function gamePointPath(gameId: string, point: SnapshotPoint): string {
   if (!GAME_ID.test(gameId)) {
     throw new Error(`invalid game id: ${gameId}`);
