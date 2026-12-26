@@ -119,6 +119,7 @@ def _build_date(
                     sorted({int(row["player_id"]) for row in point_rows}),
                     tip=sample["tip_utc"],
                     as_of=as_of,
+                    season=str(sample["season"]),
                 )
             props: list[dict[str, Any]] = []
             form_block: list[dict[str, Any]] = []
@@ -182,7 +183,8 @@ def _prop_and_form(
     line = None if row["line"] is None else float(row["line"])
     edge = None if row["edge"] is None else float(row["edge"])
     as_of = _iso(row["as_of"])
-    form_row = form_at_line(games, row["market"], line, as_of=as_of)
+    season = str(row["season"])
+    form_row = form_at_line(games, row["market"], line, as_of=as_of, season=season)
     form_row["player"] = row["player"]
     prop = {
         "prop_id": f"{row['game_id']}-{row['player_id']}-{row['market']}-{row['snapshot_point']}",
@@ -199,7 +201,12 @@ def _prop_and_form(
         "l10_hits": form_row["l10_hits"],
         "l10_pushes": form_row["l10_pushes"],
         "l10_n": form_row["l10_n"],
-        "std_10": last_ten_std(games, row["market"], prediction=float(row["prediction"])),
+        "std_10": last_ten_std(
+            games,
+            row["market"],
+            prediction=float(row["prediction"]),
+            season=season,
+        ),
         "as_of": as_of,
     }
     if include_books:
