@@ -8,6 +8,7 @@ from typing import Any
 
 from db.constants import MARKETS
 from db.median import VendorQuote, select_main_quote
+from gamelog.query import COUNTING_SEASON_TYPES
 from gamelog.teams import STAT_COMPONENTS
 from odds_history.books import is_bdl_overlap_vendor
 
@@ -25,6 +26,7 @@ SELECT ps.game_id,
        ps.gate_open,
        ps.status,
        g.game_date_et,
+       g.season,
        g.tip_utc AS game_tip_utc,
        home.abbreviation AS home_abbr,
        home.full_name AS home_name,
@@ -48,6 +50,7 @@ _FORM_SQL = """
 SELECT pgs.player_id,
        g.game_id,
        g.game_date_et AS date_et,
+       g.season,
        g.tip_utc,
        pgs."min" AS minutes,
        pgs.pts,
@@ -59,6 +62,8 @@ SELECT pgs.player_id,
 FROM player_game_stats pgs
 JOIN games g ON g.game_id = pgs.game_id
 WHERE pgs.player_id = ANY(%(player_ids)s)
+  AND g.season = %(season)s
+  AND g.season_type = ANY(%(season_types)s)
   AND g.tip_utc < %(tip)s
   AND g.available_at <= %(as_of)s
   AND pgs.available_at <= %(as_of)s
@@ -166,13 +171,27 @@ def load_form_games(
     *,
     tip: datetime,
     as_of: datetime,
+    season: str,
 ) -> dict[int, list[dict[str, Any]]]:
-    """Return finished games knowable at ``as_of``, newest first, per player."""
+    """Return finished current-season games knowable at ``as_of``, newest first.
+
+    ``season`` is the target game's ``games.season``. Counting season types
+    match ``gamelog.query``: regular, NBA Cup, play-in, and playoffs.
+    Preseason and every earlier season stay out. Point-in-time rules are
+    unchanged: ``tip_utc < tip``, and both ``available_at`` stamps are at
+    or before ``as_of``.
+    """
     if not player_ids:
         return {}
     rows = conn.execute(
         _FORM_SQL,
-        {"player_ids": player_ids, "tip": tip, "as_of": as_of},
+        {
+            "player_ids": player_ids,
+            "tip": tip,
+            "as_of": as_of,
+            "season": season,
+            "season_types": list(COUNTING_SEASON_TYPES),
+        },
     ).fetchall()
     grouped: dict[int, list[dict[str, Any]]] = {player_id: [] for player_id in player_ids}
     for row in rows:
@@ -270,6 +289,7 @@ def _form_game(row: dict[str, Any]) -> dict[str, Any]:
     date_et = row["date_et"]
     return {
         "date_et": date_et.isoformat() if hasattr(date_et, "isoformat") else str(date_et),
+        "season": str(row["season"]),
         "minutes": float(row["minutes"]),
         "stats": stats,
     }
