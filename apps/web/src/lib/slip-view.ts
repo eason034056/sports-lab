@@ -1,130 +1,78 @@
+import { formatEdge, formatLean } from "./derive";
 import { MARKET_LABELS } from "./domain";
-import { formatEdge, roundTenth } from "./derive";
-import type { MarketId } from "./schema";
-import type { SlipItem } from "./slip-types";
-
-export type SlipSummary = {
-  count: number;
-  averageAbsoluteEdge: number | null;
-  over: number;
-  under: number;
-};
-
-export type SharePick = {
-  player: string;
-  detail: string;
-  stat: string;
-};
-
-const MARKET_IDS = Object.keys(MARKET_LABELS) as MarketId[];
-
-export function displayMarket(market: string): string {
-  if (MARKET_IDS.includes(market as MarketId)) {
-    return MARKET_LABELS[market as MarketId];
-  }
-  return market;
-}
-
-export function marketIdForSlip(market: string | undefined): MarketId | null {
-  if (market === undefined) {
-    return null;
-  }
-  if (MARKET_IDS.includes(market as MarketId)) {
-    return market as MarketId;
-  }
-  const found = MARKET_IDS.find((id) => MARKET_LABELS[id] === market);
-  return found ?? null;
-}
+import { formatLogDate } from "./game-log";
+import { eventHref } from "./paths";
+import { marketSchema, type MarketId, type Slate } from "./schema";
+import type { ShareCard } from "./share-card";
+import { readWhenSaved, type SlipChange } from "./slip-changes";
+import { sideOf, type SlipItem } from "./slip-types";
 
 export function slipPlayer(item: SlipItem): string {
   return item.player ?? item.label;
 }
 
-export function slipDetail(item: SlipItem): string {
-  const parts: string[] = [];
-  if (item.lean) {
-    parts.push(item.lean);
-  }
-  if (typeof item.line === "number") {
-    parts.push(`Median line ${item.line.toFixed(1)}`);
-  }
-  if (item.market) {
-    parts.push(displayMarket(item.market));
-  }
-  if (item.point) {
-    parts.push(item.point);
-  }
-  return parts.join(" · ");
+/** Some older picks saved the market's ID instead of its name. */
+function marketOf(item: SlipItem): MarketId | undefined {
+  return marketSchema.options.find((id) => id === item.market || MARKET_LABELS[id] === item.market);
 }
 
-export function slipPrediction(item: SlipItem): string | null {
-  return typeof item.prediction === "number" ? item.prediction.toFixed(1) : null;
+export function slipText(item: SlipItem): string | null {
+  const market = marketOf(item);
+  const parts = [item.lean, item.line?.toFixed(1), market ? MARKET_LABELS[market] : item.market];
+  return parts.filter(Boolean).join(" ") || null;
 }
 
+function isAgainstRead(item: SlipItem): boolean {
+  const read = readWhenSaved(item);
+  return item.lean !== undefined && read !== null && sideOf(item.lean) !== read;
+}
+
+/** Our edge belongs to the side we read, so a pick on the other side has none. */
 export function slipEdge(item: SlipItem): string | null {
-  return typeof item.edge === "number" ? formatEdge(item.edge) : null;
+  return item.edge === undefined || isAgainstRead(item) ? null : formatEdge(item.edge);
 }
 
-export function slipSummary(items: readonly SlipItem[]): SlipSummary {
-  const edges = items.flatMap((item) =>
-    typeof item.edge === "number" && Number.isFinite(item.edge) ? [Math.abs(item.edge)] : [],
-  );
-  const average = edges.length === 0 ? null : edges.reduce((sum, value) => sum + value, 0) / edges.length;
-  return {
-    count: items.length,
-    averageAbsoluteEdge: average === null ? null : roundTenth(average),
-    over: items.filter((item) => item.lean === "Over").length,
-    under: items.filter((item) => item.lean === "Under").length,
-  };
+function changeText(change: SlipChange): string {
+  switch (change.kind) {
+    case "off-board":
+      return "Not on tonight's board";
+    case "line-removed":
+      return "Line removed";
+    case "line-moved":
+      return `Line now ${change.line.toFixed(1)}`;
+    case "read-flipped":
+      return `Read flipped to ${formatLean(change.side)}`;
+    case "read-gone":
+      return "No read now";
+  }
 }
 
-export function slipEventHref(item: SlipItem): string | null {
-  if (!item.gameId) {
+export function slipTags(item: SlipItem, changes: readonly SlipChange[]): string[] {
+  const readChanged = changes.some(({ kind }) => kind === "read-flipped" || kind === "read-gone");
+  return [...changes.map(changeText), ...(isAgainstRead(item) && !readChanged ? ["Against our read"] : [])];
+}
+
+export function slipHref(item: SlipItem): string | null {
+  if (item.gameId === undefined) {
     return null;
   }
-  const params = new URLSearchParams();
-  params.set("game", item.gameId);
-  const market = marketIdForSlip(item.market);
-  if (market) {
-    params.set("market", market);
-  }
-  if (item.player) {
-    params.set("player", item.player);
-  }
-  if (item.point) {
-    params.set("point", item.point);
-  }
-  return `/event/?${params.toString()}`;
+  const market = marketOf(item);
+  return eventHref(item.gameId, market && item.player ? { market, player: item.player } : undefined);
 }
 
-export function formatShareDate(now: Date): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  }).format(now);
+function nightOf(item: SlipItem, slate: Slate | null): string | undefined {
+  return item.dateEt ?? (slate?.games.some(({ game_id }) => game_id === item.gameId) ? slate.date_et : undefined);
 }
 
-export function sharePicks(items: readonly SlipItem[]): SharePick[] {
-  return items.map((item) => {
-    const leanLine = [
-      item.lean,
-      typeof item.line === "number" ? item.line.toFixed(1) : null,
-      item.market ? displayMarket(item.market) : null,
-    ]
-      .filter((part): part is string => typeof part === "string" && part.length > 0)
-      .join(" ");
-    const detail = item.point ? `${leanLine}${leanLine.length > 0 ? " · " : ""}${item.point}` : leanLine;
-    const edge = slipEdge(item);
-    const prediction = slipPrediction(item);
-    const stat = [edge, prediction]
-      .filter((part): part is string => typeof part === "string" && part.length > 0)
-      .join(" · ");
-    return {
-      player: slipPlayer(item),
-      detail,
-      stat,
-    };
-  });
+function shareDate(items: readonly SlipItem[], slate: Slate | null): string | null {
+  const nights = items.flatMap((item) => nightOf(item, slate) ?? []).sort();
+  const ends = [...new Set([nights.at(0), nights.at(-1)])].filter((night) => night !== undefined);
+  return ends.map((night) => formatLogDate(night).toUpperCase()).join(" – ") || null;
+}
+
+export function toShareCard(items: readonly SlipItem[], slate: Slate | null): ShareCard {
+  return {
+    date: shareDate(items, slate),
+    picks: items.map((item) => ({ player: slipPlayer(item), text: slipText(item), edge: slipEdge(item) })),
+  };
 }

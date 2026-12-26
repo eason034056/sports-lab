@@ -3,11 +3,20 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  activeFilters,
+  chartScale,
   chronological,
+  DEFAULT_CHOICES,
   filterGameLog,
   formatHitRate,
+  lineToStart,
+  missedGames,
+  moveLine,
+  opponentsFaced,
+  rankTeammates,
   sideAgainstLine,
   summarizeGames,
+  type GamelogPlayer,
   type LoggedGame,
 } from "../src/lib/game-log";
 import { formatAmericanOdds } from "../src/lib/odds";
@@ -132,16 +141,9 @@ describe("game log filters", () => {
     throw new Error("synthetic NYK roster is missing a player");
   }
 
-  const base = {
-    games: casey.games,
-    opponent: "BOS",
-    roster: log.players,
-    teammates: [] as readonly string[],
-    teammateMode: "any" as const,
-    venue: "all" as const,
-  };
+  const base = { ...DEFAULT_CHOICES, games: casey.games, roster: log.players };
 
-  it("windows by last n, season, and the current opponent", () => {
+  it("windows by last n and season", () => {
     const last5 = filterGameLog({ ...base, window: "l5" });
     const last10 = filterGameLog({ ...base, window: "l10" });
     const last20 = filterGameLog({ ...base, window: "l20" });
@@ -152,13 +154,26 @@ describe("game log filters", () => {
     expect(last20).toHaveLength(20);
     expect(season).toHaveLength(casey.games.length);
     expect(chronological(last5)[0]?.date_et).toBe(last5[last5.length - 1]?.date_et);
+  });
 
-    const h2h = filterGameLog({ ...base, window: "h2h" });
-    expect(h2h.length).toBeGreaterThanOrEqual(2);
-    expect(h2h.every((game) => game.opponent === "BOS")).toBe(true);
-    expect(h2h.some((game) => game.home)).toBe(true);
-    expect(h2h.some((game) => !game.home)).toBe(true);
-    expect(h2h.length).toBeLessThan(season.length);
+  it("keeps one opponent, inside the window", () => {
+    const boston = filterGameLog({ ...base, window: "season", opponent: "BOS" });
+    expect(boston.length).toBeGreaterThanOrEqual(2);
+    expect(boston.every((game) => game.opponent === "BOS")).toBe(true);
+    const recent = filterGameLog({ ...base, window: "l10" }).filter((game) => game.opponent === "BOS");
+    expect(filterGameLog({ ...base, window: "l10", opponent: "BOS" })).toEqual(recent);
+  });
+
+  it("counts a game without a recorded lineup as neither a start nor a bench game", () => {
+    const games = [true, false, null, undefined].map((starter, index) => ({
+      ...row(`2026-11-0${index + 1}`, 10),
+      ...(starter === undefined ? {} : { starter }),
+    }));
+    const dates = (role: "all" | "starter" | "bench"): string[] =>
+      filterGameLog({ ...base, games, role }).map((game) => game.date_et);
+    expect(dates("starter")).toEqual(["2026-11-01"]);
+    expect(dates("bench")).toEqual(["2026-11-02"]);
+    expect(dates("all")).toHaveLength(4);
   });
 
   it("applies venue after the window and can match nothing", () => {
@@ -217,5 +232,108 @@ describe("game log filters", () => {
       teammateMode: "out",
     });
     expect(micahOut.map((game) => game.date_et).sort()).toEqual([...missing].sort());
+  });
+});
+
+describe("the adjustable line", () => {
+  it("starts at the posted line", () => {
+    expect(lineToStart(26, 31.2)).toBe(26);
+  });
+
+  it.each([
+    [3.4, 3.5],
+    [3, 3.5],
+    [2.9, 2.5],
+    [0.2, 0.5],
+    [0, 0.5],
+  ])("without a posted line, a projection of %s starts at %s", (prediction, line) => {
+    expect(lineToStart(null, prediction)).toBe(line);
+  });
+
+  it("moves by half a point and stops at 0.5", () => {
+    expect(moveLine(26.5, "up")).toBe(27);
+    expect(moveLine(26.5, "down")).toBe(26);
+    expect(moveLine(1, "down")).toBe(0.5);
+    expect(moveLine(0.5, "down")).toBe(0.5);
+  });
+});
+
+describe("the chart scale", () => {
+  it("leaves room above the tallest bar or the line, whichever is higher", () => {
+    expect(chartScale([10, 20], 12.5).top).toBeCloseTo(23);
+    expect(chartScale([10, 20], 40).top).toBeCloseTo(46);
+    expect(chartScale([0, 0], 0.5).top).toBeCloseTo(1.15);
+  });
+
+  it.each([
+    [[3], 0.5, [0, 1, 2, 3]],
+    [[7], 2.5, [0, 5]],
+    [[33], 26.5, [0, 10, 20, 30]],
+    [[70], 40.5, [0, 20, 40, 60, 80]],
+  ])("marks %s at line %s with round numbers", (values, line, ticks) => {
+    expect(chartScale(values, line).ticks.map(({ value }) => value)).toEqual(ticks);
+  });
+
+  it("drops the label of a mark that the line's own label would cover", () => {
+    const labels = (line: number): number[] =>
+      chartScale([33], line)
+        .ticks.filter(({ labelled }) => labelled)
+        .map(({ value }) => value);
+    expect(labels(26.5)).toEqual([0, 10, 20, 30]);
+    expect(labels(29.5)).toEqual([0, 10, 20]);
+    expect(labels(20)).toEqual([0, 10, 30]);
+  });
+});
+
+describe("teammates", () => {
+  function person(name: string, minutes: number[]): GamelogPlayer {
+    return {
+      player: name,
+      position: "G",
+      games: minutes.map((played, index) => ({ ...row(`2026-11-0${index + 1}`, 10), minutes: played })),
+    };
+  }
+  const roster = [person("Me", [30, 30]), person("Bench", [5, 0]), person("Star", [36, 34]), person("Never", [0, 0]), person("Also", [2, 4])];
+
+  it("puts the ones who play most first and leaves out the ones who never played", () => {
+    expect(rankTeammates(roster, "Me")).toEqual(["Star", "Also", "Bench"]);
+  });
+
+  it("counts the shown games a teammate missed", () => {
+    const games = roster[0]?.games ?? [];
+    expect(missedGames(roster, "Bench", games)).toBe(1);
+    expect(missedGames(roster, "Star", games)).toBe(0);
+    expect(missedGames(roster, "Bench", games.slice(0, 1))).toBe(0);
+  });
+});
+
+describe("filter summary", () => {
+  it("lists each opponent faced once, in order", () => {
+    const games = ["NYK", "BOS", "NYK", "ATL"].map((opponent, index) => row(`2026-11-0${index + 1}`, 10, true, opponent));
+    const missed = { ...row("2026-11-09", 0, true, "MIA"), minutes: 0 };
+    expect(opponentsFaced([...games, missed])).toEqual(["ATL", "BOS", "NYK"]);
+  });
+
+  it("names every active filter, and not the range", () => {
+    expect(activeFilters({ ...DEFAULT_CHOICES, window: "season" })).toEqual([]);
+    expect(
+      activeFilters({
+        window: "l5",
+        venue: "away",
+        role: "bench",
+        opponent: "BOS",
+        teammates: ["Eden Brooks", "Micah Lang"],
+        teammateMode: "out",
+      }),
+    ).toEqual(["Away", "Bench", "vs BOS", "Eden Brooks + Micah Lang out"]);
+    expect(activeFilters({ ...DEFAULT_CHOICES, venue: "home", role: "starter" })).toEqual(["Home", "Starter"]);
+    expect(activeFilters({ ...DEFAULT_CHOICES, teammates: ["A", "B", "C"], teammateMode: "played" })).toEqual([
+      "3 teammates playing",
+    ]);
+  });
+
+  it("does not count teammates until Playing or Out is chosen", () => {
+    expect(activeFilters({ ...DEFAULT_CHOICES, teammates: ["Eden Brooks"] })).toEqual([]);
+    expect(activeFilters({ ...DEFAULT_CHOICES, teammateMode: "out" })).toEqual([]);
   });
 });

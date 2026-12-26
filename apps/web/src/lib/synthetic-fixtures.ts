@@ -1,4 +1,4 @@
-import { resolveSnapshot, roundTenth } from "./derive";
+import { roundTenth } from "./derive";
 import {
   gamePointSchema,
   gamelogSchema,
@@ -6,7 +6,6 @@ import {
   marketSchema,
   slateSchema,
   type BookQuote,
-  type Freshness,
   type GamePoint,
   type Gamelog,
   type GateReport,
@@ -18,13 +17,19 @@ import {
 } from "./schema";
 
 const AS_OF = "2026-11-10T14:42:00.000Z";
-const POSTED_POINTS = ["12h", "6h", "3h"] as const satisfies readonly SnapshotPoint[];
+const POSTED_POINTS: readonly SnapshotPoint[] = ["12h", "6h", "3h"];
+const POSTED_POINTS_BY_GAME: Readonly<Record<string, readonly SnapshotPoint[]>> = {
+  "syn-cle-orl": ["12h", "6h", "3h", "1h"],
+  "syn-sas-dal": ["12h", "6h"],
+};
+
 type Seed = {
   player: string;
   team: string;
   position: Position;
   gameId: string;
   base: Record<MarketId, number>;
+  lastTen?: { hits: number; n: number };
 };
 
 function base(
@@ -54,6 +59,7 @@ const SEEDS: readonly Seed[] = [
   { player: "Riley West", team: "BOS", position: "G", gameId: "syn-bos-nyk", base: base(26.5, 6.5, 4.5, 2.5, 1.5, 0.5) },
   { player: "Jordan Hale", team: "CLE", position: "F", gameId: "syn-cle-orl", base: base(24.5, 4.5, 5.5, 3.5, 1.5, 0.5) },
   { player: "Morgan Peak", team: "ORL", position: "C", gameId: "syn-cle-orl", base: base(18.5, 9.5, 3.5, 0.5, 0.5, 1.5) },
+  { player: "Alexander Kingsley-Rowan", team: "ORL", position: "F", gameId: "syn-cle-orl", base: base(15.5, 6.5, 2.5, 1.5, 0.5, 0.5), lastTen: { hits: 3, n: 4 } },
   { player: "Quinn Vale", team: "LAL", position: "G-F", gameId: "syn-lal-okc", base: base(22.5, 5.5, 4.5, 1.5, 1.5, 0.5) },
   { player: "Avery Stone", team: "OKC", position: "F-C", gameId: "syn-lal-okc", base: base(18.5, 8.5, 2.5, 0.5, 0.5, 2.5) },
   { player: "Blake Rowan", team: "DEN", position: "C", gameId: "syn-den-min", base: base(29.5, 12.5, 10.5, 1.5, 1.5, 0.5) },
@@ -81,16 +87,19 @@ function unpostedPlayer(player: string): boolean {
   return player === "Reese Cole" || player === "Jamie Shore";
 }
 
-function override(
-  point: SnapshotPoint,
-  player: string,
-  market: MarketId,
-): { prediction: number; line: number | null } | null {
+function ruledOut(player: string, point: SnapshotPoint): boolean {
+  return player === "Morgan Peak" && point === "1h";
+}
+
+type Override = Pick<Prop, "prediction" | "line"> &
+  Partial<Pick<Prop, "l10_hits" | "l10_pushes" | "std_10">>;
+
+function override(point: SnapshotPoint, player: string, market: MarketId): Override | null {
   if (point === "3h" && player === "Drew Lane" && market === "pts") {
     return { prediction: 22, line: 27.5 };
   }
   if (point === "3h" && player === "Casey North" && market === "pts") {
-    return { prediction: 31, line: 26.5 };
+    return { prediction: 31, line: 26.5, std_10: 6 };
   }
   if (point === "3h" && player === "Blake Rowan" && market === "ast") {
     return { prediction: 12, line: 8.5 };
@@ -107,6 +116,18 @@ function override(
   if (player === "Casey North" && market === "fg3m") {
     return { prediction: 3.5, line: null };
   }
+  if (player === "Riley West" && market === "reb") {
+    return { prediction: 7, line: point === "12h" ? 5.5 : point === "6h" ? 6.5 : 7.5 };
+  }
+  if (player === "Sam Ortiz" && market === "pts") {
+    return point === "12h" ? { prediction: 21, line: 20.5 } : { prediction: 19.5, line: 20.5 };
+  }
+  if (player === "Quinn Vale" && market === "reb") {
+    return { prediction: 5.5, line: 5, l10_hits: 4, l10_pushes: 2 };
+  }
+  if (player === "Avery Stone" && market === "blk") {
+    return { prediction: 2.5, line: 2, l10_hits: 0, l10_pushes: 10, std_10: 0 };
+  }
   return null;
 }
 
@@ -120,15 +141,22 @@ function hitsFor(prediction: number, line: number | null): number {
   return 7;
 }
 
+function spreadFor(prediction: number): number {
+  return Math.round(Math.max(0.77 * Math.sqrt(prediction), 0.3 * prediction) * 1000) / 1000;
+}
+
 function buildProps(): Prop[] {
   const props: Prop[] = [];
   for (const seed of SEEDS) {
     for (const market of marketSchema.options) {
-      for (const point of POSTED_POINTS) {
+      for (const point of POSTED_POINTS_BY_GAME[seed.gameId] ?? POSTED_POINTS) {
+        if (ruledOut(seed.player, point)) {
+          continue;
+        }
         const stat = seed.base[market];
         const replaced = override(point, seed.player, market);
         const prediction = replaced?.prediction ?? stat;
-        const line = unpostedPlayer(seed.player) ? null : (replaced ? replaced.line : roundTenth(stat - 0.5));
+        const line = unpostedPlayer(seed.player) ? null : (replaced ? replaced.line : Math.max(0.5, roundTenth(stat - 0.5)));
         props.push({
           prop_id: `${slug(seed.player)}-${market}-${point}`,
           game_id: seed.gameId,
@@ -139,8 +167,10 @@ function buildProps(): Prop[] {
           market,
           prediction,
           line,
-          l10_hits: hitsFor(prediction, line),
-          l10_n: 10,
+          l10_hits: replaced?.l10_hits ?? seed.lastTen?.hits ?? hitsFor(prediction, line),
+          l10_n: seed.lastTen?.n ?? 10,
+          l10_pushes: replaced?.l10_pushes ?? 0,
+          std_10: replaced?.std_10 ?? spreadFor(prediction),
           as_of: AS_OF,
         });
       }
@@ -186,6 +216,7 @@ const ROSTERS: Record<string, readonly { player: string; position: Position }[]>
     { player: "Morgan Peak", position: "C" },
     { player: "Hayden Voss", position: "G" },
     { player: "Jules Kerr", position: "F" },
+    { player: "Alexander Kingsley-Rowan", position: "F" },
   ],
   LAL: [
     { player: "Quinn Vale", position: "G-F" },
@@ -282,43 +313,21 @@ export function booksFor(line: number | null): BookQuote[] {
   }));
 }
 
-export function syntheticGamePoint(gameId: string, point: SnapshotPoint): GamePoint {
-  const slate = syntheticSlate();
-  const game = slate.games.find((item) => item.game_id === gameId) ?? slate.games[0];
+export function syntheticGamePoint(gameId: string, point: SnapshotPoint, slate: Slate = syntheticSlate()): GamePoint {
+  const game = slate.games.find((item) => item.game_id === gameId);
   if (!game) {
-    throw new Error("synthetic slate has no games");
+    throw new Error(`no sample game ${gameId}`);
   }
-  const resolved = resolveSnapshot(
-    slate.props.filter((prop) => prop.game_id === game.game_id),
-    point,
-  );
-  const freshness: Freshness =
-    resolved.kind === "exact"
-      ? { kind: "fresh" }
-      : {
-          kind: "stale",
-          reason: `The ${point} run missed.`,
-          requested_point: point,
-          served_point: resolved.kind === "fallback" ? resolved.served : "12h",
-          served_date_et: slate.date_et,
-        };
   return gamePointSchema.parse({
+    ...game,
     sample: true,
-    game_id: game.game_id,
     date_et: slate.date_et,
     snapshot_point: point,
     as_of: slate.as_of,
-    freshness,
-    away_abbr: game.away_abbr,
-    home_abbr: game.home_abbr,
-    away_name: game.away_name,
-    home_name: game.home_name,
-    tip_et: game.tip_et,
-    props: resolved.props.map((prop) => ({
-      ...prop,
-      snapshot_point: point,
-      books: booksFor(prop.line),
-    })),
+    freshness: { kind: "fresh" },
+    props: slate.props
+      .filter((prop) => prop.game_id === gameId && prop.snapshot_point === point)
+      .map((prop) => ({ ...prop, books: booksFor(prop.line) })),
   });
 }
 
@@ -331,7 +340,7 @@ export function syntheticGate(): GateReport {
         market,
         snapshot_point: point,
         passed: !missed,
-        n: missed ? 0 : 40,
+        n: missed ? 0 : 1240,
         hit_rate: missed ? null : 0.55,
       });
     }
@@ -414,6 +423,16 @@ function minutesFor(playerIndex: number, gameIndex: number): number | null {
   return 18 + (gameIndex % 10);
 }
 
+function starterFor(playerIndex: number, gameIndex: number, minutes: number): boolean | null {
+  if (gameIndex > 20) {
+    return null;
+  }
+  if (minutes === 0) {
+    return false;
+  }
+  return playerIndex === 0 ? gameIndex % 8 !== 3 : gameIndex % 3 === 0;
+}
+
 export function syntheticGamelog(through: string, team: string): Gamelog {
   const roster = ROSTERS[team] ?? FALLBACK_ROSTER;
   const rival = RIVALS[team] ?? "BOS";
@@ -425,6 +444,7 @@ export function syntheticGamelog(through: string, team: string): Gamelog {
       opponent: string;
       home: boolean;
       minutes: number;
+      starter: boolean | null;
       stats: LogStats;
     }[] = [];
     for (let index = 1; index <= 24; index += 1) {
@@ -438,6 +458,7 @@ export function syntheticGamelog(through: string, team: string): Gamelog {
         opponent: H2H_INDEXES.has(index) ? rival : rotated,
         home: index % 2 === 0,
         minutes,
+        starter: starterFor(playerIndex, index, minutes),
         stats: statsFor(index, saltOf(person.player)),
       });
     }

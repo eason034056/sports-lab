@@ -1,399 +1,262 @@
 "use client";
 
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 
-import { MARKET_LABELS } from "../lib/domain";
-import { formatEdge, formatLean, lineState } from "../lib/derive";
+import { formatEdge, formatLean, roundTenth } from "../lib/derive";
+import { MARKET_LABELS, MARKET_SHORT_LABELS } from "../lib/domain";
 import {
+  activeFilters,
   chronological,
-  dnpTeammates,
+  DEFAULT_CHOICES,
   filterGameLog,
   formatLogDate,
-  formatLogTick,
   formatMatchup,
   formatMinutes,
+  lineToStart,
+  missedGames,
+  moveLine,
+  opponentsFaced,
+  rankTeammates,
   sideAgainstLine,
   summarizeGames,
   type GamelogPlayer,
+  type LogChoices,
   type LoggedGame,
   type LogWindow,
-  type TeammateMode,
-  type VenueFilter,
 } from "../lib/game-log";
 import type { MarketId } from "../lib/schema";
+import { usePhone } from "../lib/use-phone";
+import { GameDetail, LogChart, LogLegend, type Measured } from "./log-chart";
+import { FilterSheet, GameFilters, LineStepper, Segments } from "./log-filters";
 
-const WINDOWS: readonly { id: LogWindow; label: string }[] = [
-  { id: "l5", label: "Last 5" },
-  { id: "l10", label: "Last 10" },
-  { id: "l20", label: "Last 20" },
-  { id: "season", label: "Season" },
-  { id: "h2h", label: "H2H" },
+const RANGES: readonly { value: LogWindow; label: string }[] = [
+  { value: "l5", label: "L5" },
+  { value: "l10", label: "L10" },
+  { value: "l20", label: "L20" },
+  { value: "season", label: "Season" },
 ];
 
-const VENUES: readonly { id: VenueFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "home", label: "Home" },
-  { id: "away", label: "Away" },
-];
+const MOST_LABELLED_BARS = { phone: 10, wide: 20 };
 
-const MODES: readonly { id: TeammateMode; label: string }[] = [
-  { id: "any", label: "Any" },
-  { id: "played", label: "Played" },
-  { id: "out", label: "Did not play" },
-];
+const TABLE_MARKETS = ["pts", "reb", "ast", "fg3m"] as const satisfies readonly MarketId[];
 
-export function EventGameLog({
-  roster,
-  player,
-  market,
-  line,
-  prediction,
-  opponent,
-}: {
+type EventGameLogProps = {
   roster: readonly GamelogPlayer[];
   player: string;
   market: MarketId;
   line: number | null;
   prediction: number;
   opponent: string;
-}): ReactElement {
-  const [windowId, setWindowId] = useState<LogWindow>("l10");
-  const [venue, setVenue] = useState<VenueFilter>("all");
-  const [teammates, setTeammates] = useState<readonly string[]>([]);
-  const [mode, setMode] = useState<TeammateMode>("any");
+  titleId: string;
+};
+
+export function EventGameLog(props: EventGameLogProps): ReactElement {
+  const games = props.roster.find((person) => person.player === props.player)?.games ?? [];
+  if (games.length === 0) {
+    return (
+      <>
+        <h2 id={props.titleId}>Game log</h2>
+        <p className="log-empty">No game log available for this player yet.</p>
+      </>
+    );
+  }
+  return <PlayerLog {...props} games={games} />;
+}
+
+function countOf(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function PlayerLog({
+  games,
+  roster,
+  player,
+  market,
+  line: postedLine,
+  prediction,
+  opponent,
+  titleId,
+}: EventGameLogProps & { games: readonly LoggedGame[] }): ReactElement {
+  const phone = usePhone();
+  const note = useRef<HTMLParagraphElement>(null);
+  const [choices, setChoices] = useState(DEFAULT_CHOICES);
+  const [movedLine, setMovedLine] = useState<{ market: MarketId; line: number } | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [hover, setHover] = useState<string | null>(null);
-  const playerGames = roster.find((person) => person.player === player)?.games ?? [];
-  const teammateNames = roster.filter((person) => person.player !== player).map((person) => person.player);
 
-  if (playerGames.length === 0) {
-    return <p className="empty">No game log available for this player yet.</p>;
+  const firstLine = lineToStart(postedLine, prediction);
+  const line = movedLine?.market === market ? movedLine.line : firstLine;
+  const measured: Measured = { market, line, posted: postedLine !== null };
+
+  const shown = chronological(filterGameLog({ ...choices, games, roster }));
+  const inRange = filterGameLog({ ...DEFAULT_CHOICES, window: choices.window, games, roster });
+  const selected = shown.find((game) => game.date_et === selectedDate) ?? shown.at(-1);
+  const teammates = rankTeammates(roster, player);
+  const summary = summarizeGames(shown, market, line);
+  const filters = activeFilters(choices);
+  const lineMoved = line !== firstLine;
+  const gameCount = countOf(shown.length, "game", "games");
+  const facts = [gameCount, ...(summary.pushes > 0 ? [countOf(summary.pushes, "push", "pushes")] : []), ...filters].join(" · ");
+
+  function change(next: Partial<LogChoices>): void {
+    setChoices((current) => ({ ...current, ...next }));
   }
 
-  const filtered = filterGameLog({
-    games: playerGames,
-    window: windowId,
-    venue,
-    opponent,
-    roster,
-    teammates,
-    teammateMode: mode,
-  });
-
-  function resetFilters(): void {
-    setWindowId("l10");
-    setVenue("all");
-    setTeammates([]);
-    setMode("any");
-    setSelectedDate(null);
-    setHover(null);
+  function reset(): void {
+    setChoices({ ...DEFAULT_CHOICES, window: choices.window });
+    setMovedLine(null);
   }
 
-  function toggleTeammate(name: string): void {
-    setTeammates((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]));
-  }
+  const gameFilters = (
+    <GameFilters
+      choices={choices}
+      onChange={change}
+      hasRoles={games.some((game) => typeof game.starter === "boolean")}
+      opponents={opponentsFaced(games)}
+      tonight={opponent}
+      teammates={teammates.map((name) => ({ name, missed: missedGames(roster, name, inRange) }))}
+      phone={phone}
+    />
+  );
 
   return (
     <div className="event-log">
-      <div className="event-filters">
-        <div>
-          <p className="eyebrow">Window</p>
-          <div className="chip-row" role="group" aria-label="Window">
-            {WINDOWS.map((item) => (
-              <FilterChip key={item.id} pressed={windowId === item.id} onClick={() => setWindowId(item.id)}>
-                {item.label}
-              </FilterChip>
-            ))}
-          </div>
-        </div>
-        <div>
-          <p className="eyebrow">Venue</p>
-          <div className="chip-row" role="group" aria-label="Venue">
-            {VENUES.map((item) => (
-              <FilterChip key={item.id} pressed={venue === item.id} onClick={() => setVenue(item.id)}>
-                {item.label}
-              </FilterChip>
-            ))}
-          </div>
-        </div>
-        {teammateNames.length > 0 ? (
-          <div>
-            <p className="eyebrow">Teammates</p>
-            <div className="chip-row" role="group" aria-label="Teammates">
-              {teammateNames.map((name) => (
-                <FilterChip key={name} pressed={teammates.includes(name)} onClick={() => toggleTeammate(name)}>
-                  {name}
-                </FilterChip>
-              ))}
-            </div>
-            <div className="chip-row" role="group" aria-label="Teammate status">
-              {MODES.map((item) => (
-                <FilterChip key={item.id} pressed={mode === item.id} onClick={() => setMode(item.id)}>
-                  {item.label}
-                </FilterChip>
-              ))}
-            </div>
-          </div>
+      <div className="log-head">
+        <h2 id={titleId}>Game log</h2>
+        <p ref={note} className="log-note" role="status" tabIndex={-1}>
+          {phone ? facts : `${MARKET_LABELS[market]} · ${facts}`}
+        </p>
+        {!phone && (choices.teammates.length > 0 || filters.length > 0 || lineMoved) ? (
+          <button
+            type="button"
+            className="log-reset"
+            onClick={() => {
+              reset();
+              note.current?.focus();
+            }}
+          >
+            Reset filters
+          </button>
         ) : null}
-        <button type="button" className="clear-filters" onClick={resetFilters}>
-          Clear filters
-        </button>
       </div>
-      {filtered.length === 0 ? (
-        <p className="empty">No games match these filters.</p>
-      ) : (
+      <div className="log-controls">
+        <Segments
+          label="Range"
+          className="log-range"
+          options={RANGES}
+          value={choices.window}
+          onChange={(window) => change({ window })}
+        />
+        <LineStepper
+          line={line}
+          posted={measured.posted}
+          lowest={moveLine(line, "down") === line}
+          changed={lineMoved}
+          onMove={(direction) => setMovedLine({ market, line: moveLine(line, direction) })}
+          onReset={() => setMovedLine(null)}
+        />
+        {phone ? (
+          <FilterSheet active={filters.length} games={gameCount} note={facts} onReset={reset}>
+            {gameFilters}
+          </FilterSheet>
+        ) : (
+          gameFilters
+        )}
+      </div>
+      {selected ? (
         <>
-          <SummaryStrip games={filtered} market={market} line={line} prediction={prediction} />
+          <LogStats {...measured} summary={summary} prediction={prediction} />
           <LogChart
-            games={chronological(filtered)}
-            market={market}
-            line={line}
-            roster={roster}
-            player={player}
-            hover={hover}
-            selectedDate={selectedDate}
-            onHover={setHover}
+            {...measured}
+            games={shown}
+            selected={selected}
             onSelect={setSelectedDate}
+            labelled={shown.length <= (phone ? MOST_LABELLED_BARS.phone : MOST_LABELLED_BARS.wide)}
           />
-          <LogTable
-            games={filtered}
-            market={market}
-            line={line}
-            selectedDate={selectedDate}
-            onSelect={setSelectedDate}
-          />
+          <div className="log-foot">
+            <GameDetail
+              {...measured}
+              game={selected}
+              teammates={teammates}
+              missing={teammates.filter((name) => missedGames(roster, name, [selected]) > 0)}
+            />
+            <LogLegend posted={measured.posted} pushes={summary.pushes > 0} />
+          </div>
+          {phone ? <p className="log-hint">Tap a bar to see that game.</p> : null}
+          <LogTable {...measured} games={[...shown].reverse()} />
         </>
+      ) : (
+        <p className="log-empty">No games match these filters. Widen the range or reset filters.</p>
       )}
     </div>
   );
 }
 
-function SummaryStrip({
-  games,
-  market,
+function LogStats({
   line,
+  summary,
   prediction,
-}: {
-  games: readonly LoggedGame[];
-  market: MarketId;
-  line: number | null;
-  prediction: number;
-}): ReactElement {
-  const summary = summarizeGames(games, market, line);
-  const state = lineState({ prediction, line });
-  const average = summary.average === null ? "—" : summary.average.toFixed(1);
-  const delta = summary.delta === null ? "Not yet posted" : `${formatEdge(summary.delta)} vs line`;
-  const edge = state.kind === "posted" ? `${formatEdge(state.edge)} vs line` : "Not yet posted";
+}: Measured & { summary: ReturnType<typeof summarizeGames>; prediction: number }): ReactElement {
+  const { count, overs, unders } = summary;
+  const average = summary.average ?? 0;
+  const rate = (hits: number): string => `${Math.round((hits / count) * 100)}%`;
+  const hits = (hit: number): string => `${hit} of ${countOf(count, "game", "games")}`;
+  const versusLine = (value: number): string => `${formatEdge(roundTenth(value - line))} vs line`;
+  const stats = [
+    { id: "over", label: `Over ${line.toFixed(1)}`, value: rate(overs), note: hits(overs) },
+    { id: "under", label: `Under ${line.toFixed(1)}`, value: rate(unders), note: hits(unders) },
+    { id: "average", label: "Average", value: average.toFixed(1), note: versusLine(average) },
+    { id: "projected", label: "Projected", value: prediction.toFixed(1), note: versusLine(prediction) },
+  ];
   return (
-    <div className="log-summary" data-testid="log-summary">
-      <Stat label="Over" value={line === null ? "Not yet posted" : `${summary.overs}/${summary.count}`} note={line === null ? "Line not posted" : hitPct(summary.overs, summary.count)} />
-      <Stat label="Under" value={line === null ? "Not yet posted" : `${summary.unders}/${summary.count}`} note={line === null ? "Line not posted" : hitPct(summary.unders, summary.count)} />
-      <Stat label="Average" value={average} note={delta} />
-      <Stat label="Prediction" value={prediction.toFixed(1)} note={edge} />
-    </div>
-  );
-}
-
-function hitPct(hits: number, total: number): string {
-  if (total <= 0) {
-    return "0%";
-  }
-  return `${Math.round((hits / total) * 100)}%`;
-}
-
-function Stat({ label, value, note }: { label: string; value: string; note: string }): ReactElement {
-  return (
-    <div className="log-stat">
-      <p className="eyebrow">{label}</p>
-      <p className="log-stat-value">{value}</p>
-      <p className="log-stat-note">{note}</p>
-    </div>
-  );
-}
-
-function LogChart({
-  games,
-  market,
-  line,
-  roster,
-  player,
-  hover,
-  selectedDate,
-  onHover,
-  onSelect,
-}: {
-  games: readonly LoggedGame[];
-  market: MarketId;
-  line: number | null;
-  roster: readonly GamelogPlayer[];
-  player: string;
-  hover: string | null;
-  selectedDate: string | null;
-  onHover: (date: string | null) => void;
-  onSelect: (date: string) => void;
-}): ReactElement {
-  const values = games.map((game) => game.stats[market]);
-  const peak = Math.max(1, line ?? 0, ...values);
-  const activeDate = hover ?? selectedDate;
-  const active = games.find((game) => game.date_et === activeDate) ?? null;
-  return (
-    <div className="log-chart">
-      <div className="log-plot">
-        {line !== null ? (
-          <div className="log-line" data-testid="log-line" style={{ bottom: `${(line / peak) * 100}%` }} aria-hidden="true" />
-        ) : null}
-        <div className="log-columns">
-          {games.map((game, index) => {
-            const value = game.stats[market];
-            const side = line === null ? "neutral" : sideAgainstLine(value, line);
-            const highlighted = game.date_et === activeDate;
-            return (
-              <div className="log-column" key={`${game.date_et}-${index}`}>
-                <div className="log-bar-slot">
-                  <button
-                    type="button"
-                    className={highlighted ? `log-bar log-bar-${side} log-bar-on` : `log-bar log-bar-${side}`}
-                    style={{ height: `${(value / peak) * 100}%` }}
-                    data-testid="log-bar"
-                    aria-label={`${formatLogDate(game.date_et)} ${formatMatchup(game.home, game.opponent)} ${value}`}
-                    aria-pressed={game.date_et === selectedDate}
-                    onMouseEnter={() => onHover(game.date_et)}
-                    onMouseLeave={() => onHover(null)}
-                    onFocus={() => onHover(game.date_et)}
-                    onBlur={() => onHover(null)}
-                    onClick={() => onSelect(game.date_et)}
-                  />
-                </div>
-              </div>
-            );
-          })}
+    <div className="log-stats">
+      {stats.map(({ id, label, value, note }) => (
+        <div key={id} className={`log-stat log-stat-${id}`} data-testid="log-stat">
+          <p className="log-stat-label">{label}</p>
+          <p className="log-stat-value">{value}</p>
+          <p className="log-stat-note">{note}</p>
         </div>
-      </div>
-      <div className="log-ticks" aria-hidden="true">
-        {games.map((game, index) => (
-          <span className="log-tick" key={`${game.date_et}-${index}`}>
-            {formatLogTick(game.date_et)}
-          </span>
-        ))}
-      </div>
-      {active ? <DetailStrip game={active} market={market} line={line} roster={roster} player={player} /> : (
-        <p className="muted">Select a bar or a row to see that game.</p>
-      )}
+      ))}
     </div>
   );
 }
 
-function DetailStrip({
-  game,
-  market,
-  line,
-  roster,
-  player,
-}: {
-  game: LoggedGame;
-  market: MarketId;
-  line: number | null;
-  roster: readonly GamelogPlayer[];
-  player: string;
-}): ReactElement {
-  const value = game.stats[market];
-  const side = line === null ? null : sideAgainstLine(value, line);
-  const mates = dnpTeammates(roster, player, game.date_et);
+function LogTable({ games, market, line, posted }: Measured & { games: readonly LoggedGame[] }): ReactElement {
+  const others = TABLE_MARKETS.filter((item) => item !== market);
   return (
-    <div className="log-detail" data-testid="log-detail">
-      <p>{formatLogDate(game.date_et)}</p>
-      <p>{formatMatchup(game.home, game.opponent)}</p>
-      <p>
-        {value} {MARKET_LABELS[market]}
-        {side ? <span className={`lean-pill lean-${side}`}>{formatLean(side)}</span> : null}
-      </p>
-      <p>Min {formatMinutes(game.minutes)}</p>
-      <p>DNP teammates: {mates.length > 0 ? mates.join(", ") : "None"}</p>
-    </div>
-  );
-}
-
-function LogTable({
-  games,
-  market,
-  line,
-  selectedDate,
-  onSelect,
-}: {
-  games: readonly LoggedGame[];
-  market: MarketId;
-  line: number | null;
-  selectedDate: string | null;
-  onSelect: (date: string) => void;
-}): ReactElement {
-  return (
-    <div className="log-table-wrap">
-      <table className="log-table">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Matchup</th>
-            <th>Min</th>
-            <th>{MARKET_LABELS[market]}</th>
-            <th>PTS</th>
-            <th>REB</th>
-            <th>AST</th>
-            <th>3PM</th>
-          </tr>
-        </thead>
-        <tbody>
-          {games.map((game, index) => {
-            const value = game.stats[market];
-            const side = line === null ? null : sideAgainstLine(value, line);
-            const selected = game.date_et === selectedDate;
-            return (
-              <tr
-                key={`${game.date_et}-${index}`}
-                data-testid="log-row"
-                className={selected ? "log-row log-row-on" : "log-row"}
-                tabIndex={0}
-                onClick={() => onSelect(game.date_et)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    onSelect(game.date_et);
-                  }
-                }}
-              >
-                <td>{formatLogDate(game.date_et)}</td>
+    <details className="log-table">
+      <summary>View as table</summary>
+      <div className="log-table-scroll" role="region" aria-label="Game log table" tabIndex={0}>
+        <table>
+          <thead>
+            <tr>
+              {["Date", "Game", "Min", MARKET_SHORT_LABELS[market], ...(posted ? ["Result"] : [])].map((name) => (
+                <th key={name} scope="col">
+                  {name}
+                </th>
+              ))}
+              {others.map((item) => (
+                <th key={item} scope="col">
+                  {MARKET_SHORT_LABELS[item]}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {games.map((game) => (
+              <tr key={game.date_et}>
+                <th scope="row">{formatLogDate(game.date_et)}</th>
                 <td>{formatMatchup(game.home, game.opponent)}</td>
                 <td>{formatMinutes(game.minutes)}</td>
-                <td>
-                  <span className="log-stat-cell">
-                    {value}
-                    {side ? <span className={`lean-pill lean-${side}`}>{formatLean(side)}</span> : null}
-                  </span>
-                </td>
-                <td>{game.stats.pts}</td>
-                <td>{game.stats.reb}</td>
-                <td>{game.stats.ast}</td>
-                <td>{game.stats.fg3m}</td>
+                <td className="log-table-stat">{game.stats[market]}</td>
+                {posted ? <td>{formatLean(sideAgainstLine(game.stats[market], line))}</td> : null}
+                {others.map((item) => (
+                  <td key={item}>{game.stats[item]}</td>
+                ))}
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function FilterChip({
-  pressed,
-  onClick,
-  children,
-}: {
-  pressed: boolean;
-  onClick: () => void;
-  children: string;
-}): ReactElement {
-  return (
-    <button type="button" className={pressed ? "chip chip-on" : "chip"} aria-pressed={pressed} onClick={onClick}>
-      {children}
-    </button>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }

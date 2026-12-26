@@ -1,13 +1,19 @@
+import type { Side } from "./derive";
 import { MARKET_LABELS } from "./domain";
-import type { MarketId, SnapshotPoint } from "./schema";
+import type { Read } from "./reads";
+import { isCalendarDate, type Game, type SnapshotPoint } from "./schema";
 
 export const SLIP_STORAGE_KEY = "novig.slip";
 
 const SNAPSHOTS = new Set<string>(["12h", "6h", "3h", "1h"]);
 
+const SNAPSHOT_SUFFIX = /-(12h|6h|3h|1h)$/;
+
 export type SlipLean = "Over" | "Under";
 
+/** A pick as it was saved. Nothing on it changes when the board does. */
 export type SlipItem = {
+  /** From `stablePropId`, so it is the same at every snapshot. */
   propId: string;
   label: string;
   player?: string;
@@ -16,25 +22,22 @@ export type SlipItem = {
   line?: number;
   lean?: SlipLean;
   prediction?: number;
+  /** Projection minus line. The sign is the side we read, not the side the visitor chose. */
   edge?: number;
   team?: string;
   gameId?: string;
   matchup?: string;
+  dateEt?: string;
 };
 
-export type SlipDraft = {
-  propId: string;
-  player: string;
-  market: MarketId;
-  point: SnapshotPoint;
-  prediction: number;
-  team: string;
-  gameId: string;
-  line: number | null;
-  edge: number | null;
-  lean: "over" | "under" | "push" | null;
-  matchup?: string;
-};
+/** Published IDs end in the snapshot, so the same prop gets a new ID four times a day. */
+export function stablePropId(propId: string): string {
+  return propId.replace(SNAPSHOT_SUFFIX, "");
+}
+
+export function sideOf(lean: SlipLean): Side {
+  return lean === "Over" ? "over" : "under";
+}
 
 function text(value: unknown): string | undefined {
   if (typeof value !== "string") {
@@ -65,13 +68,11 @@ function leanOf(value: unknown): SlipLean | undefined {
   return undefined;
 }
 
-function assignText(item: SlipItem, key: "player" | "market" | "team" | "gameId" | "matchup", value: string | undefined): void {
-  if (value !== undefined) {
-    item[key] = value;
-  }
+function calendarDate(value: unknown): string | undefined {
+  return typeof value === "string" && isCalendarDate(value) ? value : undefined;
 }
 
-export function normalizeSlipItem(value: unknown): SlipItem | null {
+function parseItem(value: unknown): SlipItem | null {
   if (typeof value !== "object" || value === null) {
     return null;
   }
@@ -80,58 +81,59 @@ export function normalizeSlipItem(value: unknown): SlipItem | null {
   if (propId === undefined || typeof record.label !== "string") {
     return null;
   }
-  const item: SlipItem = { propId, label: record.label };
-  assignText(item, "player", text(record.player));
-  assignText(item, "market", text(record.market));
-  assignText(item, "team", text(record.team));
-  assignText(item, "gameId", text(record.gameId) ?? text(record.game_id));
-  assignText(item, "matchup", text(record.matchup));
-  const point = snapshot(record.point) ?? snapshot(record.snapshot);
-  const line = finite(record.line);
-  const prediction = finite(record.prediction);
-  const edge = finite(record.edge);
-  const lean = leanOf(record.lean);
-  if (point !== undefined) {
-    item.point = point;
-  }
-  if (line !== undefined) {
-    item.line = line;
-  }
-  if (prediction !== undefined) {
-    item.prediction = prediction;
-  }
-  if (edge !== undefined) {
-    item.edge = edge;
-  }
-  if (lean !== undefined) {
-    item.lean = lean;
-  }
-  return item;
+  return {
+    propId: stablePropId(propId),
+    label: record.label,
+    player: text(record.player),
+    market: text(record.market),
+    point: snapshot(record.point) ?? snapshot(record.snapshot),
+    line: finite(record.line),
+    lean: leanOf(record.lean),
+    prediction: finite(record.prediction),
+    edge: finite(record.edge),
+    team: text(record.team),
+    gameId: text(record.gameId) ?? text(record.game_id),
+    matchup: text(record.matchup),
+    dateEt: calendarDate(record.dateEt),
+  };
 }
 
-export function buildSlipItem(input: SlipDraft): SlipItem {
-  const market = MARKET_LABELS[input.market];
-  const item: SlipItem = {
-    propId: input.propId,
-    label: `${input.player} ${market}`,
-    player: input.player,
+function parseList(stored: string | null): unknown[] {
+  try {
+    const parsed: unknown = JSON.parse(stored ?? "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Read the slip as any version of the site saved it. The last pick of a prop wins. */
+export function parseSlip(stored: string | null): SlipItem[] {
+  const items = new Map<string, SlipItem>();
+  for (const entry of parseList(stored)) {
+    const item = parseItem(entry);
+    if (item) {
+      items.set(item.propId, item);
+    }
+  }
+  return [...items.values()];
+}
+
+export function slipItem({ prop, line, edge }: Read, side: Side, game: Game | undefined, dateEt: string): SlipItem {
+  const market = MARKET_LABELS[prop.market];
+  return {
+    propId: stablePropId(prop.prop_id),
+    label: `${prop.player} ${market}`,
+    player: prop.player,
     market,
-    point: input.point,
-    prediction: input.prediction,
-    team: input.team,
-    gameId: input.gameId,
+    point: prop.snapshot_point,
+    line,
+    lean: side === "over" ? "Over" : "Under",
+    prediction: prop.prediction,
+    edge,
+    team: prop.team,
+    gameId: prop.game_id,
+    ...(game ? { matchup: `${game.away_abbr} @ ${game.home_abbr}` } : {}),
+    dateEt,
   };
-  if (input.matchup !== undefined && input.matchup.length > 0) {
-    item.matchup = input.matchup;
-  }
-  if (input.line !== null) {
-    item.line = input.line;
-  }
-  if (input.edge !== null) {
-    item.edge = input.edge;
-  }
-  if (input.lean === "over" || input.lean === "under") {
-    item.lean = input.lean === "over" ? "Over" : "Under";
-  }
-  return item;
 }

@@ -1,22 +1,16 @@
-import type { SnapshotPoint } from "./schema";
+import type { MarketId, SnapshotPoint } from "./schema";
 
 const DATE_ET = /^\d{4}-\d{2}-\d{2}$/;
 const GAME_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TEAM = /^[A-Z]{2,4}$/;
 
-export function eventHref(gameId: string): string {
-  return `/event/?gameId=${encodeURIComponent(gameId)}`;
+export function eventHref(gameId: string, read?: { market: MarketId; player: string }): string {
+  const params = new URLSearchParams(read ? { gameId, market: read.market, player: read.player } : { gameId });
+  return `/event/?${params.toString()}`;
 }
 
 export function latestSlatePath(): string {
   return "/data/v1/public/latest/slate.json";
-}
-
-export function slatePath(dateEt: string): string {
-  if (!DATE_ET.test(dateEt)) {
-    throw new Error(`invalid slate date: ${dateEt}`);
-  }
-  return `/data/v1/public/slates/${dateEt}.json`;
 }
 
 export function gamePointPath(gameId: string, point: SnapshotPoint): string {
