@@ -1,251 +1,360 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SlipBoard } from "../src/components/slip-page";
-import { paintShareCard, SHARE_FILE_NAME, SHARE_FOOTER, SHARE_TITLE } from "../src/lib/share-card";
-import { SLIP_STORAGE_KEY, SlipProvider, type SlipItem } from "../src/lib/slip";
+import { SlipBoard, SlipPage } from "../src/components/slip-page";
+import { SHARE_FOOTER, SHARE_TITLE } from "../src/lib/share-card";
 import { siteMetadata } from "../src/lib/site";
+import { SLIP_STORAGE_KEY, SlipProvider, type SlipItem } from "../src/lib/slip";
+import { syntheticSlate } from "../src/lib/synthetic-fixtures";
 import { siteStyles } from "./styles";
 
-const drew: SlipItem = {
-  propId: "drew-pts-3h",
-  label: "Drew Lane points",
-  player: "Drew Lane",
+const casey: SlipItem = {
+  propId: "casey-north-pts",
+  label: "Casey North points",
+  player: "Casey North",
   market: "points",
   point: "3h",
-  line: 27.5,
+  line: 26.5,
   lean: "Over",
-  prediction: 31.2,
-  edge: 3.7,
-  team: "MIN",
-  gameId: "syn-den-min",
-  matchup: "DEN @ MIN",
+  prediction: 31,
+  edge: 4.5,
+  team: "NYK",
+  gameId: "syn-bos-nyk",
+  matchup: "BOS @ NYK",
+  dateEt: "2026-11-10",
 };
 
-const jamie: SlipItem = {
-  propId: "jamie-reb-6h",
-  label: "Jamie Shore rebounds",
-  player: "Jamie Shore",
+/** Saved at 12h. By 3h the line is 7.5 and the read is Under. */
+const riley: SlipItem = {
+  ...casey,
+  propId: "riley-west-reb",
+  label: "Riley West rebounds",
+  player: "Riley West",
   market: "rebounds",
-  point: "6h",
-  line: 4.5,
-  lean: "Under",
-  prediction: 3.8,
-  edge: -0.7,
-  team: "PHX",
-  gameId: "syn-gsw-phx",
-  matchup: "GSW @ PHX",
-};
-
-const blake: SlipItem = {
-  propId: "blake-ast-12h",
-  label: "Blake Rowan assists",
-  player: "Blake Rowan",
-  market: "assists",
   point: "12h",
-  line: 10.5,
-  lean: "Over",
-  prediction: 11.4,
-  edge: 0.9,
-  team: "DEN",
-  gameId: "syn-den-min",
-  matchup: "DEN @ MIN",
+  line: 5.5,
+  prediction: 7,
+  edge: 1.5,
+  team: "BOS",
 };
 
-function seed(items: readonly SlipItem[]): void {
+const lastWeek: SlipItem = {
+  ...casey,
+  propId: "old-game-pts",
+  label: "Drew Lane points",
+  player: "Drew Lane",
+  lean: "Under",
+  line: 27.5,
+  prediction: 22,
+  edge: -5.5,
+  team: "MIN",
+  gameId: "old-game",
+  matchup: "MIN @ LAL",
+  dateEt: "2026-11-03",
+};
+
+const labelOnly: SlipItem = { propId: "old-1", label: "Jordan Hale threes" };
+
+type BoardView = ComponentProps<typeof SlipBoard>["board"];
+
+const TONIGHT: BoardView = { kind: "ready", value: syntheticSlate() };
+
+function seed(...items: SlipItem[]): void {
   window.localStorage.setItem(SLIP_STORAGE_KEY, JSON.stringify(items));
 }
 
-function renderSlip(): void {
+function savedIds(): string[] {
+  const items = JSON.parse(window.localStorage.getItem(SLIP_STORAGE_KEY) ?? "[]") as SlipItem[];
+  return items.map(({ propId }) => propId);
+}
+
+function renderSlip(board: BoardView = TONIGHT): void {
   render(
     <SlipProvider>
-      <SlipBoard />
+      <SlipBoard board={board} />
     </SlipProvider>,
   );
 }
 
-function expectSlipIsClean(): void {
-  const text = document.body.textContent ?? "";
-  expect(text.toLowerCase()).not.toContain("p_over");
-  expect(text.toLowerCase()).not.toContain("probability");
-  expect(text).not.toMatch(/\bAgent\b/);
-  expect(text.toLowerCase()).not.toContain("review with agent");
+function picks(): HTMLElement[] {
+  return screen.getAllByTestId("slip-pick");
+}
+
+function tags(pick: HTMLElement | undefined): (string | null)[] {
+  return [...(pick?.querySelectorAll(".tag") ?? [])].map(({ textContent }) => textContent);
+}
+
+function summary(): string | null {
+  return screen.getByRole("region", { name: "Slip summary" }).textContent;
+}
+
+function shareCard(): HTMLElement {
+  return screen.getByRole("region", { name: "Share card preview" });
 }
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
-describe("bet slip page", () => {
-  it("shows an empty state that links to daily picks", () => {
+describe("an empty slip", () => {
+  it("says where to find picks", () => {
     renderSlip();
-    expect(screen.getByRole("heading", { name: "Bet Slip" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Bet Slip" })).toBeTruthy();
     expect(screen.getByText("Your saved picks for tonight.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Nothing saved yet" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 2, name: "Nothing saved yet" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Browse Daily Picks" }).getAttribute("href")).toBe("/picks/");
-    expect(screen.queryByRole("button", { name: "Clear all" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Download PNG" })).toBeNull();
-    expectSlipIsClean();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+});
+
+describe("a saved pick", () => {
+  it("shows the side, the line, and the edge it was saved with", () => {
+    seed(casey);
+    renderSlip();
+    const [pick] = picks();
+    expect(pick?.textContent).toBe("NYKCasey NorthOver 26.5 pointsBOS @ NYK · 7:30 PM · Details+4.5 Edge×");
+    expect(tags(pick)).toEqual([]);
   });
 
-  it("renders saved fields, edits the list, and keeps the edit in local storage", async () => {
-    const user = userEvent.setup();
-    seed([drew, jamie, blake]);
+  it("opens the same player and market", () => {
+    seed(casey);
     renderSlip();
+    expect(screen.getByRole("link", { name: "Details: Casey North Over 26.5 points" }).getAttribute("href")).toBe(
+      "/event/?gameId=syn-bos-nyk&market=pts&player=Casey+North",
+    );
+  });
 
-    expect(screen.getByText("MIN")).toBeTruthy();
-    expect(screen.getAllByText("Drew Lane").length).toBeGreaterThan(0);
-    expect(screen.getByText("Over · Median line 27.5 · points · 3h")).toBeTruthy();
-    expect(screen.getByText("31.2")).toBeTruthy();
-    expect(screen.getByText("+3.7")).toBeTruthy();
-    expect(screen.getByText("Under · Median line 4.5 · rebounds · 6h")).toBeTruthy();
-    expect(screen.getByText("-0.7")).toBeTruthy();
-    expect(screen.getByText("Over · Median line 10.5 · assists · 12h")).toBeTruthy();
-    expect(screen.getByText("11.4")).toBeTruthy();
-    expect(screen.getAllByText("Prediction").length).toBe(3);
-    expect(screen.getAllByText("Edge").length).toBe(3);
+  it("keeps its own line and edge, and says what changed since", () => {
+    seed(riley);
+    renderSlip();
+    const [pick] = picks();
+    expect(pick?.textContent).toContain("Over 5.5 rebounds");
+    expect(pick?.textContent).toContain("+1.5");
+    expect(tags(pick)).toEqual(["Line now 7.5", "Read flipped to Under"]);
+  });
 
-    const summary = screen.getByLabelText("Slip summary").textContent ?? "";
-    expect(summary).toContain("3");
-    expect(summary).toContain("1.8");
-    expect(summary).toContain("2 / 1");
+  it("says when its line was taken down", () => {
+    seed({ ...casey, propId: "casey-north-fg3m", market: "threes", line: 2.5, edge: 1 });
+    renderSlip();
+    expect(tags(picks()[0])).toEqual(["Line removed"]);
+  });
 
-    const href = screen.getAllByRole("link", { name: "Drew Lane" })[0]?.getAttribute("href") ?? "";
-    const params = new URL(href, "https://board.local").searchParams;
-    expect(params.get("game")).toBe("syn-den-min");
-    expect(params.get("market")).toBe("pts");
-    expect(params.get("player")).toBe("Drew Lane");
-    expect(params.get("point")).toBe("3h");
+  it("says when the read is gone", () => {
+    const slate = syntheticSlate();
+    const props = slate.props.map((prop) => ({ ...prop, prediction: prop.line ?? prop.prediction }));
+    seed(casey);
+    renderSlip({ kind: "ready", value: { ...slate, props } });
+    expect(tags(picks()[0])).toEqual(["No read now"]);
+  });
 
-    expect(screen.getByText(SHARE_TITLE)).toBeTruthy();
-    expect(screen.getByText(/Over 27\.5 points · 3h/)).toBeTruthy();
-    expect(screen.getByText(SHARE_FOOTER)).toBeTruthy();
-    expectSlipIsClean();
+  it("shows no edge when the visitor went against our read", () => {
+    seed({ ...casey, lean: "Under" });
+    renderSlip();
+    const [pick] = picks();
+    expect(pick?.textContent).toContain("Under 26.5 points");
+    expect(pick?.textContent).toContain("— Edge");
+    expect(pick?.textContent).not.toContain("4.5 Edge");
+    expect(tags(pick)).toEqual(["Against our read"]);
+    expect(shareCard().textContent).toContain("Under 26.5 points");
+    expect(shareCard().textContent).not.toMatch(/Edge|4\.5/);
+  });
 
-    await user.click(screen.getByRole("button", { name: "Remove Jamie Shore" }));
-    expect(screen.queryByText("Jamie Shore")).toBeNull();
-    await waitFor(() => {
-      const stored = JSON.parse(window.localStorage.getItem(SLIP_STORAGE_KEY) ?? "[]") as SlipItem[];
-      expect(stored.map((item) => item.propId)).toEqual(["drew-pts-3h", "blake-ast-12h"]);
-    });
-    expect(screen.getByLabelText("Slip summary").textContent ?? "").toContain("2 / 0");
+  it("stops calling a pick against our read once the read comes around", () => {
+    seed({ ...riley, lean: "Under" });
+    renderSlip();
+    expect(tags(picks()[0])).toEqual(["Line now 7.5", "Read flipped to Under"]);
+  });
 
+  it("shows the day instead of a tip time when its game is not on the board", () => {
+    seed(lastWeek);
+    renderSlip();
+    const [pick] = picks();
+    expect(pick?.textContent).toContain("MIN @ LAL · Tue, Nov 3");
+    expect(tags(pick)).toEqual(["Not on tonight's board"]);
+    expect(screen.queryByRole("link", { name: /^Details/ })).toBeNull();
+  });
+
+  it("keeps the link when only the player left tonight's board", () => {
+    seed({ ...casey, propId: "morgan-peak-reb", player: "Morgan Peak", market: "rebounds", gameId: "syn-cle-orl" });
+    renderSlip();
+    expect(tags(picks()[0])).toEqual(["Not on tonight's board"]);
+    expect(screen.getByRole("link", { name: /^Details/ })).toBeTruthy();
+  });
+
+  it("still shows a pick from the first version, which saved only a label", () => {
+    seed(labelOnly);
+    renderSlip();
+    const [pick] = picks();
+    expect(pick?.textContent).toBe("Jordan Hale threesNot on tonight's board— Edge×");
+    expect(pick?.querySelector(".team-badge")).toBeNull();
+    expect(within(shareCard()).getByText("Jordan Hale threes")).toBeTruthy();
+  });
+});
+
+describe("a pick from a version that saved less", () => {
+  const { matchup: _matchup, dateEt: _dateEt, ...older } = { ...casey, market: "pts" };
+
+  it("still names the market and opens it", () => {
+    seed(older);
+    renderSlip();
+    expect(picks()[0]?.textContent).toContain("Over 26.5 points7:30 PM · Details");
+    expect(screen.getByRole("link", { name: /^Details/ }).getAttribute("href")).toContain("market=pts");
+  });
+
+  it("shows the link alone when nothing else is known about the game", () => {
+    seed(older);
+    renderSlip({ kind: "unreachable" });
+    expect(picks()[0]?.textContent).toContain("Over 26.5 pointsDetails");
+  });
+});
+
+describe("a slip without tonight's board", () => {
+  it.each(["loading", "not-posted", "unreachable", "invalid"] as const)("claims no changes when it is %s", (kind) => {
+    seed(riley, casey);
+    renderSlip({ kind });
+    expect(picks()).toHaveLength(2);
+    expect(tags(picks()[0])).toEqual([]);
+    expect(picks()[0]?.textContent).toContain("Over 5.5 rebounds");
+    expect(screen.getAllByRole("link", { name: /^Details/ })).toHaveLength(2);
+    expect(summary()).toContain("— lines moved");
+  });
+
+  it("waits for the board before it shows a day instead of a tip time", () => {
+    seed(casey);
+    renderSlip({ kind: "loading" });
+    expect(picks()[0]?.textContent).toContain("BOS @ NYK · Details");
     cleanup();
-    renderSlip();
-    expect(screen.queryByText("Jamie Shore")).toBeNull();
-    expect(screen.getAllByText("Blake Rowan").length).toBeGreaterThan(0);
-
-    await user.click(screen.getByRole("button", { name: "Clear all" }));
-    expect(screen.getByRole("heading", { name: "Nothing saved yet" })).toBeTruthy();
-    await waitFor(() => {
-      expect(JSON.parse(window.localStorage.getItem(SLIP_STORAGE_KEY) ?? "null")).toEqual([]);
-    });
+    renderSlip({ kind: "unreachable" });
+    expect(picks()[0]?.textContent).toContain("BOS @ NYK · Tue, Nov 10 · Details");
   });
 
-  it("still shows an older saved label and reads game_id plus snapshot aliases", () => {
-    window.localStorage.setItem(
-      SLIP_STORAGE_KEY,
-      JSON.stringify([
-        { propId: "old-1", label: "Casey North points" },
-        {
-          propId: "alias-1",
-          label: "Riley West points",
-          player: "Riley West",
-          market: "pts",
-          snapshot: "1h",
-          game_id: "syn-bos-nyk",
-          line: 26.5,
-          lean: "over",
-          prediction: 28,
-          edge: 1.5,
-          team: "BOS",
-        },
-      ]),
-    );
+  it("still knows when the visitor went against our read", () => {
+    seed({ ...casey, lean: "Under" });
+    renderSlip({ kind: "unreachable" });
+    expect(tags(picks()[0])).toEqual(["Against our read"]);
+  });
+});
+
+describe("the summary", () => {
+  it("counts the picks, the sides, and the lines that moved", () => {
+    seed(casey, riley, lastWeek);
     renderSlip();
-    expect(screen.getAllByText("Casey North points").length).toBeGreaterThan(0);
-    expect(screen.getByText("Over · Median line 26.5 · points · 1h")).toBeTruthy();
-    const href = screen.getByRole("link", { name: "Riley West" }).getAttribute("href") ?? "";
-    const params = new URL(href, "https://board.local").searchParams;
-    expect(params.get("game")).toBe("syn-bos-nyk");
-    expect(params.get("market")).toBe("pts");
-    expect(params.get("point")).toBe("1h");
-    expect(screen.getByText("+1.5")).toBeTruthy();
-    expect(screen.getByText("28.0")).toBeTruthy();
+    expect(summary()).toBe("3 picks2 / 1 over / under1 line moved");
   });
 
-  it("downloads a png share card and reports a canvas failure", async () => {
+  it("does not count a line that was taken down as moved", () => {
+    seed({ ...casey, propId: "casey-north-fg3m", market: "threes", line: 2.5, edge: 1 });
+    renderSlip();
+    expect(summary()).toContain("0 lines moved");
+  });
+
+  it("speaks of one pick in the singular", () => {
+    seed(casey);
+    renderSlip();
+    expect(summary()).toBe("1 pick1 / 0 over / under0 lines moved");
+  });
+});
+
+describe("editing the slip", () => {
+  it("removes one pick, or all of them", async () => {
     const user = userEvent.setup();
-    seed([drew]);
+    seed(casey, riley, lastWeek);
     renderSlip();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-
-    await user.click(screen.getByRole("button", { name: "Download PNG" }));
-    expect(screen.getByRole("status").textContent).toBe("The share card could not be saved in this browser.");
-
-    const texts: string[] = [];
-    const downloads: string[] = [];
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-      () =>
-        ({
-          fillStyle: "",
-          font: "",
-          textAlign: "left",
-          textBaseline: "top",
-          scale() {
-            return undefined;
-          },
-          fillRect() {
-            return undefined;
-          },
-          fillText(text: string) {
-            texts.push(text);
-          },
-        }) as unknown as CanvasRenderingContext2D,
-    );
-    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,abc");
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      downloads.push(this.download);
-    });
-
-    await user.click(screen.getByRole("button", { name: "Download PNG" }));
-    expect(screen.getByRole("status").textContent).toBe("Share card downloaded.");
-    expect(downloads).toEqual([SHARE_FILE_NAME]);
-    expect(texts).toContain(SHARE_TITLE);
-    expect(texts).toContain(SHARE_FOOTER);
-    expect(texts.some((line) => line.includes("Drew Lane"))).toBe(true);
-    expect(texts.some((line) => line.includes("+3.7"))).toBe(true);
-    expect(texts.some((line) => line.includes("Over 27.5 points · 3h"))).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Remove Riley West Over 5.5 rebounds" }));
+    expect(savedIds()).toEqual(["casey-north-pts", "old-game-pts"]);
+    expect(picks()).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Clear all" }));
+    expect(savedIds()).toEqual([]);
+    expect(screen.getByRole("heading", { name: "Nothing saved yet" })).toBeTruthy();
   });
 
-  it("paints the share card title, date, pick, and footer", () => {
-    const texts: string[] = [];
-    const context = {
-      fillStyle: "",
-      font: "",
-      textAlign: "left" as CanvasTextAlign,
-      textBaseline: "top" as CanvasTextBaseline,
-      fillRect() {
-        return undefined;
-      },
-      fillText(text: string) {
-        texts.push(text);
-      },
-    } as unknown as CanvasRenderingContext2D;
-    paintShareCard(context, {
-      dateLabel: "Sun, Dec 13",
-      picks: [{ player: "Drew Lane", detail: "Over 27.5 points · 3h", stat: "+3.7 · 31.2" }],
-    });
-    expect(texts).toEqual([
-      SHARE_TITLE,
-      "Sun, Dec 13",
-      "Drew Lane",
-      "Over 27.5 points · 3h",
-      "+3.7 · 31.2",
-      SHARE_FOOTER,
-    ]);
+  it("moves a keyboard visitor to the next pick, then to the empty message", async () => {
+    const user = userEvent.setup();
+    seed(casey, riley, lastWeek);
+    renderSlip();
+    screen.getByRole("button", { name: /^Remove Riley West/ }).focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Remove Drew Lane/);
+    await user.keyboard("{Enter}");
+    expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Remove Casey North/);
+    await user.keyboard("{Enter}");
+    expect(document.activeElement?.textContent).toBe("Nothing saved yet");
+  });
+
+  it("moves a keyboard visitor to the empty message after Clear all", async () => {
+    const user = userEvent.setup();
+    seed(casey, riley);
+    renderSlip();
+    screen.getByRole("button", { name: "Clear all" }).focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement?.textContent).toBe("Nothing saved yet");
+  });
+});
+
+describe("the share card", () => {
+  it("shows the locked picks and the night", () => {
+    seed(casey, riley);
+    renderSlip();
+    expect(shareCard().textContent).toBe(
+      `${SHARE_TITLE}NOV 10Casey NorthOver 26.5 points+4.5EdgeRiley WestOver 5.5 rebounds+1.5Edge${SHARE_FOOTER}`,
+    );
+  });
+
+  it("names both ends when the picks are from different nights", () => {
+    seed(casey, lastWeek);
+    renderSlip();
+    expect(shareCard().textContent).toContain("NOV 3 – NOV 10");
+  });
+
+  it("dates an older pick by the board it is on, and leaves the date out when it cannot tell", () => {
+    const { dateEt: _dateEt, ...undated } = casey;
+    seed(undated);
+    renderSlip();
+    expect(shareCard().textContent).toContain("NOV 10");
+    cleanup();
+    renderSlip({ kind: "unreachable" });
+    expect(shareCard().textContent).not.toMatch(/NOV|DEC/);
+  });
+
+  it("offers only what the browser can do", () => {
+    seed(casey);
+    renderSlip();
+    expect(screen.getByRole("button", { name: "Download PNG" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy image" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  });
+});
+
+describe("the slip page", () => {
+  it("does not call the slip empty before it has read it", () => {
+    const html = renderToString(
+      <SlipProvider>
+        <SlipBoard board={{ kind: "loading" }} />
+      </SlipProvider>,
+    );
+    expect(html).toContain("Loading saved picks…");
+    expect(html).not.toContain("Nothing saved yet");
+    seed(casey);
+    renderSlip();
+    expect(screen.queryByText("Loading saved picks…")).toBeNull();
+  });
+
+  it("compares the slip with tonight's board once it loads", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(syntheticSlate()), { status: 200 }));
+    seed(riley);
+    render(
+      <SlipProvider>
+        <SlipPage />
+      </SlipProvider>,
+    );
+    expect(picks()).toHaveLength(1);
+    await waitFor(() => expect(tags(picks()[0])).toEqual(["Line now 7.5", "Read flipped to Under"]));
   });
 
   it("asks crawlers not to index and keeps the mobile tab bar clear of the page", () => {

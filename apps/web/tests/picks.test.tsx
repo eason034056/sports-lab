@@ -131,9 +131,31 @@ describe("the slip button", () => {
     expect(add.textContent).toBe("+ Slip");
     await user.click(add);
     const saved: unknown = JSON.parse(window.localStorage.getItem(SLIP_STORAGE_KEY) ?? "");
-    expect(saved).toMatchObject([{ player: "Drew Lane", lean: "Under", line: 27.5, edge: -5.5, matchup: "DEN @ MIN" }]);
+    expect(saved).toMatchObject([{ player: "Drew Lane", lean: "Under", line: 27.5, edge: -5.5, matchup: "DEN @ MIN", dateEt: "2026-11-10" }]);
     const remove = screen.getByRole("button", { name: "In slip: remove Drew Lane points" });
     expect(remove.textContent).toBe("✓ In slip");
+    await user.click(remove);
+    expect(window.localStorage.getItem(SLIP_STORAGE_KEY)).toBe("[]");
+  });
+
+  it("stays in the slip when the next snapshot posts", () => {
+    window.localStorage.setItem(
+      SLIP_STORAGE_KEY,
+      JSON.stringify([{ propId: "g-1-pts-3h", label: "Drew Lane points", lean: "Over", line: 23.5 }]),
+    );
+    renderBoard(slateWith({ prop_id: "g-1-pts-1h", snapshot_point: "1h" }));
+    expect(screen.getByRole("button", { name: "In slip: remove Drew Lane points" }).textContent).toBe("✓ In slip");
+  });
+
+  it("names the saved side when it is not the side of the read", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(
+      SLIP_STORAGE_KEY,
+      JSON.stringify([{ propId: "prop-0", label: "Drew Lane points", lean: "Under", line: 24.5 }]),
+    );
+    renderBoard(slateWith({}));
+    const remove = screen.getByRole("button", { name: "Under in slip: remove Drew Lane points" });
+    expect(remove.textContent).toBe("✓ Under");
     await user.click(remove);
     expect(window.localStorage.getItem(SLIP_STORAGE_KEY)).toBe("[]");
   });

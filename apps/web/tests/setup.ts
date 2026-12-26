@@ -27,7 +27,7 @@ window.matchMedia = (query: string) =>
   });
 
 // jsdom loads no fonts either.
-Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve() } });
+Object.defineProperty(document, "fonts", { value: { ready: Promise.resolve(), load: async () => [] } });
 
 // jsdom knows <dialog> but cannot open or close one.
 HTMLDialogElement.prototype.showModal = function showModal() {

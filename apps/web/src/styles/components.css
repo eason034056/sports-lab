@@ -43,7 +43,8 @@
   text-align: center;
 }
 
-.state-card h1 {
+.state-card h1,
+.state-card h2 {
   margin: 0;
   font-size: 20px;
   line-height: 1.25;
@@ -56,11 +57,6 @@
   font-size: 14px;
   line-height: 1.5;
   text-wrap: balance;
-}
-
-.muted {
-  color: var(--muted);
-  margin: 0;
 }
 
 .button-accent {
@@ -98,23 +94,6 @@
   background: var(--brand);
   color: var(--surface);
   border-color: var(--brand);
-}
-
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
-.page-head h1 {
-  margin: 0;
-  letter-spacing: -0.03em;
-}
-
-.page-head h1 {
-  font-size: clamp(32px, 5vw, 52px);
-  line-height: 1;
 }
 
 .team {
@@ -200,13 +179,6 @@
 .sample-banner {
   background: var(--tint);
   color: var(--brand);
-}
-
-.pick-meta {
-  display: block;
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
 }
 
 .slip-add {
