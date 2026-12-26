@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from backtest.gate import score_combo
+from backtest.gate import GATE_CI_THRESHOLD, MIN_RECOMMENDATIONS, score_combo
 from backtest.report import (
     SITE_GATE_PATH,
     build_combo_results,
@@ -90,5 +90,7 @@ def test_failed_report_does_not_close_site_markets(tmp_path: Path) -> None:
         encoding="utf-8"
     )
     assert "The Unvalidated label never hides a pick or changes its rank." in method
+    assert f"at least {MIN_RECOMMENDATIONS} picks" in method
+    assert f"beats {GATE_CI_THRESHOLD:.1%}" in method
     score = score_combo(rows)
     assert score.n == 2
