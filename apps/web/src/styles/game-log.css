@@ -234,6 +234,7 @@
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  word-spacing: 0.1em;
 }
 
 .log-stat-over {
@@ -421,6 +422,7 @@
   border-radius: 14px;
   background: var(--panel);
   font-size: 13px;
+  word-spacing: 0.1em;
 }
 
 .log-detail p {
