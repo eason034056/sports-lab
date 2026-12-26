@@ -529,10 +529,11 @@ describe("sections on a phone", () => {
     const user = userEvent.setup();
     renderEvent();
     await user.click(screen.getByRole("tab", { name: "Game log" }));
-    await user.click(screen.getByRole("button", { name: "Last 5" }));
+    await user.click(screen.getByRole("button", { name: "L5" }));
     await user.click(screen.getByRole("tab", { name: "Odds" }));
     await user.click(screen.getByRole("tab", { name: "Game log" }));
-    expect(screen.getAllByTestId("log-row")).toHaveLength(5);
+    expect(screen.getByRole("button", { name: "L5", pressed: true })).toBeTruthy();
+    expect(within(screen.getByRole("radiogroup")).getAllByRole("radio")).toHaveLength(5);
   });
 
   it("offers the same slip buttons in the bar at the bottom, with the player named", async () => {
@@ -584,7 +585,7 @@ describe("event route", () => {
     renderRoute();
     for (const name of ["Casey North", "Riley West"]) {
       await user.click(await screen.findByRole("button", { name: new RegExp(`^${name}`) }));
-      expect(within(section("Game log")).getAllByTestId("log-row"), name).toHaveLength(10);
+      expect(within(section("Game log")).getAllByRole("radio"), name).toHaveLength(10);
     }
   });
 

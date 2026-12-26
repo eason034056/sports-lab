@@ -119,7 +119,8 @@ function l10(player: GamelogPlayer, roster: readonly GamelogPlayer[]): LoggedGam
     games: player.games,
     window: "l10",
     venue: "all",
-    opponent: "BOS",
+    role: "all",
+    opponent: null,
     roster,
     teammates: [],
     teammateMode: "any",
@@ -176,7 +177,8 @@ describe("game log contract with the publisher", () => {
       games: casey.games,
       window: "season" as const,
       venue: "all" as const,
-      opponent: "BOS",
+      role: "all" as const,
+      opponent: null,
       roster: parsed.players,
     };
     const edenOut = filterGameLog({
@@ -225,7 +227,8 @@ describe("game log contract with the publisher", () => {
       games: nolan.games,
       window: "l5",
       venue: "all",
-      opponent: "BOS",
+      role: "all",
+      opponent: null,
       roster: parsed.players,
       teammates: [],
       teammateMode: "any",
@@ -237,7 +240,8 @@ describe("game log contract with the publisher", () => {
       games: nolan.games,
       window: "season",
       venue: "all",
-      opponent: "BOS",
+      role: "all",
+      opponent: null,
       roster: parsed.players,
       teammates: [],
       teammateMode: "any",
@@ -248,27 +252,29 @@ describe("game log contract with the publisher", () => {
       expect(season.map((game) => game.date_et)).not.toContain(date);
     }
 
-    const h2h = filterGameLog({
+    const againstBoston = filterGameLog({
       games: nolan.games,
-      window: "h2h",
+      window: "season",
       venue: "all",
+      role: "all",
       opponent: "BOS",
       roster: parsed.players,
       teammates: [],
       teammateMode: "any",
     });
-    expect(h2h).toHaveLength(2);
-    expect(h2h.map((game) => game.date_et)).toEqual(["2026-11-11", "2026-11-09"]);
-    expect(h2h.some((game) => game.minutes === 0)).toBe(false);
+    expect(againstBoston).toHaveLength(2);
+    expect(againstBoston.map((game) => game.date_et)).toEqual(["2026-11-11", "2026-11-09"]);
+    expect(againstBoston.some((game) => game.minutes === 0)).toBe(false);
     for (const date of expected.dnp_dates) {
-      expect(h2h.map((game) => game.date_et)).not.toContain(date);
+      expect(againstBoston.map((game) => game.date_et)).not.toContain(date);
     }
 
     const nolanOut = filterGameLog({
       games: casey.games,
       window: "season",
       venue: "all",
-      opponent: "BOS",
+      role: "all",
+      opponent: null,
       roster: parsed.players,
       teammates: ["Nolan Peck"],
       teammateMode: "out",
