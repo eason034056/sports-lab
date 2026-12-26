@@ -10,6 +10,7 @@ exit non-zero so the ECS task-failure alert can fire.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import tempfile
 from collections.abc import Callable, Mapping
@@ -78,6 +79,13 @@ def yesterday_et(now: datetime) -> date:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     return now.astimezone(ET).date() - timedelta(days=1)
+
+
+def today_et(now: datetime) -> date:
+    """Return today's America/New_York calendar date."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    return now.astimezone(ET).date()
 
 
 def live_model_count(conn: Any) -> int:
@@ -268,7 +276,12 @@ def _publish_public(
     bucket: str,
     models_bucket: str,
 ) -> int:
-    """Build prediction JSON and team game logs, then upload them."""
+    """Build prediction JSON and team game logs, then upload them.
+
+    Box scores load through ``yesterday_et(now)``. Team files upload under
+    the published ``slate.date_et``, or ``today_et(now)`` when predictions
+    are skipped.
+    """
     from gamelog.build import build_team_log, parse_through
     from gamelog.publish import (
         TEAM_CACHE_CONTROL,
@@ -276,6 +289,7 @@ def _publish_public(
         default_version,
         documents_from,
         dumps,
+        public_gamelog_key,
     )
     from gamelog.query import load_log_rows
     from gamelog.schema import validate_publication
@@ -286,34 +300,72 @@ def _publish_public(
         print(f"publish models_bucket={models_bucket}")
     uploaded = 0
     through = yesterday_et(now)
+    publish_date = today_et(now).isoformat()
     with tempfile.TemporaryDirectory(prefix="sports-lab-publish-") as raw:
         output_dir = Path(raw)
         try:
-            publish_predictions(conn, output_dir, now=now)
+            publication = publish_predictions(conn, output_dir, now=now)
         except ValueError as exc:
             if "no active prediction" not in str(exc):
                 raise
             print(f"publish predictions skipped: {exc}")
         else:
             uploaded += _upload_tree(s3, bucket, output_dir)
+            publish_date = _slate_publish_date(publication, output_dir, now)
     rows = load_log_rows(conn, parse_through(through.isoformat()))
     logs = build_team_log(rows, through)
     documents = documents_from(logs)
     version = default_version(through, now)
     manifest = build_manifest(version, through.isoformat())
     validate_publication(documents, manifest)
-    through_label = through.isoformat()
     for team in NBA_TEAMS:
         s3.put_object(
             Bucket=bucket,
-            Key=f"data/v1/public/gamelog/{through_label}/{team}.json",
+            Key=public_gamelog_key(publish_date, team),
             Body=dumps(documents[team]).encode("utf-8"),
             ContentType="application/json",
             CacheControl=TEAM_CACHE_CONTROL,
         )
         uploaded += 1
-    print(f"publish gamelog through={through_label} version={version} teams={len(documents)}")
+    print(
+        f"publish gamelog through={through.isoformat()} "
+        f"date_et={publish_date} version={version} teams={len(documents)}"
+    )
     return uploaded
+
+
+def _slate_publish_date(publication: Any, output_dir: Path, now: datetime) -> str:
+    """Return the slate date the Event page will request after this publish.
+
+    Prefer ``date_et`` on the written ``latest/slate.json``. That is the
+    document the site loads. ``publish.build._latest_date`` can pick today,
+    the next upcoming slate, or the last remaining slate. Fall back to the
+    publication field, then to ``today_et(now)``.
+    """
+    from_slate = _read_slate_date_et(output_dir)
+    if from_slate is not None:
+        return from_slate
+    date_et = getattr(publication, "date_et", None)
+    if isinstance(date_et, str) and date_et:
+        return date_et
+    return today_et(now).isoformat()
+
+
+def _read_slate_date_et(output_dir: Path) -> str | None:
+    """Read ``date_et`` from the published latest slate, if it is present."""
+    path = output_dir / "data" / "v1" / "public" / "latest" / "slate.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    date_et = payload.get("date_et")
+    if isinstance(date_et, str) and date_et:
+        return date_et
+    return None
 
 
 _IMMUTABLE_GAMES_PREFIX = "data/v1/public/games/"

@@ -36,11 +36,21 @@ from gamelog.teams import NBA_TEAMS
 TEAM_CACHE_CONTROL = "public, max-age=31536000, immutable"
 MANIFEST_CACHE_CONTROL = "public, max-age=60"
 CONTENT_TYPE = "application/json"
+PUBLIC_GAMELOG_PREFIX = "data/v1/public/gamelog"
 _MISSING_MANIFEST = {"NoSuchKey", "404", "NotFound"}
 
 
 class ActiveVersionError(RuntimeError):
     """The version being published is already the live manifest pointer."""
+
+
+def public_gamelog_key(date_et: str, team: str) -> str:
+    """Return the CloudFront object key for one club on a slate date.
+
+    ``date_et`` is the published slate date the Event page requests, not the
+    box-score cutoff. The site fetches ``/{key}``.
+    """
+    return f"{PUBLIC_GAMELOG_PREFIX}/{date_et}/{team}.json"
 
 
 def dumps(payload: Mapping[str, Any]) -> str:
