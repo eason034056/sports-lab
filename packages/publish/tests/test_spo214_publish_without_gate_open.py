@@ -8,7 +8,7 @@ from db.constants import MARKETS, SNAPSHOT_POINTS
 from publish.publish import publish_predictions
 from publish.query import load_active_predictions
 from publish_db import admin_url, conn, migrated_database
-from publish_seed import GAME_ID, NOW, seed_active_slate
+from publish_seed import GAME_ID, NOW, seed_active_slate, seed_gate
 from test_publish_predictions import _public, _read
 
 _FIXTURES = (admin_url, conn, migrated_database)
@@ -27,6 +27,7 @@ def test_active_prediction_query_has_no_gate_open(conn: object) -> None:
 def test_published_props_omit_gate_open_and_keep_every_row(conn: object, tmp_path: Path) -> None:
     """Every stored market and snapshot still publishes. gate.json stays separate."""
     seed_active_slate(conn)
+    seed_gate(conn, decided_at=NOW, passed={("pts", "12h")})
     publish_predictions(conn, tmp_path, now=NOW, version="v1")
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     assert slate["props"]

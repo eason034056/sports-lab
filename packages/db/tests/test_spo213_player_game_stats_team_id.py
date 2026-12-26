@@ -11,7 +11,7 @@ from db.migrate import downgrade, upgrade
 from support import insert_game, insert_player, insert_teams
 
 TIP = datetime(2026, 3, 5, 23, 0, tzinfo=UTC)
-HEAD = "0006_player_game_stats_team_id"
+HEAD = "0007_drop_prediction_gate_open"
 PREVIOUS = "0005_prediction_line_nullable"
 
 

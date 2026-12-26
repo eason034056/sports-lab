@@ -36,7 +36,6 @@ _PROP_FIELDS: dict[str, Any] = {
     "prediction": {"type": "number"},
     "line": _NULLABLE_NUMBER,
     "edge": _NULLABLE_NUMBER,
-    "gate_open": {"type": "boolean"},
     "l10_hits": {"type": "integer", "minimum": 0},
     "l10_pushes": {"type": "integer", "minimum": 0},
     "l10_n": {"type": "integer", "minimum": 0},

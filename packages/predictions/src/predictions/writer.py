@@ -4,11 +4,10 @@
 Features are read as of that instant. The median is the ``odds_median`` row
 for the same snapshot point and current tip when ``available_at <= now`` and
 ``available_at < tip``, including a live stamp a few minutes after the
-scheduled instant. ``gate_open`` records whether ``(market, snapshot_point)``
-passed the gate report. SPO-192 is not available yet, so the flag is false
-unless the caller passes a gate map. The flag does not hide a row and does
-not decide what a publisher shows. There is no ``p_over``. An existing
-primary key is not inserted again. A stored NULL line is filled once, with
+scheduled instant. Gate decisions live in ``market_gate`` and the published
+``gate.json`` file. A prediction row does not store that decision. There is
+no ``p_over``. An existing primary key is not inserted again. A stored NULL
+line is filled once, with
 ``edge`` taken from the stored prediction. A stored line is left as it is.
 Rows are never deleted.
 """
@@ -73,7 +72,7 @@ class _ScoreRow:
 
 _READ_SQL = """
 SELECT game_id, player_id, market, snapshot_point, tip_utc,
-       as_of, model_version, prediction, line, edge, gate_open, status
+       as_of, model_version, prediction, line, edge, status
 FROM prediction_snapshots
 WHERE game_id = %(game_id)s
   AND tip_utc = %(tip)s
@@ -89,7 +88,6 @@ def write_snapshot_predictions(
     *,
     now: datetime,
     store: Any,
-    gate: Mapping[tuple[str, str], bool] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Insert predictions for one game at ``snapshot_point``.
 
@@ -107,8 +105,7 @@ def write_snapshot_predictions(
     is used. A market with neither raises ``NoLiveModelError`` and this
     call writes nothing.
 
-    ``gate`` maps ``(market, snapshot_point)`` to a bool. A missing key is
-    false. ``store`` is the artifact store ``load_registered_model`` reads.
+    ``store`` is the artifact store ``load_registered_model`` reads.
 
     The line is the median for this snapshot point and tip with
     ``available_at <= now`` and ``available_at < tip``. On a rerun, a NULL
@@ -118,7 +115,6 @@ def write_snapshot_predictions(
     """
     point = _require_point(snapshot_point)
     now_utc = _require_aware(now, "now")
-    _require_gate(gate)
     game_key = int(game_id)
     with conn.transaction():
         game = _lock_game(conn, game_key)
@@ -140,7 +136,6 @@ def write_snapshot_predictions(
                 now_utc,
                 versions,
                 store,
-                gate,
                 loaded,
             )
     return _read_rows(conn, game_key, tip, points)
@@ -154,7 +149,6 @@ def _write_point(
     now: datetime,
     versions: Mapping[tuple[str, str], str],
     store: Any,
-    gate: Mapping[tuple[str, str], bool] | None,
     loaded: dict[str, Any],
 ) -> None:
     as_of = target_at(snapshot_point, tip)
@@ -211,7 +205,6 @@ def _write_point(
                 )
             )
         predictions = model.predict(score_rows)
-        opened = _gate_open(gate, market, snapshot_point)
         for score_row, prediction in zip(score_rows, predictions, strict=True):
             _insert_prediction(
                 conn,
@@ -221,7 +214,6 @@ def _write_point(
                 model_version=version,
                 prediction=float(prediction),
                 line=lines.get((score_row.player_id, market)),
-                gate_open=opened,
             )
     _fill_null_lines(conn, game_id, snapshot_point, tip, lines)
 
@@ -235,7 +227,6 @@ def _insert_prediction(
     model_version: str,
     prediction: float,
     line: Decimal | None,
-    gate_open: bool,
 ) -> None:
     if not math.isfinite(prediction):
         raise ValueError("prediction is not finite")
@@ -251,11 +242,11 @@ def _insert_prediction(
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc,
-            as_of, model_version, prediction, line, edge, gate_open, status
+            as_of, model_version, prediction, line, edge, status
         ) VALUES (
             %(game_id)s, %(player_id)s, %(market)s, %(snapshot_point)s, %(tip)s,
             %(as_of)s, %(model_version)s, %(prediction)s, %(line)s, %(edge)s,
-            %(gate_open)s, 'active'
+            'active'
         )
         ON CONFLICT (game_id, player_id, market, snapshot_point, tip_utc)
         DO NOTHING
@@ -271,7 +262,6 @@ def _insert_prediction(
             "prediction": prediction,
             "line": stored_line,
             "edge": edge,
-            "gate_open": gate_open,
         },
     )
 
@@ -513,31 +503,6 @@ def _read_rows(
         {"game_id": game_id, "tip": tip, "points": list(points)},
     ).fetchall()
     return tuple(dict(row) for row in rows)
-
-
-def _gate_open(
-    gate: Mapping[tuple[str, str], bool] | None,
-    market: str,
-    snapshot_point: str,
-) -> bool:
-    if not gate or (market, snapshot_point) not in gate:
-        return False
-    return bool(gate[(market, snapshot_point)])
-
-
-def _require_gate(gate: Mapping[tuple[str, str], bool] | None) -> None:
-    if gate is None:
-        return
-    for key, value in gate.items():
-        if (
-            not isinstance(key, tuple)
-            or len(key) != 2
-            or key[0] not in MARKETS
-            or key[1] not in SNAPSHOT_POINTS
-        ):
-            raise ValueError("gate keys must be (market, snapshot_point)")
-        if type(value) is not bool:
-            raise ValueError("gate values must be bool")
 
 
 def _require_point(snapshot_point: str) -> str:

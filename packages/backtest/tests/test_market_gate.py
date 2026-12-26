@@ -1,4 +1,4 @@
-"""Writing market_gate rows does not flip prediction_snapshots.gate_open."""
+"""Writing market_gate rows leaves stored prediction snapshots unchanged."""
 
 from __future__ import annotations
 
@@ -47,17 +47,19 @@ def _seed_snapshot(conn: object) -> None:
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
-            model_version, prediction, line, edge, gate_open, status
+            model_version, prediction, line, edge, status
         ) VALUES (
             11, 101, 'pts', '12h', %s, %s,
-            'gate-model', 28.0, 27.5, 0.5, false, 'active'
+            'gate-model', 28.0, 27.5, 0.5, 'active'
         )
         """,
         (tip, tip.replace(hour=12)),
     )
 
 
-def test_market_gate_write_leaves_snapshot_gate_open_false(conn: object, tmp_path: Path) -> None:
+def test_market_gate_write_leaves_snapshot_prediction_unchanged(
+    conn: object, tmp_path: Path
+) -> None:
     _seed_snapshot(conn)
     results = build_combo_results(many_hits(3))
     decided = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
@@ -83,6 +85,7 @@ def test_market_gate_write_leaves_snapshot_gate_open_false(conn: object, tmp_pat
     assert pts["n"] == 3
     assert pts["passed"] is False
     snapshot = conn.execute(  # type: ignore[attr-defined]
-        "SELECT gate_open FROM prediction_snapshots WHERE game_id = 11"
+        "SELECT prediction, status FROM prediction_snapshots WHERE game_id = 11"
     ).fetchone()
-    assert snapshot["gate_open"] is False
+    assert snapshot["prediction"] == 28.0
+    assert snapshot["status"] == "active"

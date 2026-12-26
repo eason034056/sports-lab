@@ -847,10 +847,10 @@ def test_prediction_snapshots_reject_non_finite_numbers(conn: object) -> None:
             """
             INSERT INTO prediction_snapshots (
                 game_id, player_id, market, snapshot_point, tip_utc, as_of,
-                model_version, prediction, line, edge, gate_open, status
+                model_version, prediction, line, edge, status
             ) VALUES (
                 100, 10, 'pts', '12h', %s, %s,
-                'pts-v1', 'NaN', 25.5, 'Infinity', TRUE, 'active'
+                'pts-v1', 'NaN', 25.5, 'Infinity', 'active'
             )
             """,
             (TIP, TIP),
@@ -870,10 +870,10 @@ def _insert_prediction(
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
-            model_version, prediction, line, edge, gate_open, status
+            model_version, prediction, line, edge, status
         ) VALUES (
             100, %s, %s, %s, %s, %s,
-            %s, 26, 25.5, 0.5, TRUE, 'active'
+            %s, 26, 25.5, 0.5, 'active'
         )
         """,
         (player_id, market, snapshot_point, tip, tip, model_version),
@@ -1015,9 +1015,9 @@ def _seed_every_table(url: str) -> None:
             """
             INSERT INTO prediction_snapshots (
                 game_id, player_id, market, snapshot_point, tip_utc, as_of,
-                model_version, prediction, line, edge, gate_open, status
+                model_version, prediction, line, edge, status
             ) VALUES (
-                100, 10, 'pts', '12h', %s, %s, 'pts-v1', 26, 25.5, 0.5, TRUE, 'superseded'
+                100, 10, 'pts', '12h', %s, %s, 'pts-v1', 26, 25.5, 0.5, 'superseded'
             )
             """,
             (TIP, TIP),

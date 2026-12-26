@@ -197,7 +197,6 @@ def _prop_and_form(
         "prediction": json_number(float(row["prediction"])),
         "line": None if line is None else json_number(line),
         "edge": None if edge is None else json_number(edge),
-        "gate_open": bool(row["gate_open"]),
         "l10_hits": form_row["l10_hits"],
         "l10_pushes": form_row["l10_pushes"],
         "l10_n": form_row["l10_n"],

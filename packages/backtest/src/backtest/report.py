@@ -4,8 +4,7 @@ The JSON file matches ``gateReportSchema`` in ``apps/web/src/lib/schema.ts``:
 40 cells with ``market``, ``snapshot_point``, ``passed``, ``n``, and
 ``hit_rate``. Extra evidence (MAE, CLV, counts) goes in a sibling file named
 by ``evidence_uri``. Writing these files does not publish
-``/data/v1/public/gate.json`` and does not change
-``prediction_snapshots.gate_open``. The site keeps every market open.
+``/data/v1/public/gate.json``. The site keeps every market open.
 """
 
 from __future__ import annotations
@@ -166,7 +165,7 @@ def write_market_gate(
     decided_at: datetime,
     evidence_uri: str,
 ) -> int:
-    """Insert one ``market_gate`` row per combo. Snapshot ``gate_open`` is left alone."""
+    """Insert one ``market_gate`` row per combo."""
     written = 0
     for item in results:
         conn.execute(  # type: ignore[attr-defined]

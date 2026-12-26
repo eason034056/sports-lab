@@ -141,8 +141,8 @@ def seed_prediction(
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc, as_of,
-            model_version, prediction, line, edge, gate_open, status
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false, %s)
+            model_version, prediction, line, edge, status
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             game_id,

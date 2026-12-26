@@ -364,10 +364,10 @@ def test_refresh_does_not_write_market_gate_or_rerun_holdout(conn: object, tmp_p
     assert after["n"] == before["n"]
     assert holdout_after["n"] == holdout_before["n"]
     snapshot = conn.execute(
-        "SELECT gate_open FROM prediction_snapshots WHERE game_id = %s",
+        "SELECT prediction, status FROM prediction_snapshots WHERE game_id = %s",
         (GAME_ID,),
     ).fetchone()
-    assert snapshot["gate_open"] is False
+    assert snapshot["status"] == "active"
     public = REPO / "apps" / "web" / "public" / "data" / "v1" / "public" / "gate.json"
     assert not public.exists()
 

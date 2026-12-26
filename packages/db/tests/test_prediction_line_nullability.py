@@ -23,7 +23,7 @@ def _error_text(exc: BaseException) -> str:
     return "\n".join(parts)
 
 
-HEAD = "0006_player_game_stats_team_id"
+HEAD = "0007_drop_prediction_gate_open"
 PREVIOUS = "0004_bdl_opening_props"
 
 
@@ -65,10 +65,10 @@ def _insert_prediction(conn: object, *, line: object, edge: object) -> None:
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc,
-            as_of, model_version, prediction, line, edge, gate_open, status
+            as_of, model_version, prediction, line, edge, status
         ) VALUES (
             100, 10, 'pts', '12h', %(tip)s,
-            %(tip)s, 'pts-v1', 20.0, %(line)s, %(edge)s, FALSE, 'active'
+            %(tip)s, 'pts-v1', 20.0, %(line)s, %(edge)s, 'active'
         )
         """,
         {"tip": TIP, "line": line, "edge": edge},
@@ -110,10 +110,10 @@ def test_line_and_edge_are_nullable_together(empty_database: str) -> None:
                     """
                     INSERT INTO prediction_snapshots (
                         game_id, player_id, market, snapshot_point, tip_utc,
-                        as_of, model_version, prediction, line, edge, gate_open, status
+                        as_of, model_version, prediction, line, edge, status
                     ) VALUES (
                         100, 14, 'pts', '12h', %(tip)s,
-                        %(tip)s, 'pts-v1', 20.0, 'NaN'::numeric, 0, FALSE, 'active'
+                        %(tip)s, 'pts-v1', 20.0, 'NaN'::numeric, 0, 'active'
                     )
                     """,
                     {"tip": TIP},
@@ -127,10 +127,10 @@ def _insert_prediction_player(conn: object, *, player_id: int, line: object, edg
         """
         INSERT INTO prediction_snapshots (
             game_id, player_id, market, snapshot_point, tip_utc,
-            as_of, model_version, prediction, line, edge, gate_open, status
+            as_of, model_version, prediction, line, edge, status
         ) VALUES (
             100, %(player_id)s, 'pts', '6h', %(tip)s,
-            %(tip)s, 'pts-v1', 21.0, %(line)s, %(edge)s, FALSE, 'active'
+            %(tip)s, 'pts-v1', 21.0, %(line)s, %(edge)s, 'active'
         )
         """,
         {"player_id": player_id, "tip": TIP, "line": line, "edge": edge},
