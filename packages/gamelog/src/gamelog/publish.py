@@ -35,12 +35,23 @@ from gamelog.teams import NBA_TEAMS
 
 TEAM_CACHE_CONTROL = "public, max-age=31536000, immutable"
 MANIFEST_CACHE_CONTROL = "public, max-age=60"
+LATEST_CACHE_CONTROL = "public, max-age=60"
 CONTENT_TYPE = "application/json"
+PUBLIC_GAMELOG_PREFIX = "data/v1/public/latest/gamelog"
 _MISSING_MANIFEST = {"NoSuchKey", "404", "NotFound"}
 
 
 class ActiveVersionError(RuntimeError):
     """The version being published is already the live manifest pointer."""
+
+
+def public_gamelog_key(team: str) -> str:
+    """Return the CloudFront object key for one club's latest game log.
+
+    The key has no date segment. The site fetches ``/{key}``, the same
+    mutable ``latest/`` pattern as ``latest/slate.json``.
+    """
+    return f"{PUBLIC_GAMELOG_PREFIX}/{team}.json"
 
 
 def dumps(payload: Mapping[str, Any]) -> str:

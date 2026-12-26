@@ -1,6 +1,5 @@
 import type { MarketId, SnapshotPoint } from "./schema";
 
-const DATE_ET = /^\d{4}-\d{2}-\d{2}$/;
 const GAME_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TEAM = /^[A-Z]{2,4}$/;
 
@@ -31,12 +30,9 @@ export function gatePath(): string {
   return "/data/v1/public/gate.json";
 }
 
-export function gamelogPath(through: string, team: string): string {
-  if (!DATE_ET.test(through)) {
-    throw new Error(`invalid slate date: ${through}`);
-  }
+export function gamelogPath(team: string): string {
   if (!TEAM.test(team)) {
     throw new Error(`invalid team: ${team}`);
   }
-  return `/data/v1/public/gamelog/${through}/${team}.json`;
+  return `/data/v1/public/latest/gamelog/${team}.json`;
 }

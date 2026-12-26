@@ -106,13 +106,14 @@ export async function loadBoard(): Promise<Loaded<Board>> {
 }
 
 export async function loadGamelog(
-  through: string,
   team: string,
   fetchImpl: JsonFetch = defaultFetch,
 ): Promise<Loaded<Gamelog>> {
-  const sample = await loadSample((fixtures) => fixtures.syntheticGamelog(through, team));
+  const sample = await loadSample((fixtures) =>
+    fixtures.syntheticGamelog(fixtures.syntheticSlate().date_et, team),
+  );
   if (sample) {
     return sample;
   }
-  return loadPublished(gamelogPath(through, team), gamelogSchema, fetchImpl);
+  return loadPublished(gamelogPath(team), gamelogSchema, fetchImpl);
 }

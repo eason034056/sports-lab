@@ -18,6 +18,7 @@ from gamelog.teams import NBA_TEAMS
 from ingest.bdl_client import BdlError
 from injury_pdf import PdfRow, build_injury_pdf
 
+LATEST_GAMELOG_CACHE_CONTROL = "public, max-age=60"
 TIP = datetime(2026, 1, 15, 17, 0, tzinfo=UTC)
 NOW = datetime(2026, 1, 15, 5, 0, tzinfo=UTC)
 POINT = "12h"
@@ -38,7 +39,7 @@ PDF = build_injury_pdf(
 )
 INJURY_KEY = "nba/injury-reports/2026/01/15/Injury-Report_2026-01-15_12_00AM.pdf"
 PREDICTION_FILES: dict[str, bytes] = {
-    "data/v1/public/latest/slate.json": b'{"slate":"latest"}\n',
+    "data/v1/public/latest/slate.json": b'{"slate":"latest","date_et":"2026-01-15"}\n',
     "data/v1/public/latest/games/7001/12h.json": b'{"game":"latest"}\n',
     "data/v1/public/slates/2026-01-15.json": b'{"slate":"day"}\n',
     "data/v1/public/games/7001/12h.json": b'{"game":"immutable"}\n',
@@ -393,7 +394,7 @@ def test_happy_path_archives_injuries_infers_and_publishes(
     assert written == [(GAME_ID, POINT)]
     public_keys = {str(call["Key"]) for call in s3.puts if call.get("Bucket") == "public-bucket"}
     expected = set(PREDICTION_FILES) | {
-        f"data/v1/public/gamelog/2026-01-14/{team}.json" for team in NBA_TEAMS
+        f"data/v1/public/latest/gamelog/{team}.json" for team in NBA_TEAMS
     }
     assert expected <= public_keys
     game_puts = [
@@ -413,9 +414,10 @@ def test_happy_path_archives_injuries_infers_and_publishes(
         if str(call["Key"]) in mutable:
             assert "IfNoneMatch" not in call
     for team in NBA_TEAMS:
-        key = f"data/v1/public/gamelog/2026-01-14/{team}.json"
+        key = f"data/v1/public/latest/gamelog/{team}.json"
         call = next(item for item in s3.puts if item["Key"] == key)
-        assert call["CacheControl"] == TEAM_CACHE_CONTROL
+        assert call["CacheControl"] == LATEST_GAMELOG_CACHE_CONTROL
+        assert call["CacheControl"] != TEAM_CACHE_CONTROL
     assert all(not str(call["Key"]).startswith("gamelog/") for call in s3.puts)
 
 

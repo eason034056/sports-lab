@@ -58,9 +58,9 @@ function publishedJson(pathname: string, { slate, gate, gamelog }: Published): u
   if (game) {
     return syntheticGamePoint(game[1] ?? "", snapshotPointSchema.parse(game[2]), slate);
   }
-  const log = /^gamelog\/([^/]+)\/([^/]+)\.json$/.exec(pathname);
+  const log = /^latest\/gamelog\/([^/]+)\.json$/.exec(pathname);
   if (log) {
-    return gamelog(log[1] ?? "", log[2] ?? "");
+    return gamelog(slate.date_et, log[1] ?? "");
   }
   return null;
 }
