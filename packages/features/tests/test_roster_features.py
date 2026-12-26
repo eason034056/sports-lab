@@ -53,10 +53,9 @@ def _insert_slate(conn: object, *, line_at: datetime) -> None:
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
             pts, reb, ast, fg3m, stl, blk, available_at
-        ) VALUES (
-            1, 10, %(game_date)s, TRUE, 30,
-            10, 4, 3, 1, 1, 0, %(stamp)s
-        )
+        ) VALUES
+            (1, 10, %(game_date)s, TRUE, 30, 10, 4, 3, 1, 1, 0, %(stamp)s),
+            (1, 11, %(game_date)s, TRUE, 28, 8, 3, 2, 1, 0, 0, %(stamp)s)
         """,
         {"game_date": game_date, "stamp": VISIBLE},
     )

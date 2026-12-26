@@ -110,9 +110,10 @@ def _seed(conn: object) -> None:
             report_id, team_id, player_raw, player_id, status, reason, match_method
         ) VALUES
             (%s, 1, 'Home Mate', 12, 'Out', 'rest', 'exact'),
+            (%s, 1, 'Home Star', 10, 'Available', 'listed', 'exact'),
             (%s, 1, 'Home Star', 10, 'Out', 'ankle', 'exact')
         """,
-        (early_id, late_id),
+        (early_id, early_id, late_id),
     )
     # A later game and box that must stay invisible to earlier cutoffs.
     _insert_game(conn, 50, TIP_A - timedelta(days=1), LATE_GAME_STAMP)
@@ -237,7 +238,8 @@ def test_batched_cutoffs_keep_later_rows_invisible(conn: object) -> None:
     assert len(early) == 1
     assert len(late) == 1
     # Player 10's only prior box is restamped after the 12h cutoff, so that
-    # cutoff stays cold. The later stamped game 50 must stay hidden, and the
+    # cutoff stays cold. The early report still lists player 10, so the player
+    # remains a candidate. The later stamped game 50 must stay hidden, and the
     # late injury report must stay hidden there too.
     assert early[0].features["player_games_played"] == 0.0
     assert early[0].features["player_target_mean_5"] == 0.0
