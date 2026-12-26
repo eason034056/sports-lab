@@ -87,11 +87,12 @@ async function drawImage(card: ShareCard): Promise<File> {
   }
   context.scale(SCALE, SCALE);
   drawCard(context, card);
-  const image = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, PNG));
-  if (!image) {
+  // Chrome encodes toBlob when it is idle, which can take seconds on a busy phone. This encodes now.
+  const [, base64] = canvas.toDataURL(PNG).split(",");
+  if (!base64) {
     throw new Error("this browser could not encode the image");
   }
-  return new File([image], SHARE_FILE_NAME, { type: PNG });
+  return new File([Uint8Array.from(atob(base64), (byte) => byte.charCodeAt(0))], SHARE_FILE_NAME, { type: PNG });
 }
 
 export async function downloadImage(card: ShareCard): Promise<void> {

@@ -29,7 +29,7 @@ function status(): string | null {
   return screen.getByRole("status").textContent;
 }
 
-function stubBrowser({ blob = new Blob(["png"], { type: PNG }) as Blob | null, share = async () => undefined } = {}): void {
+function stubBrowser({ image = `data:${PNG};base64,${btoa("png")}`, share = async () => undefined } = {}): void {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () =>
       new Proxy({} as Record<string | symbol, unknown>, {
@@ -37,7 +37,7 @@ function stubBrowser({ blob = new Blob(["png"], { type: PNG }) as Blob | null, s
           target[key] ?? (key === "fillText" ? (text: string) => drawn.push(text) : () => undefined),
       }) as unknown as CanvasRenderingContext2D,
   );
-  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(blob));
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(image);
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
     downloads.push({ name: this.download, href: this.href });
   });
@@ -135,7 +135,8 @@ describe("the share card image", () => {
     stubBrowser();
     render(<SharePanel card={CARD} />);
     await user.click(button("Copy image"));
-    expect((await clipboard[0]?.[PNG])?.type).toBe(PNG);
+    const image = await clipboard[0]?.[PNG];
+    expect([image?.type, image?.size]).toEqual([PNG, "png".length]);
     expect(status()).toBe("Image copied.");
   });
 
@@ -183,7 +184,7 @@ describe("the share card image", () => {
 
   it("says so when the browser cannot draw it", async () => {
     const user = userEvent.setup();
-    stubBrowser({ blob: null });
+    stubBrowser({ image: "data:," });
     render(<SharePanel card={CARD} />);
     await user.click(button("Download PNG"));
     expect(downloads).toEqual([]);
