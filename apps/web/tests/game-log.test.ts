@@ -293,7 +293,7 @@ describe("teammates", () => {
       games: minutes.map((played, index) => ({ ...row(`2026-11-0${index + 1}`, 10), minutes: played })),
     };
   }
-  const roster = [person("Me", [30, 30]), person("Bench", [5, 0]), person("Star", [36, 34]), person("Never", [0, 0]), person("Also", [2, 3])];
+  const roster = [person("Me", [30, 30]), person("Bench", [5, 0]), person("Star", [36, 34]), person("Never", [0, 0]), person("Also", [2, 4])];
 
   it("puts the ones who play most first and leaves out the ones who never played", () => {
     expect(rankTeammates(roster, "Me")).toEqual(["Star", "Also", "Bench"]);

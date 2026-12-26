@@ -29,12 +29,12 @@ function loggedGame(index: number, points: number, facts: Partial<LoggedGame> = 
 /** A Knicks log. Each teammate is given by the games they missed. */
 function knicks({
   games = POINTS.map((points, index) => loggedGame(index, points)),
-  missed = { "Eden Brooks": [9, 11], "Micah Lang": [11] },
+  missed = { "Micah Lang": [11], "Eden Brooks": [9, 11] },
 }: { games?: LoggedGame[]; missed?: Record<string, number[]> } = {}): Gamelog {
   const teammates = Object.entries(missed).map(([player, dates], rank) => ({
     player,
     position: "F",
-    games: games.map((game, index) => ({ ...game, minutes: dates.includes(index) ? 0 : 30 - rank })),
+    games: games.map((game, index) => ({ ...game, minutes: dates.includes(index) ? 0 : 30 - 2 * rank })),
   }));
   return gamelogSchema.parse({
     sample: true,
@@ -205,7 +205,9 @@ describe("teammates", () => {
     await userEvent.click(within(log()).getByRole("button", { name: "Eden Brooks" }));
     await press("Range", "L5");
     await userEvent.click(screen.getByRole("button", { name: /^Riley West/ }));
-    expect(note()).toBe("points · 10 games");
+    expect(pressed("Range")).toEqual(["L10"]);
+    expect(pressed("Teammate status")).toEqual(["Any"]);
+    expect(bars()).toHaveLength(10);
     expect(within(log()).getByRole("button", { name: "Parker Ellis", pressed: false })).toBeTruthy();
   });
 });
@@ -295,7 +297,7 @@ describe("the line", () => {
 describe("one game", () => {
   it("shows the latest game until another is chosen", async () => {
     showLog();
-    expect(detail()).toBe("Oct 22 @ ORL33Over41 min · Starter · Did not play: Eden Brooks, Micah Lang");
+    expect(detail()).toBe("Oct 22 @ ORL33Over41 min · Starter · Did not play: Micah Lang, Eden Brooks");
     await userEvent.click(within(log()).getByRole("radio", { name: "Oct 14 @ BOS, 10 PTS, under" }));
     expect(detail()).toBe("Oct 14 @ BOS10Under33 min · Starter · Full roster");
   });

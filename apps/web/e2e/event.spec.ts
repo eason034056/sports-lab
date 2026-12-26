@@ -37,27 +37,28 @@ async function scrollToEnd(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 }
 
+function onPhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) <= 800;
+}
+
 /** Open the game log's tab where the page has tabs. */
 async function openLog(page: Page): Promise<Locator> {
-  const tab = page.getByRole("tab", { name: "Game log" });
-  if (await tab.isVisible()) {
-    await tab.click();
+  if (onPhone(page)) {
+    await page.getByRole("tab", { name: "Game log" }).click();
   }
   return page.getByTestId("event-log");
 }
 
 /** Reach the filters that a phone keeps in a sheet. */
 async function openFilters(page: Page): Promise<void> {
-  const button = page.getByRole("button", { name: /^Filters/ });
-  if (await button.isVisible()) {
-    await button.click();
+  if (onPhone(page)) {
+    await page.getByRole("button", { name: /^Filters/ }).click();
   }
 }
 
 async function closeFilters(page: Page): Promise<void> {
-  const button = page.getByRole("button", { name: /^Show \d+ games?$/ });
-  if (await button.isVisible()) {
-    await button.click();
+  if (onPhone(page)) {
+    await page.getByRole("button", { name: /^Show \d+ games?$/ }).click();
   }
 }
 
@@ -97,7 +98,7 @@ test("matches the approved game log on a phone", async ({ page }, { project }) =
   await expect(page).toHaveScreenshot("log.png");
 });
 
-test("matches the approved filtered game log", async ({ page }) => {
+test("matches the approved filtered game log", async ({ page }, { project }) => {
   await publishBoard(page);
   await openPage(page, CASEY);
   const log = await openLog(page);
@@ -109,14 +110,16 @@ test("matches the approved filtered game log", async ({ page }) => {
   await closeFilters(page);
   await log.getByText("View as table").click();
   await expectAccessible(page);
+  await showWholePage(page, Number(project.name));
   await expect(log).toHaveScreenshot("log-filtered.png");
 });
 
-test("matches the approved game log without a posted line", async ({ page }) => {
+test("matches the approved game log without a posted line", async ({ page }, { project }) => {
   await publishBoard(page);
   await openPage(page, CASEY.replace("pts", "fg3m"));
   const log = await openLog(page);
   await expectAccessible(page);
+  await showWholePage(page, Number(project.name));
   await expect(log).toHaveScreenshot("log-no-line.png");
 });
 
@@ -131,14 +134,14 @@ test("matches the approved filter sheet", async ({ page }, { project }) => {
   await expect(page).toHaveScreenshot("log-sheet.png");
 });
 
-test("keeps a whole season readable at every width", async ({ page }, { project }) => {
-  test.skip(project.name !== "1280", "this test sets its own widths");
-  await publishBoard(page, { gamelog: fullSeason });
-  await openPage(page, CASEY);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const log = await openLog(page);
-  for (const [range, filtered] of [["L10", false], ["L20", false], ["Season", false], ["Season", true]] as const) {
+for (const [range, filtered] of [["L10", false], ["L20", false], ["Season", false], ["Season", true]] as const) {
+  const shown = filtered ? `${range} with long filters` : range;
+  test(`keeps a full game log readable at every width: ${shown}`, async ({ page }, { project }) => {
+    test.skip(project.name !== "1280", "this test sets its own widths");
+    await publishBoard(page, { gamelog: fullSeason });
+    await openPage(page, CASEY);
     await page.setViewportSize({ width: 390, height: 844 });
+    const log = await openLog(page);
     await log.getByRole("button", { name: range }).click();
     if (filtered) {
       await log.getByRole("button", { name: "Raise line" }).click();
@@ -154,13 +157,13 @@ test("keeps a whole season readable at every width", async ({ page }, { project 
     }
     for (const width of [...PHONE_WIDTHS, ...DESKTOP_WIDTHS]) {
       await page.setViewportSize({ width, height: 844 });
-      const where = `${range}${filtered ? ", filtered" : ""} at ${width}px`;
+      await expect(page.getByRole("tablist")).toHaveCount(onPhone(page) ? 1 : 0);
+      const where = `${width}px wide`;
       await openFilters(page);
       const filters = ["h3", ".field-label", ".segments button", ".chip", ".log-hint"];
-      const area = width > 800 ? ".event-log" : ".log-sheet";
-      expect(await collisions(page, area, filters), `filters, ${where}`).toEqual([]);
+      expect(await collisions(page, onPhone(page) ? ".log-sheet-filters" : ".event-log", filters), `filters, ${where}`).toEqual([]);
       await closeFilters(page);
-      const parts = ["h2", ".log-note", ".log-reset", "output", ".log-value", ".log-opponent", ".log-stat > *", ".log-detail p", ".log-legend li"];
+      const parts = ["h2", ".log-note", ".log-reset", ".log-line-field .field-label", "output", ".line-reset", ".log-value", ".log-opponent", ".log-stat > *", ".log-detail p", ".log-legend li"];
       expect(await collisions(page, ".event-log", parts), where).toEqual([]);
       const plot = await log.getByRole("radiogroup").boundingBox();
       const boxes = await log.locator(".log-bar").evaluateAll((bars) => bars.map((bar) => bar.getBoundingClientRect().toJSON()));
@@ -172,7 +175,26 @@ test("keeps a whole season readable at every width", async ({ page }, { project 
         .evaluateAll((labels) => labels.filter((label) => label.scrollWidth > label.clientWidth + 1 && label.clientWidth > 0).map((label) => label.textContent));
       expect(cut, where).toEqual([]);
     }
-  }
+  });
+}
+
+test("keeps the number centered between the line buttons on a phone", async ({ page }, { project }) => {
+  test.skip(project.name !== "390", "wide screens put the reset beside the number");
+  await publishBoard(page);
+  await openPage(page, CASEY);
+  const log = await openLog(page);
+  const offCenter = (): Promise<number> =>
+    log.locator(".line-stepper").evaluate((stepper) => {
+      const middle = (element: Element | null): number => {
+        const box = element?.getBoundingClientRect();
+        return box ? box.left + box.width / 2 : NaN;
+      };
+      return Math.abs(middle(stepper) - middle(stepper.querySelector("output")));
+    });
+  expect(await offCenter()).toBeLessThanOrEqual(1);
+  await log.getByRole("button", { name: "Raise line" }).click();
+  await expect(log.getByRole("button", { name: "Reset line" })).toBeVisible();
+  expect(await offCenter()).toBeLessThanOrEqual(1);
 });
 
 test("chooses a game with a tap anywhere in its column", async ({ page }) => {
@@ -344,7 +366,7 @@ test("keeps the choices in reach while the page scrolls", async ({ page }, { pro
   for (const height of [500, 844]) {
     await page.setViewportSize({ width: 1280, height });
     await scrollToEnd(page);
-    await page.getByRole("heading", { name: "Sportsbook prices" }).scrollIntoViewIfNeeded();
+    await page.getByRole("heading", { name: "Sportsbook prices" }).evaluate((title) => title.scrollIntoView({ block: "center" }));
     await expect(page.getByRole("button", { name: "PTS" })).toBeInViewport({ ratio: 1 });
     await card(page, "Alexander Kingsley-Rowan 1").focus();
     await expect(card(page, "Alexander Kingsley-Rowan 1")).toBeInViewport({ ratio: 1 });

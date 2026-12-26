@@ -4,23 +4,39 @@ import { isCalendarDate, type Gamelog, type MarketId } from "./schema";
 export type GamelogPlayer = Gamelog["players"][number];
 export type LoggedGame = GamelogPlayer["games"][number];
 
-export const LOG_WINDOWS = ["l5", "l10", "l20", "season", "h2h"] as const;
+export const LOG_WINDOWS = ["l5", "l10", "l20", "season"] as const;
 export type LogWindow = (typeof LOG_WINDOWS)[number];
 
 export const VENUE_FILTERS = ["all", "home", "away"] as const;
 export type VenueFilter = (typeof VENUE_FILTERS)[number];
 
+export const ROLE_FILTERS = ["all", "starter", "bench"] as const;
+export type RoleFilter = (typeof ROLE_FILTERS)[number];
+
 export const TEAMMATE_MODES = ["any", "played", "out"] as const;
 export type TeammateMode = (typeof TEAMMATE_MODES)[number];
 
-export type GameLogFilter = {
-  games: readonly LoggedGame[];
+export type LogChoices = {
   window: LogWindow;
   venue: VenueFilter;
-  opponent: string;
-  roster: readonly GamelogPlayer[];
+  role: RoleFilter;
+  opponent: string | null;
   teammates: readonly string[];
   teammateMode: TeammateMode;
+};
+
+export const DEFAULT_CHOICES: LogChoices = {
+  window: "l10",
+  venue: "all",
+  role: "all",
+  opponent: null,
+  teammates: [],
+  teammateMode: "any",
+};
+
+export type GameLogFilter = LogChoices & {
+  games: readonly LoggedGame[];
+  roster: readonly GamelogPlayer[];
 };
 
 export type LogSide = "over" | "under" | "push";
@@ -47,15 +63,12 @@ function byNewest(left: LoggedGame, right: LoggedGame): number {
   return left.date_et < right.date_et ? 1 : -1;
 }
 
-function applyWindow(games: readonly LoggedGame[], window: LogWindow, opponent: string): LoggedGame[] {
+function applyWindow(games: readonly LoggedGame[], window: LogWindow): LoggedGame[] {
   // Every window counts played games only. minutes === 0 stays on the
   // published roster so playedOn can still see a teammate DNP.
   const played = [...games].filter((game) => game.minutes > 0).sort(byNewest);
   if (window === "season") {
     return played;
-  }
-  if (window === "h2h") {
-    return played.filter((game) => game.opponent === opponent);
   }
   return played.slice(0, WINDOW_SIZE[window]);
 }
@@ -68,6 +81,14 @@ function applyVenue(games: readonly LoggedGame[], venue: VenueFilter): LoggedGam
     return games.filter((game) => !game.home);
   }
   return [...games];
+}
+
+/** `starter` is null when no lineup was recorded. That is not a bench game. */
+function applyRole(games: readonly LoggedGame[], role: RoleFilter): LoggedGame[] {
+  if (role === "all") {
+    return [...games];
+  }
+  return games.filter((game) => game.starter === (role === "starter"));
 }
 
 function playedOn(player: GamelogPlayer, dateEt: string): boolean {
@@ -101,9 +122,9 @@ function applyTeammates(
 }
 
 export function filterGameLog(filter: GameLogFilter): LoggedGame[] {
-  const windowed = applyWindow(filter.games, filter.window, filter.opponent);
-  const placed = applyVenue(windowed, filter.venue);
-  return applyTeammates(placed, filter.roster, filter.teammates, filter.teammateMode);
+  const placed = applyVenue(applyWindow(filter.games, filter.window), filter.venue);
+  const faced = placed.filter((game) => filter.opponent === null || game.opponent === filter.opponent);
+  return applyTeammates(applyRole(faced, filter.role), filter.roster, filter.teammates, filter.teammateMode);
 }
 
 export function chronological(games: readonly LoggedGame[]): LoggedGame[] {
@@ -159,10 +180,79 @@ export function summarizeGames(games: readonly LoggedGame[], market: MarketId, l
   };
 }
 
-export function dnpTeammates(roster: readonly GamelogPlayer[], player: string, dateEt: string): string[] {
+/** Teammates who have played this season, the ones with the most minutes first. */
+export function rankTeammates(roster: readonly GamelogPlayer[], player: string): string[] {
   return roster
-    .filter((mate) => mate.player !== player && !playedOn(mate, dateEt))
-    .map((mate) => mate.player);
+    .filter((mate) => mate.player !== player)
+    .map((mate) => ({ name: mate.player, minutes: mate.games.reduce((total, game) => total + game.minutes, 0) }))
+    .filter(({ minutes }) => minutes > 0)
+    .sort((left, right) => right.minutes - left.minutes)
+    .map(({ name }) => name);
+}
+
+export function missedGames(
+  roster: readonly GamelogPlayer[],
+  teammate: string,
+  games: readonly LoggedGame[],
+): number {
+  return games.filter((game) => !teammatePlayed(roster, teammate, game.date_et)).length;
+}
+
+export function opponentsFaced(games: readonly LoggedGame[]): string[] {
+  return [...new Set(games.filter((game) => game.minutes > 0).map((game) => game.opponent))].sort();
+}
+
+/** One short label for each filter that hides games. The window is not one of them. */
+export function activeFilters(choices: LogChoices): string[] {
+  const { venue, role, opponent, teammates, teammateMode } = choices;
+  const labels: string[] = [];
+  if (venue !== "all") {
+    labels.push(venue === "home" ? "Home" : "Away");
+  }
+  if (role !== "all") {
+    labels.push(role === "starter" ? "Starter" : "Bench");
+  }
+  if (opponent !== null) {
+    labels.push(`vs ${opponent}`);
+  }
+  if (teammates.length > 0 && teammateMode !== "any") {
+    const names = teammates.length > 2 ? `${teammates.length} teammates` : teammates.join(" + ");
+    labels.push(`${names} ${teammateMode === "out" ? "out" : "playing"}`);
+  }
+  return labels;
+}
+
+const LINE_STEP = 0.5;
+
+/** Without a posted line, start at the half point closest to the projection. */
+export function lineToStart(line: number | null, prediction: number): number {
+  return line ?? Math.floor(prediction) + LINE_STEP;
+}
+
+export function moveLine(line: number, direction: "up" | "down"): number {
+  return Math.max(LINE_STEP, direction === "up" ? line + LINE_STEP : line - LINE_STEP);
+}
+
+export type ChartScale = {
+  top: number;
+  ticks: { value: number; labelled: boolean }[];
+};
+
+const HEADROOM = 1.15;
+const TICK_STEPS = [1, 2, 5, 10, 20];
+const MOST_INTERVALS = 4;
+
+/** Closer to the line than this share of the chart, a tick label would sit under the line's label. */
+const LABEL_CLEARANCE = 0.08;
+
+export function chartScale(values: readonly number[], line: number): ChartScale {
+  const top = Math.max(1, line, ...values) * HEADROOM;
+  const step = TICK_STEPS.find((size) => top / size <= MOST_INTERVALS) ?? 20;
+  const ticks = Array.from({ length: Math.floor(top / step) + 1 }, (_, index) => {
+    const value = index * step;
+    return { value, labelled: Math.abs(value - line) / top >= LABEL_CLEARANCE };
+  });
+  return { top, ticks };
 }
 
 export function formatHitRate(hits: number, total: number): string {
@@ -183,14 +273,6 @@ export function formatLogDate(dateEt: string): string {
     day: "numeric",
     timeZone: "America/New_York",
   }).format(date);
-}
-
-export function formatLogTick(dateEt: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateEt);
-  if (!match) {
-    return dateEt;
-  }
-  return `${Number(match[2])}/${Number(match[3])}`;
 }
 
 export function formatMatchup(home: boolean, opponent: string): string {

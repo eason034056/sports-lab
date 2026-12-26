@@ -107,28 +107,6 @@
   align-items: center;
 }
 
-.lean-pill {
-  font-weight: 700;
-  border-radius: 999px;
-  padding: 4px 9px;
-  font-size: 12px;
-}
-
-.lean-over {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.lean-under {
-  background: var(--against-tint);
-  color: #8E2C50;
-}
-
-.lean-push {
-  background: #F1F0F3;
-  color: var(--muted);
-}
-
 .page-head h1 {
   margin: 0;
   letter-spacing: -0.03em;

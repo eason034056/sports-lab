@@ -142,18 +142,18 @@ describe("newest snapshot", () => {
 
   it("says nothing about a missing player when the link names none", () => {
     renderEvent();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/^No points pick/)).toBeNull();
   });
 
   it("says so when a link names a player who is no longer listed", async () => {
     const user = userEvent.setup();
     renderEvent({ gameId: "syn-cle-orl", initialPlayer: "Morgan Peak" });
-    const notice = screen.getByRole("status");
-    expect(notice.textContent).toBe("No points pick for that player in the latest update. Showing Alexander Kingsley-Rowan.");
+    const notice = "No points pick for that player in the latest update. Showing Alexander Kingsley-Rowan.";
+    expect(screen.getAllByRole("status").map((status) => status.textContent)).toContain(notice);
     expect(players()).not.toContain("Morgan Peak");
     expect(read().textContent).not.toContain("Morgan Peak");
     await user.click(screen.getByRole("button", { name: /^Jordan Hale/ }));
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/^No points pick/)).toBeNull();
   });
 });
 
