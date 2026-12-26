@@ -52,12 +52,14 @@ function stubBrowser({ blob = new Blob(["png"], { type: PNG }) as Blob | null, s
   );
   vi.stubGlobal(
     "navigator",
-    Object.assign(Object.create(navigator) as Navigator, {
-      clipboard: { write: async () => undefined },
-      canShare: () => true,
-      share: async ({ files }: { files: File[] }) => {
-        await share();
-        shared.push(...files);
+    Object.create(navigator, {
+      clipboard: { value: { write: async () => undefined } },
+      canShare: { value: () => true },
+      share: {
+        value: async ({ files }: { files: File[] }) => {
+          await share();
+          shared.push(...files);
+        },
       },
     }),
   );

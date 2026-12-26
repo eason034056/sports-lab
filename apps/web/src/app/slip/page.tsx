@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 
-import { SlipBoard } from "../../components/slip-page";
+import { SlipPage } from "../../components/slip-page";
 
-export default function SlipPage(): ReactElement {
-  return <SlipBoard />;
+export default function SlipRoute(): ReactElement {
+  return <SlipPage />;
 }

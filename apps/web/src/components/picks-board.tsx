@@ -17,7 +17,8 @@ import { eventHref } from "../lib/paths";
 import { foldName } from "../lib/player-names";
 import { propText, toRead } from "../lib/reads";
 import { positionSchema, type Game, type GateReport, type MarketId, type Position, type Prop, type Slate } from "../lib/schema";
-import { buildSlipItem, useSlip } from "../lib/slip";
+import { useSlip } from "../lib/slip";
+import { sideOf, slipItem } from "../lib/slip-types";
 import { BoardStamp } from "./board-stamp";
 import { Chip, MarketChips } from "./chips";
 import { UnvalidatedTag } from "./unvalidated-tag";
@@ -93,6 +94,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
               prop={prop}
               rank={index + 1}
               game={slate.games.find((game) => game.game_id === prop.game_id)}
+              dateEt={slate.date_et}
               gate={gate}
               linkRef={index === TOP_PICKS ? firstHidden : undefined}
             />
@@ -167,19 +169,23 @@ function PickRow({
   prop,
   rank,
   game,
+  dateEt,
   gate,
   linkRef,
 }: {
   prop: Prop;
   rank: number;
   game: Game | undefined;
+  dateEt: string;
   gate: GateReport | null;
   linkRef: Ref<HTMLAnchorElement> | undefined;
 }): ReactElement {
   const slip = useSlip();
-  const saved = slip.has(prop.prop_id);
+  const saved = slip.find(prop.prop_id);
   const state = lineState(prop);
   const read = toRead(prop);
+  const otherSide = read && saved?.lean && sideOf(saved.lean) !== read.side ? saved.lean : null;
+  const who = `${prop.player} ${MARKET_LABELS[prop.market]}`;
   const lastTen = read ? lastTenForSide(prop, read.side) : null;
   const text = propText(prop);
   return (
@@ -207,34 +213,23 @@ function PickRow({
           <span>Edge</span> <b>{formatEdge(state.edge)}</b>
         </p>
       ) : null}
-      {read || saved ? (
+      {saved ? (
         <button
           type="button"
-          className={saved ? "slip-add slip-add-on" : "slip-add"}
-          aria-label={
-            saved
-              ? `In slip: remove ${prop.player} ${MARKET_LABELS[prop.market]}`
-              : `Add ${prop.player} ${MARKET_LABELS[prop.market]} to slip`
-          }
-          onClick={() =>
-            slip.toggle(
-              buildSlipItem({
-                propId: prop.prop_id,
-                player: prop.player,
-                market: prop.market,
-                point: prop.snapshot_point,
-                prediction: prop.prediction,
-                team: prop.team,
-                gameId: prop.game_id,
-                line: read?.line ?? null,
-                edge: read?.edge ?? null,
-                lean: read?.side ?? null,
-                matchup: game ? `${game.away_abbr} @ ${game.home_abbr}` : undefined,
-              }),
-            )
-          }
+          className="slip-add slip-add-on"
+          aria-label={`${otherSide ? `${otherSide} in slip` : "In slip"}: remove ${who}`}
+          onClick={() => slip.remove(prop.prop_id)}
         >
-          {saved ? "✓ In slip" : "+ Slip"}
+          {`✓ ${otherSide ?? "In slip"}`}
+        </button>
+      ) : read ? (
+        <button
+          type="button"
+          className="slip-add"
+          aria-label={`Add ${who} to slip`}
+          onClick={() => slip.save(slipItem(read, read.side, game, dateEt))}
+        >
+          + Slip
         </button>
       ) : null}
     </li>

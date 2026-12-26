@@ -20,6 +20,7 @@ const VERDICTS = {
 export function EventRead({
   prop,
   game,
+  dateEt,
   gate,
   books,
   season,
@@ -27,6 +28,7 @@ export function EventRead({
 }: {
   prop: Prop;
   game: Game;
+  dateEt: string;
   gate: GateReport | null;
   books: readonly BookQuote[];
   season: readonly LoggedGame[];
@@ -48,7 +50,7 @@ export function EventRead({
         <p className="read-summary">{read ? agreement(signals) : waitingText(prop)}</p>
         {read ? <Edge read={read} /> : null}
         <div className="read-actions">
-          <SlipActions prop={prop} game={game} />
+          <SlipActions prop={prop} game={game} dateEt={dateEt} />
         </div>
       </div>
       {signals.length > 0 ? (

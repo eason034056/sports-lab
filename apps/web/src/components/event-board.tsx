@@ -68,6 +68,7 @@ export function EventBoard({
                     <EventRead
                       prop={prop}
                       game={game}
+                      dateEt={slate.date_et}
                       gate={gate}
                       books={books}
                       season={roster.find((person) => person.player === prop.player)?.games ?? []}
@@ -102,7 +103,7 @@ export function EventBoard({
               </p>
             )}
           </div>
-          {prop ? <SlipBar prop={prop} game={game} /> : null}
+          {prop ? <SlipBar prop={prop} game={game} dateEt={slate.date_et} /> : null}
         </div>
       )}
     </div>

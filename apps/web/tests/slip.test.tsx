@@ -117,7 +117,7 @@ describe("a saved pick", () => {
     seed(casey);
     renderSlip();
     const [pick] = picks();
-    expect(pick?.textContent).toBe("NYKCasey NorthOver 26.5 pointsBOS @ NYK · 7:30 PM · Details+4.5Edge×");
+    expect(pick?.textContent).toBe("NYKCasey NorthOver 26.5 pointsBOS @ NYK · 7:30 PM · Details+4.5 Edge×");
     expect(tags(pick)).toEqual([]);
   });
 
@@ -157,8 +157,8 @@ describe("a saved pick", () => {
     renderSlip();
     const [pick] = picks();
     expect(pick?.textContent).toContain("Under 26.5 points");
-    expect(pick?.textContent).toContain("—Edge");
-    expect(pick?.textContent).not.toContain("4.5Edge");
+    expect(pick?.textContent).toContain("— Edge");
+    expect(pick?.textContent).not.toContain("4.5 Edge");
     expect(tags(pick)).toEqual(["Against our read"]);
     expect(shareCard().textContent).toContain("Under 26.5 points");
     expect(shareCard().textContent).not.toMatch(/Edge|4\.5/);
@@ -190,7 +190,7 @@ describe("a saved pick", () => {
     seed(labelOnly);
     renderSlip();
     const [pick] = picks();
-    expect(pick?.textContent).toBe("Jordan Hale threesNot on tonight's board—Edge×");
+    expect(pick?.textContent).toBe("Jordan Hale threesNot on tonight's board— Edge×");
     expect(within(shareCard()).getByText("Jordan Hale threes")).toBeTruthy();
   });
 });

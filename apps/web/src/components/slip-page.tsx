@@ -1,178 +1,178 @@
 "use client";
 
-import { useEffect, useState, type ReactElement } from "react";
+import { Fragment, useRef, type ReactElement } from "react";
+import { flushSync } from "react-dom";
 
-import { downloadSharePng, SHARE_FOOTER, SHARE_TITLE, type ShareCardModel } from "../lib/share-card";
-import type { SlipItem } from "../lib/slip-types";
-import { useSlip } from "../lib/slip";
-import {
-  formatShareDate,
-  sharePicks,
-  slipDetail,
-  slipEdge,
-  slipEventHref,
-  slipPlayer,
-  slipPrediction,
-  slipSummary,
-} from "../lib/slip-view";
+import { formatGameDay } from "../lib/derive";
+import { loadLatestSlate, type Loaded } from "../lib/load-public";
+import type { Slate } from "../lib/schema";
+import { useSlip, type SlipItem } from "../lib/slip";
+import { propsOnBoard, slipChanges, type SlipChange } from "../lib/slip-changes";
+import { slipEdge, slipHref, slipPlayer, slipTags, slipText, toShareCard } from "../lib/slip-view";
+import { useLoad } from "../lib/use-load";
+import { SharePanel } from "./share-panel";
 
-export function SlipBoard(): ReactElement {
+type Board = Loaded<Slate> | { kind: "loading" };
+
+export function SlipPage(): ReactElement {
+  const { view } = useLoad(loadLatestSlate);
+  return <SlipBoard board={view} />;
+}
+
+/** The slip opens without the board. It only cannot say what changed. */
+export function SlipBoard({ board }: { board: Board }): ReactElement {
   const slip = useSlip();
+  const page = useRef<HTMLDivElement>(null);
+  const slate = board.kind === "ready" ? board.value : null;
+  const onBoard = slate ? propsOnBoard(slate) : null;
+  const picks = slip.items.map((item) => ({
+    item,
+    changes: onBoard ? slipChanges(item, onBoard.get(item.propId)) : [],
+  }));
+
+  /** The button that was pressed is gone, so a keyboard visitor needs a new place to stand. */
+  function edit(change: () => void, position: number): void {
+    flushSync(change);
+    const buttons = page.current?.querySelectorAll<HTMLElement>(".slip-remove") ?? [];
+    const next = buttons[Math.min(position, buttons.length - 1)] ?? page.current?.querySelector<HTMLElement>("h2");
+    next?.focus();
+  }
+
   return (
-    <section className="slip-page">
-      <header className="page-head">
-        <div>
-          <h1>Bet Slip</h1>
-          <p className="muted">Your saved picks for tonight.</p>
-        </div>
+    <div ref={page} className="slip">
+      <header className="slip-head">
+        <h1>Bet Slip</h1>
+        <p>Your saved picks for tonight.</p>
       </header>
       {!slip.ready ? <p className="loading">Loading saved picks…</p> : null}
-      {slip.ready && slip.items.length === 0 ? <EmptySlip /> : null}
-      {slip.ready && slip.items.length > 0 ? (
-        <FilledSlip items={slip.items} onRemove={slip.remove} onClear={slip.clear} />
+      {slip.ready && picks.length === 0 ? <EmptySlip /> : null}
+      {picks.length > 0 ? (
+        <div className="slip-layout">
+          <div className="slip-main">
+            <ul className="slip-list">
+              {picks.map(({ item, changes }, index) => (
+                <SlipPick
+                  key={item.propId}
+                  item={item}
+                  changes={changes}
+                  board={board}
+                  onRemove={() => edit(() => slip.remove(item.propId), index)}
+                />
+              ))}
+            </ul>
+            <button type="button" className="slip-clear" onClick={() => edit(slip.clear, 0)}>
+              Clear all
+            </button>
+            <p className="slip-note">
+              Each pick keeps the line and edge from when you saved it. Edge is our projection minus the line.
+            </p>
+          </div>
+          <div className="slip-side">
+            <SlipSummary
+              items={slip.items}
+              moved={onBoard ? picks.filter(({ changes }) => changes.some(({ kind }) => kind === "line-moved")).length : null}
+            />
+            <SharePanel card={toShareCard(slip.items, slate)} />
+          </div>
+        </div>
       ) : null}
-    </section>
+    </div>
   );
 }
 
 function EmptySlip(): ReactElement {
   return (
-    <div className="slip-empty">
-      <h2>Nothing saved yet</h2>
-      <p>Open Daily Picks and save a player stat. It stays on this device until you remove it.</p>
+    <section className="state-card">
+      <h2 tabIndex={-1}>Nothing saved yet</h2>
+      <p>Add picks from Daily Picks or any game page. They'll collect here for review and sharing.</p>
       <a className="pill-cta" href="/picks/">
         Browse Daily Picks
       </a>
-    </div>
+    </section>
   );
 }
 
-function FilledSlip({
-  items,
+function SlipPick({
+  item,
+  changes,
+  board,
   onRemove,
-  onClear,
 }: {
-  items: readonly SlipItem[];
-  onRemove: (propId: string) => void;
-  onClear: () => void;
+  item: SlipItem;
+  changes: readonly SlipChange[];
+  board: Board;
+  onRemove: () => void;
 }): ReactElement {
-  const summary = slipSummary(items);
-  const [dateLabel, setDateLabel] = useState("Tonight");
-  const [exportNote, setExportNote] = useState<{ kind: "saved" | "failed"; message: string } | null>(null);
-
-  useEffect(() => {
-    setDateLabel(formatShareDate(new Date()));
-  }, []);
-
-  const card: ShareCardModel = { dateLabel, picks: sharePicks(items) };
-  const average =
-    summary.averageAbsoluteEdge === null ? "—" : summary.averageAbsoluteEdge.toFixed(1);
-
+  const player = slipPlayer(item);
+  const text = slipText(item);
+  const name = [player, text].filter(Boolean).join(" ");
+  const tags = slipTags(item, changes);
   return (
-    <div className="slip-layout">
-      <div className="slip-list-col">
-        <div className="slip-list">
-          {items.map((item) => (
-            <SlipCard key={item.propId} item={item} onRemove={onRemove} />
+    <li className="slip-pick" data-testid="slip-pick">
+      {item.team ? <span className="team-badge">{item.team}</span> : null}
+      <div className="slip-what">
+        <p className="slip-player">{player}</p>
+        {text ? <p className="slip-text">{text}</p> : null}
+        <SlipGame item={item} board={board} name={name} />
+      </div>
+      {tags.length > 0 ? (
+        <div className="slip-tags">
+          {tags.map((tag) => (
+            <span key={tag} className="tag">
+              {tag}
+            </span>
           ))}
         </div>
-        <button type="button" className="slip-clear" onClick={onClear}>
-          Clear all
-        </button>
-      </div>
-      <aside className="slip-side">
-        <section className="slip-summary" aria-label="Slip summary">
-          <SummaryStat label="Picks" value={String(summary.count)} />
-          <SummaryStat label="Avg |edge|" value={average} />
-          <SummaryStat label="Over / Under" value={`${summary.over} / ${summary.under}`} />
-        </section>
-        <SharePreview card={card} />
-        <button
-          type="button"
-          className="pill-cta"
-          onClick={() => {
-            const saved = downloadSharePng(card);
-            setExportNote(
-              saved === "saved"
-                ? { kind: "saved", message: "Share card downloaded." }
-                : { kind: "failed", message: "The share card could not be saved in this browser." },
-            );
-          }}
-        >
-          Download PNG
-        </button>
-        {exportNote ? (
-          <p className={exportNote.kind === "saved" ? "slip-export-ok" : "slip-export-error"} role="status">
-            {exportNote.message}
-          </p>
-        ) : null}
-      </aside>
-    </div>
-  );
-}
-
-function SlipCard({ item, onRemove }: { item: SlipItem; onRemove: (propId: string) => void }): ReactElement {
-  const player = slipPlayer(item);
-  const href = slipEventHref(item);
-  const detail = slipDetail(item);
-  const prediction = slipPrediction(item);
-  const edge = slipEdge(item);
-  const edgeClass = item.lean === "Under" ? "slip-mono edge-under" : "slip-mono edge-over";
-  return (
-    <article className="slip-card">
-      <div className="slip-card-main">
-        {item.team ? <span className="team-badge">{item.team}</span> : null}
-        <div className="slip-card-copy">
-          {href ? <a href={href}>{player}</a> : <strong>{player}</strong>}
-          {detail ? <p className="slip-detail">{detail}</p> : null}
-          {item.matchup ? <p className="pick-meta">{item.matchup}</p> : null}
-        </div>
-      </div>
-      <div className="slip-stats">
-        <div>
-          <span className="eyebrow">Prediction</span>
-          <span className="slip-mono">{prediction ?? "—"}</span>
-        </div>
-        <div>
-          <span className="eyebrow">Edge</span>
-          <span className={edge ? edgeClass : "slip-mono"}>{edge ?? "—"}</span>
-        </div>
-      </div>
-      <button type="button" className="slip-remove" aria-label={`Remove ${player}`} onClick={() => onRemove(item.propId)}>
+      ) : null}
+      <p className="slip-edge">
+        <b>{slipEdge(item) ?? "—"}</b> <span>Edge</span>
+      </p>
+      <button type="button" className="slip-remove" aria-label={`Remove ${name}`} onClick={onRemove}>
         ×
       </button>
-    </article>
+    </li>
   );
 }
 
-function SummaryStat({ label, value }: { label: string; value: string }): ReactElement {
+function SlipGame({ item, board, name }: { item: SlipItem; board: Board; name: string }): ReactElement | null {
+  const game = board.kind === "ready" ? board.value.games.find(({ game_id }) => game_id === item.gameId) : undefined;
+  const day = item.dateEt && board.kind !== "loading" ? formatGameDay(item.dateEt) : undefined;
+  const facts = [item.matchup, game?.tip_et ?? day].filter((fact) => fact !== undefined);
+  const href = board.kind === "ready" && !game ? null : slipHref(item);
+  if (facts.length === 0 && !href) {
+    return null;
+  }
   return (
-    <div className="slip-stat">
-      <span className="eyebrow">{label}</span>
-      <p className="slip-stat-value">{value}</p>
-    </div>
+    <p className="slip-game">
+      {facts.map((fact, index) => (
+        <Fragment key={fact}>
+          {index > 0 ? " · " : null}
+          <span>{fact}</span>
+        </Fragment>
+      ))}
+      {facts.length > 0 && href ? " · " : null}
+      {href ? (
+        <a href={href} aria-label={`Details: ${name}`}>
+          Details
+        </a>
+      ) : null}
+    </p>
   );
 }
 
-function SharePreview({ card }: { card: ShareCardModel }): ReactElement {
+function SlipSummary({ items, moved }: { items: readonly SlipItem[]; moved: number | null }): ReactElement {
+  const count = (lean: SlipItem["lean"]): number => items.filter((item) => item.lean === lean).length;
   return (
-    <section className="share-card" aria-label="Share card preview">
-      <div>
-        <h2>{SHARE_TITLE}</h2>
-        <p className="share-date">{card.dateLabel}</p>
-      </div>
-      <div className="share-picks">
-        {card.picks.map((pick, index) => (
-          <div key={`${pick.player}-${pick.detail}-${index}`} className="share-pick">
-            <div className="share-pick-copy">
-              <p className="share-player">{pick.player}</p>
-              {pick.detail ? <p className="share-detail">{pick.detail}</p> : null}
-            </div>
-            {pick.stat ? <p className="share-stat">{pick.stat}</p> : null}
-          </div>
-        ))}
-      </div>
-      <p className="share-foot">{SHARE_FOOTER}</p>
+    <section className="slip-summary" aria-label="Slip summary">
+      <p>
+        <b>{items.length}</b> {items.length === 1 ? "pick" : "picks"}
+      </p>
+      <p>
+        <b>{`${count("Over")} / ${count("Under")}`}</b> over / under
+      </p>
+      <p>
+        <b>{moved ?? "—"}</b> {moved === 1 ? "line moved" : "lines moved"}
+      </p>
     </section>
   );
 }
