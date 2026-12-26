@@ -29,7 +29,16 @@ function status(): string | null {
   return screen.getByRole("status").textContent;
 }
 
-function stubBrowser({ image = `data:${PNG};base64,${btoa("png")}`, share = async () => undefined } = {}): void {
+/** jsdom's Blob has no text(). */
+function readText(blob: Blob): Promise<unknown> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.readAsText(blob);
+  });
+}
+
+function stubBrowser({ encode = (type = "") => `data:${type};base64,${btoa(`a ${type}`)}`, share = async () => undefined } = {}): void {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () =>
       new Proxy({} as Record<string | symbol, unknown>, {
@@ -37,7 +46,7 @@ function stubBrowser({ image = `data:${PNG};base64,${btoa("png")}`, share = asyn
           target[key] ?? (key === "fillText" ? (text: string) => drawn.push(text) : () => undefined),
       }) as unknown as CanvasRenderingContext2D,
   );
-  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(image);
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(encode);
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
     downloads.push({ name: this.download, href: this.href });
   });
@@ -135,8 +144,8 @@ describe("the share card image", () => {
     stubBrowser();
     render(<SharePanel card={CARD} />);
     await user.click(button("Copy image"));
-    const image = await clipboard[0]?.[PNG];
-    expect([image?.type, image?.size]).toEqual([PNG, "png".length]);
+    const image = (await clipboard[0]?.[PNG]) ?? new Blob();
+    expect([image.type, await readText(image)]).toEqual([PNG, `a ${PNG}`]);
     expect(status()).toBe("Image copied.");
   });
 
@@ -184,7 +193,7 @@ describe("the share card image", () => {
 
   it("says so when the browser cannot draw it", async () => {
     const user = userEvent.setup();
-    stubBrowser({ image: "data:," });
+    stubBrowser({ encode: () => "data:," });
     render(<SharePanel card={CARD} />);
     await user.click(button("Download PNG"));
     expect(downloads).toEqual([]);
