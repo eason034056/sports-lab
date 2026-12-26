@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -92,6 +92,8 @@ describe("the games shown", () => {
     await press("Venue", "All");
     await press("Role", "Bench");
     expect(note()).toBe("points · 1 game · Bench · vs BOS");
+    await userEvent.selectOptions(within(log()).getByRole("combobox", { name: "Opponent" }), "All opponents");
+    expect(note()).toBe("points · 3 games · Bench");
   });
 
   it("offers tonight's opponent first, and only opponents already faced", () => {
@@ -127,6 +129,24 @@ describe("the games shown", () => {
     expect(pressed("Teammate status")).toEqual(["Any"]);
     expect(within(log()).queryByRole("button", { name: "Reset filters" })).toBeNull();
     expect(document.activeElement?.textContent).toBe("points · 5 games");
+  });
+
+  it("offers a reset for a filter, a moved line, or a teammate alone", async () => {
+    showLog();
+    const reset = (): HTMLElement | null => within(log()).queryByRole("button", { name: "Reset filters" });
+    for (const change of [
+      () => press("Venue", "Home"),
+      () => press("Line", "Raise line"),
+      async () => {
+        await userEvent.click(within(log()).getByRole("button", { name: "Eden Brooks" }));
+        await press("Teammate status", "Any");
+      },
+    ]) {
+      await change();
+      expect(reset()).toBeTruthy();
+      await userEvent.click(reset()!);
+      expect(reset()).toBeNull();
+    }
   });
 
   it("separates a missing log from a filter that matches nothing", async () => {
@@ -177,6 +197,18 @@ describe("teammates", () => {
     await userEvent.click(within(log()).getByRole("button", { name: "Micah Lang" }));
     expect(pressed("Teammate status")).toEqual(["Any"]);
     expect(status()).toEqual([true, true, true]);
+    expect(within(log()).queryByRole("button", { name: "More teammates" })).toBeNull();
+  });
+
+  it("counts more than two chosen teammates instead of naming them", async () => {
+    showLog(knicks({ missed: { Ann: [11], Bo: [11], Cy: [11] } }));
+    for (const name of ["Ann", "Bo", "Cy"]) {
+      await userEvent.click(within(log()).getByRole("button", { name }));
+    }
+    expect(note()).toBe("points · 1 game · 3 teammates out");
+    expect(log().textContent).toContain("Games where none of the 3 played");
+    await press("Teammate status", "Playing");
+    expect(log().textContent).toContain("Games where all 3 played");
   });
 
   it("lists eight, and keeps a chosen one in view", async () => {
@@ -187,7 +219,8 @@ describe("teammates", () => {
         .getAllByRole("button")
         .map((button) => button.textContent);
     expect(listed()).toEqual([...names.slice(0, 8), "More"]);
-    await userEvent.click(within(log()).getByRole("button", { name: "More teammates" }));
+    await userEvent.click(within(log()).getByRole("button", { name: "More teammates", expanded: false }));
+    expect(within(log()).getByRole("button", { name: "Less teammates", expanded: true })).toBeTruthy();
     expect(listed()).toEqual([...names, "Less"]);
     await userEvent.click(within(log()).getByRole("button", { name: "Mate 10" }));
     await userEvent.click(within(log()).getByRole("button", { name: "Less teammates" }));
@@ -246,6 +279,11 @@ describe("the line", () => {
 
   it("counts a game exactly on the line as a push", async () => {
     showLog();
+    const legend = (): (string | null)[] =>
+      within(within(log()).getByRole("list", { name: "Chart colors" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    expect(legend()).toEqual(["Over", "Under", "Line"]);
     await press("Line", "Lower line");
     expect(note()).toBe("points · 10 games · 1 push");
     expect(cards().slice(0, 2)).toEqual([
@@ -254,6 +292,7 @@ describe("the line", () => {
     ]);
     await userEvent.click(within(log()).getByRole("radio", { name: /, 26 PTS/ }));
     expect(detail()).toContain("Push");
+    expect(legend()).toEqual(["Over", "Under", "Push", "Line"]);
   });
 
   it("stops at 0.5", async () => {
@@ -286,6 +325,7 @@ describe("the line", () => {
     ]);
     const sides = (): (string | undefined)[] => bars().map((bar) => bar.dataset.side);
     expect(new Set(sides())).toEqual(new Set(["none"]));
+    expect(chosen()).toBe("Oct 22 @ ORL, 2 3PM");
     expect(detail()).not.toMatch(/Over|Under/);
     expect(within(log()).queryByText("Under")).toBeNull();
     await press("Line", "Lower line");
@@ -300,6 +340,12 @@ describe("one game", () => {
     expect(detail()).toBe("Oct 22 @ ORL33Over41 min · Starter · Did not play: Micah Lang, Eden Brooks");
     await userEvent.click(within(log()).getByRole("radio", { name: "Oct 14 @ BOS, 10 PTS, under" }));
     expect(detail()).toBe("Oct 14 @ BOS10Under33 min · Starter · Full roster");
+  });
+
+  it("chooses a game without a pointer over it, as a screen reader does", () => {
+    showLog();
+    fireEvent.click(bars()[1]!);
+    expect(chosen()).toContain("Oct 14");
   });
 
   it("follows the pointer", async () => {
@@ -328,6 +374,15 @@ describe("one game", () => {
       expect(document.activeElement?.getAttribute("aria-label"), key).toBe(chosen());
     }
     expect(bars().filter((bar) => bar.tabIndex === 0)).toHaveLength(1);
+  });
+
+  it("does not scroll the page from the first or last game", () => {
+    showLog();
+    const scrolls = (key: string): boolean => fireEvent.keyDown(bars().at(-1)!, { key });
+    expect(scrolls("ArrowDown")).toBe(false);
+    expect(scrolls("Home")).toBe(false);
+    expect(scrolls("ArrowUp")).toBe(false);
+    expect(scrolls("PageDown")).toBe(true);
   });
 
   it("stays chosen while the filters still show it", async () => {
@@ -397,6 +452,18 @@ describe("the chart", () => {
   });
 });
 
+describe("the axis", () => {
+  it("leaves out a number that the line's label would cover", async () => {
+    showLog(knicks({ games: [loggedGame(1, 20), loggedGame(2, 30)] }));
+    const numbers = (): (string | null)[] =>
+      [...log().querySelectorAll(".log-tick")].map((tick) => tick.textContent).filter(Boolean);
+    expect(numbers()).toEqual(["0", "10", "20", "30"]);
+    await press("Line", "Raise line");
+    await press("Line", "Raise line");
+    expect(numbers()).toEqual(["0", "10", "20"]);
+  });
+});
+
 describe("the table", () => {
   const rows = (): string[][] =>
     within(within(log()).getByRole("table"))
@@ -456,6 +523,7 @@ describe("filters on a phone", () => {
     await press("Venue", "Away");
     await userEvent.click(within(sheet()).getByRole("button", { name: /^Eden Brooks/ }));
     expect(button().textContent).toBe("Filters · 2");
+    expect(within(log()).queryByRole("button", { name: "Reset filters" })).toBeNull();
     await userEvent.click(within(sheet()).getByRole("button", { name: "Show 2 games" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(button());

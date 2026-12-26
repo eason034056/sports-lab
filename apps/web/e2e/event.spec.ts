@@ -109,6 +109,8 @@ test("matches the approved filtered game log", async ({ page }, { project }) => 
   await page.getByRole("button", { name: "Playing" }).click();
   await closeFilters(page);
   await log.getByText("View as table").click();
+  const table = log.getByRole("region", { name: "Game log table" });
+  expect(await table.evaluate((area) => area.scrollWidth - area.clientWidth), "columns cut off").toBe(0);
   await expectAccessible(page);
   await showWholePage(page, Number(project.name));
   await expect(log).toHaveScreenshot("log-filtered.png");
@@ -225,7 +227,12 @@ test("keeps the filter sheet in charge until it closes", async ({ page }, { proj
     expect(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement?.closest("dialog"))).toBe(true);
   }
   expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
-  await expect(page.getByRole("button", { name: /^Show \d+ games$/ })).toBeInViewport({ ratio: 1 });
+  const show = page.getByRole("button", { name: /^Show \d+ games$/ });
+  await expect(show).toBeInViewport({ ratio: 1 });
+  const hint = sheet.getByText("Pick teammates, then Playing or Out");
+  await hint.scrollIntoViewIfNeeded();
+  const hintBox = await hint.boundingBox();
+  expect((hintBox?.y ?? 0) + (hintBox?.height ?? 0)).toBeLessThanOrEqual((await show.boundingBox())?.y ?? 0);
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
   await expect(button).toBeFocused();
@@ -291,7 +298,7 @@ test("keeps 1.5 from looking like 15", async ({ page }) => {
 });
 
 test("gives every decimal on the page room for its point", async ({ page }) => {
-  await publishBoard(page);
+  await publishBoard(page, { gamelog: fullSeason });
   for (const market of ["pts", "fg3m"]) {
     await openPage(page, `/event/?gameId=syn-bos-nyk&market=${market}&player=Casey+North`);
     await expect(page.locator(".read-summary")).toHaveText(market === "pts" ? /signals agree/ : /We project 3.5 threes/);

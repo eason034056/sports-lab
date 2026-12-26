@@ -30,6 +30,7 @@ export function fullSeason(through: string, team: string): Gamelog {
   }
   const games = Array.from({ length: 82 }, (_, index) => ({
     ...last,
+    minutes: 34.5,
     date_et: new Date(Date.UTC(2026, 10, 9 - index * 2)).toISOString().slice(0, 10),
     opponent: ["BOS", "ATL", "OKC", "MIN"][index % 4] ?? "BOS",
     home: index % 3 === 0,
