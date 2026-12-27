@@ -94,9 +94,18 @@ test("opens the exact player and market from anywhere on a pick", async ({ page 
   const pick = page.getByTestId("pick-row").filter({ hasText: "Taylor Moss" });
   const box = await pick.boundingBox();
   await pick.click({ position: { x: (box?.width ?? 0) / 2, y: (box?.height ?? 0) - 4 } });
-  await expect(page).toHaveURL("/event/?gameId=syn-sas-dal&market=stl&player=Taylor+Moss");
+  await expect(page).toHaveURL("/event/?gameId=syn-sas-dal&market=stl&player=Taylor+Moss&from=picks");
   await expect(page.getByRole("button", { name: /^Taylor Moss / })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("event-read").getByRole("heading", { level: 3 })).toHaveText("Over 1.0 steals");
+});
+
+test("comes back to Picks from a pick's game", async ({ page }) => {
+  await publishBoard(page);
+  await openPage(page, "/picks/");
+  await page.getByRole("link", { name: /^Drew Lane, .* points$/ }).click();
+  await page.getByRole("link", { name: "All picks" }).click();
+  await expect(page).toHaveURL("/picks/");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Daily Picks");
 });
 
 test("adds a pick to the slip without leaving the page", async ({ page }) => {

@@ -102,7 +102,12 @@ describe("a pick", () => {
     renderBoard(slateWith({ player: "De'Aaron Fox", market: "stl", prediction: 2.2, line: 1.5 }));
     const link = screen.getByRole("link", { name: "De'Aaron Fox, Over 1.5 steals" });
     const params = new URL(link.getAttribute("href") ?? "", "https://board.local").searchParams;
-    expect(Object.fromEntries(params)).toEqual({ gameId: "syn-den-min", market: "stl", player: "De'Aaron Fox" });
+    expect(Object.fromEntries(params)).toEqual({
+      gameId: "syn-den-min",
+      market: "stl",
+      player: "De'Aaron Fox",
+      from: "picks",
+    });
   });
 
   it("offers no side, edge, or slip button until a line is posted", () => {

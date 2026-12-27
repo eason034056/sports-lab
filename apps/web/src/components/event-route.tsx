@@ -45,7 +45,7 @@ async function loadEvent(gameId: string | null): Promise<EventView> {
 }
 
 export function EventRoute(): ReactElement {
-  const { gameId, market, player } = readEventQuery(useSearchParams());
+  const { gameId, market, player, from } = readEventQuery(useSearchParams());
   const load = useCallback(() => loadEvent(gameId), [gameId]);
   const { view, retry } = useLoad(load);
 
@@ -68,5 +68,5 @@ export function EventRoute(): ReactElement {
   if (view.kind !== "ready") {
     return <LoadNotice problem={view.kind} onRetry={retry} />;
   }
-  return <EventBoard {...view.files} initialMarket={market ?? "pts"} initialPlayer={player} />;
+  return <EventBoard {...view.files} initialMarket={market ?? "pts"} initialPlayer={player} from={from} />;
 }

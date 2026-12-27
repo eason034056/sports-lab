@@ -76,16 +76,19 @@ describe("event query", () => {
       gameId: "syn-den-min",
       player: "Drew Lane",
       market: "reb",
+      from: "today",
     });
     expect(readEventQuery(new URLSearchParams("game=syn-den-min"))).toEqual({
       gameId: "syn-den-min",
       player: null,
       market: null,
+      from: "today",
     });
     expect(readEventQuery(new URLSearchParams("market=nope&gameId=%20"))).toEqual({
       gameId: null,
       player: null,
       market: null,
+      from: "today",
     });
   });
 
@@ -581,6 +584,19 @@ describe("event route", () => {
     expect(headline()).toBe("Over 1.0 steals");
     expect(screen.getByRole("button", { name: "STL", pressed: true })).toBeTruthy();
     expect(within(section("Sportsbook prices")).getByText("DraftKings")).toBeTruthy();
+  });
+
+  it("goes back to Picks when the reader came from there", async () => {
+    navigationState.search = "gameId=syn-sas-dal&market=stl&player=Taylor+Moss&from=picks";
+    renderRoute();
+    expect((await screen.findByRole("link", { name: "All picks" })).getAttribute("href")).toBe("/picks/");
+    expect(screen.queryByRole("link", { name: "All games" })).toBeNull();
+  });
+
+  it.each(["", "&from=nowhere", "&from=https://example.com"])("goes back to Today for any other link (%j)", async (from) => {
+    navigationState.search = `gameId=syn-sas-dal${from}`;
+    renderRoute();
+    expect((await screen.findByRole("link", { name: "All games" })).getAttribute("href")).toBe("/");
   });
 
   it("opens an old link at the newest snapshot", async () => {
