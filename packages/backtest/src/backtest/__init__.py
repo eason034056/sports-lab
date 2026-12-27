@@ -30,6 +30,7 @@ from backtest.report import (
     write_gate_outputs,
     write_market_gate,
 )
+from backtest.roi import RoiScore, score_roi
 from backtest.rows import ScoredRow
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "RawMedian",
     "RawMedianLoad",
     "RegradeResult",
+    "RoiScore",
     "ScoredRow",
     "StatCorrection",
     "assemble_forward_rows",
@@ -69,6 +71,7 @@ __all__ = [
     "run_selection",
     "score_clv",
     "score_combo",
+    "score_roi",
     "write_gate_outputs",
     "write_market_gate",
 ]
