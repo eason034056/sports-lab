@@ -6,6 +6,9 @@ split, scores the 40 go-live gates, uploads versioned artifacts, and registers
 its gates passed. ``--promote-version`` promotes one already-registered
 version after the S3 bundle passes checksum validation. Nothing here opens an
 EventBridge schedule.
+
+A training run also prints one ``returns`` line per gate with the return at
+posted prices and the CLV. Those numbers do not decide a gate or a promotion.
 """
 
 from __future__ import annotations
@@ -19,9 +22,11 @@ from typing import Any
 
 from backtest.assemble import assemble_scored_rows, lines_from_medians
 from backtest.gate import gate_combos
-from backtest.lines import load_lines_from_db
+from backtest.lines import load_lines_from_db, load_quotes_from_db
 from backtest.report import ComboResult, build_combo_results
-from db.constants import MARKETS
+from backtest.roi import score_roi
+from backtest.rows import ScoredRow
+from db.constants import MARKETS, SNAPSHOT_POINTS
 from models.artifacts import ArtifactIntegrityError, S3ArtifactStore
 from models.cli import DEFAULT_HYPERPARAMS
 from models.contract import ALL_VARIANTS, CandidateSpec, require_family, require_market
@@ -181,9 +186,11 @@ def _train_and_maybe_promote(
         code_sha=code_sha,
         family=family,
     )
-    results = _score_gates(conn, predictions)
+    scored = assemble_scored_rows(predictions, lines_from_medians(load_lines_from_db(conn)))
+    results = build_combo_results(scored)
     _print_summary(results, registered)
     _commit(conn)
+    _print_returns(conn, scored, results)
     if not args.promote:
         return 0
     passed = [item for item in results if item.passed]
@@ -278,12 +285,6 @@ def _ensure_candidates(
     return registered
 
 
-def _score_gates(conn: Any, predictions: Sequence[Mapping[str, object]]) -> tuple[ComboResult, ...]:
-    lines = lines_from_medians(load_lines_from_db(conn))
-    scored = assemble_scored_rows(predictions, lines)
-    return build_combo_results(scored)
-
-
 def _print_summary(results: Sequence[ComboResult], registered: Sequence[Mapping[str, Any]]) -> None:
     passed = sum(1 for item in results if item.passed)
     print(f"gates passed={passed}/{GATE_TOTAL}")
@@ -298,6 +299,36 @@ def _print_summary(results: Sequence[ComboResult], registered: Sequence[Mapping[
     versions = ",".join(str(row["version"]) for row in registered)
     statuses = ",".join(sorted({str(row["status"]) for row in registered})) or "candidate"
     print(f"candidates registered={len(registered)} versions={versions} status={statuses}")
+
+
+def _print_returns(conn: Any, scored: Sequence[ScoredRow], results: Sequence[ComboResult]) -> None:
+    by_combo: dict[tuple[str, str], list[ScoredRow]] = {}
+    for row in scored:
+        by_combo.setdefault((row.market, row.snapshot_point), []).append(row)
+    for item in results:
+        rows = by_combo.get((item.market, item.snapshot_point), [])
+        quotes = load_quotes_from_db(
+            conn,
+            market=item.market,
+            snapshot_point=item.snapshot_point,
+            game_ids=sorted({row.game_id for row in rows}),
+        )
+        score = score_roi(rows, quotes)
+        # The last snapshot is the close, so its picks have no later line to beat.
+        has_later_line = item.snapshot_point != SNAPSHOT_POINTS[-1]
+        mean_clv = item.clv.mean_clv if has_later_line else None
+        clv_positive = item.clv.share_positive if has_later_line else None
+        print(
+            f"returns market={item.market} snapshot={item.snapshot_point} "
+            f"bets={score.n_bets} unpriced={score.n_unpriced} "
+            f"roi={_decimal(score.roi, '+.4f')} roi_ci_low={_decimal(score.ci_low, '+.4f')} "
+            f"favorite_roi={_decimal(score.favorite_roi, '+.4f')} "
+            f"clv={_decimal(mean_clv, '+.4f')} clv_positive={_decimal(clv_positive, '.4f')}"
+        )
+
+
+def _decimal(value: float | None, spec: str) -> str:
+    return "none" if value is None else format(value, spec)
 
 
 def _maybe_publish(conn: Any, env: Mapping[str, str], s3: Any) -> None:
