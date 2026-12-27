@@ -21,7 +21,7 @@ function busySlate(count: number) {
   return { ...slate, props };
 }
 
-/** One pick in each state: saved, over, under, no side, no line, a long name, and with and without the label. */
+/** Seven picks: saved, over, under, a long name, and with and without the label. The eighth prop has no line. */
 function mixedSlate() {
   const slate = syntheticSlate();
   const shown = new Set([
@@ -34,16 +34,13 @@ function mixedSlate() {
     "sam-ortiz-stl-6h",
     "reese-cole-fg3m-3h",
   ]);
-  const props = slate.props
-    .filter(({ prop_id }) => shown.has(prop_id))
-    .map((prop) => (prop.market === "stl" ? { ...prop, line: prop.prediction } : prop));
-  return { ...slate, props };
+  return { ...slate, props: slate.props.filter(({ prop_id }) => shown.has(prop_id)) };
 }
 
 test("matches the approved Picks page", async ({ page }, { project }) => {
   await publishBoard(page, { slate: mixedSlate() });
   await openPage(page, "/picks/");
-  await expect(page.getByTestId("pick-row")).toHaveCount(8);
+  await expect(page.getByTestId("pick-row")).toHaveCount(7);
   await expect(page.locator(".status-tag")).toHaveCount(0);
   await page.getByRole("button", { name: "Add Blake Rowan assists to slip" }).click();
   await page.getByRole("heading", { level: 1 }).hover();
@@ -56,7 +53,7 @@ test("matches the approved end of the list", async ({ page }) => {
   await publishBoard(page, { gate: gateWithNoPasses() });
   await openPage(page, "/picks/");
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await expect(page.getByRole("button", { name: "Show all 120 picks" })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Show all 88 picks" })).toBeInViewport();
   await expectAccessible(page);
   await expect(page).toHaveScreenshot("picks-end.png");
 });
@@ -78,11 +75,12 @@ test("keeps every pick readable at every width", async ({ page }, { project }) =
 test("keeps 1.5 from looking like 15", async ({ page }) => {
   const slate = syntheticSlate();
   await publishBoard(page, {
-    slate: { ...slate, props: slate.props.map((prop) => ({ ...prop, market: "fg3m" as const, prediction: 1.5, line: 1.5 })) },
+    slate: { ...slate, props: slate.props.map((prop) => ({ ...prop, market: "fg3m" as const, prediction: 11.5, line: 1.5 })) },
   });
   await openPage(page, "/picks/");
-  for (const selector of [".pick-text", ".pick-tags .tag"]) {
-    expect(Math.min(...(await digitSpacing(page.locator(selector)))), selector).toBeGreaterThan(0.75);
+  for (const shown of ["Over 1.5 threes", "Proj 11.5"]) {
+    const spacing = await digitSpacing(page.getByTestId("pick-row").getByText(shown, { exact: true }));
+    expect(Math.min(...spacing), shown).toBeGreaterThan(0.75);
   }
 });
 

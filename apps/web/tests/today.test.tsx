@@ -115,10 +115,16 @@ describe("top reads", () => {
 });
 
 describe("the link to Picks", () => {
-  it("counts only the newest snapshot of each game", () => {
+  it("counts only props with a side, from the newest snapshot of each game", () => {
     render(
       <TodayBoard
-        slate={slateWith({}, { player: "Second", line: null }, { player: "Old", snapshot_point: "6h" })}
+        slate={slateWith(
+          {},
+          { player: "Under", prediction: 20 },
+          { player: "No Line", line: null },
+          { player: "On The Line", prediction: 24.5 },
+          { player: "Old", snapshot_point: "6h" },
+        )}
       />,
     );
     expect(screen.getByRole("link", { name: "All 2 picks →" }).getAttribute("href")).toBe("/picks/");
@@ -128,7 +134,7 @@ describe("the link to Picks", () => {
     const many = Array.from({ length: 1432 }, (_, index) => ({ player: `Player ${index}` }));
     const { rerender } = render(<TodayBoard slate={slateWith(...many)} />);
     expect(screen.getByRole("link", { name: "All 1,432 picks →" })).toBeTruthy();
-    rerender(<TodayBoard slate={slateWith()} />);
+    rerender(<TodayBoard slate={slateWith({ line: null })} />);
     expect(screen.getByRole("link", { name: "All picks →" })).toBeTruthy();
   });
 });
