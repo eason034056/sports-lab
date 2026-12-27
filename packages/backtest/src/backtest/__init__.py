@@ -20,7 +20,13 @@ from backtest.gate import (
     label_side,
     score_combo,
 )
-from backtest.lines import RawMedian, RawMedianLoad, load_lines_from_db, medians_from_raw_payloads
+from backtest.lines import (
+    RawMedian,
+    RawMedianLoad,
+    load_lines_from_db,
+    load_quotes_from_db,
+    medians_from_raw_payloads,
+)
 from backtest.regrade import REGRADE_WINDOW_DAYS, RegradeResult, StatCorrection, regrade
 from backtest.report import (
     SITE_GATE_PATH,
@@ -63,6 +69,7 @@ __all__ = [
     "load_forward_inputs",
     "load_latest_market_gate",
     "load_lines_from_db",
+    "load_quotes_from_db",
     "medians_from_raw_payloads",
     "regrade",
     "refresh_forward_report",
