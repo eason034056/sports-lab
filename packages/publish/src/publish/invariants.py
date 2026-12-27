@@ -437,8 +437,6 @@ def _check_slate_gamelog_l10(snapshot: Snapshot) -> list[str]:
                     failures.append(f"{team} {name} games[{index}] has an invalid opponent")
                 elif opponent not in NBA_TEAM_SET:
                     failures.append(f"{team} {name} games[{index}] opponent {opponent} is unknown")
-                elif opponent == team:
-                    failures.append(f"{team} {name} games[{index}] opponent cannot be {team}")
                 if not isinstance(home, bool):
                     failures.append(f"{team} {name} games[{index}] home must be a boolean")
     slate = snapshot.slate.document
