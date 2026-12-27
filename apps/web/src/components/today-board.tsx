@@ -1,10 +1,10 @@
 import type { ReactElement } from "react";
 
-import { formatEdge, lastTenForSide, latestByGame, rankByStandardizedEdge } from "../lib/derive";
+import { formatEdge, lastTenForSide } from "../lib/derive";
 import { MARKET_SHORT_LABELS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
 import { lastName } from "../lib/player-names";
-import { readText, toRead, type Read } from "../lib/reads";
+import { rankedReads, readText, type Read } from "../lib/reads";
 import type { Game, GateReport, Slate } from "../lib/schema";
 import { teamShortName } from "../lib/team-names";
 import { BoardStamp } from "./board-stamp";
@@ -31,10 +31,9 @@ function shortText(read: Read): string {
 }
 
 export function TodayBoard({ slate, gate = null }: { slate: Slate; gate?: GateReport | null }): ReactElement {
-  const ranked = rankByStandardizedEdge(latestByGame(slate.props));
-  const reads = ranked.map(toRead).filter((read) => read !== null);
+  const reads = rankedReads(slate);
   const top = onePerPlayer(reads.filter(({ prop }) => prop.l10_n >= MIN_RECENT_GAMES)).slice(0, TOP_READS);
-  const pickCount = ranked.length > 0 ? `${ranked.length.toLocaleString("en-US")} ` : "";
+  const pickCount = reads.length > 0 ? `${reads.length.toLocaleString("en-US")} ` : "";
 
   return (
     <div className="today">

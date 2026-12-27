@@ -4,19 +4,12 @@ import { useMemo, useRef, useState, type ReactElement, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 
-import {
-  formatEdge,
-  lastTenForSide,
-  latestByGame,
-  lineState,
-  rankByStandardizedEdge,
-  type Side,
-} from "../lib/derive";
+import { formatEdge, lastTenForSide, type Side } from "../lib/derive";
 import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
 import { foldName } from "../lib/player-names";
-import { propText, toRead } from "../lib/reads";
-import { positionSchema, type Game, type GateReport, type MarketId, type Position, type Prop, type Slate } from "../lib/schema";
+import { rankedReads, readText, type Read } from "../lib/reads";
+import { positionSchema, type Game, type GateReport, type MarketId, type Position, type Slate } from "../lib/schema";
 import { useSlip } from "../lib/slip";
 import { sideOf, slipItem } from "../lib/slip-types";
 import { BoardStamp } from "./board-stamp";
@@ -38,11 +31,11 @@ const positionFilterSchema = positionSchema.or(z.literal("all"));
 
 const NO_FILTERS: Filters = { side: "all", market: "all", position: "all", query: "" };
 
-function filterPicks(ranked: readonly Prop[], { side, market, position, query }: Filters): Prop[] {
+function filterPicks(reads: readonly Read[], { side, market, position, query }: Filters): Read[] {
   const typed = foldName(query);
-  return ranked.filter(
-    (prop) =>
-      (side === "all" || toRead(prop)?.side === side) &&
+  return reads.filter(
+    ({ prop, side: lean }) =>
+      (side === "all" || lean === side) &&
       (market === "all" || prop.market === market) &&
       (position === "all" || prop.position === position) &&
       foldName(`${prop.player} ${prop.team}`).includes(typed),
@@ -53,8 +46,8 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
   const [filters, setFilters] = useState(NO_FILTERS);
   const [showAll, setShowAll] = useState(false);
   const firstHidden = useRef<HTMLAnchorElement>(null);
-  const ranked = useMemo(() => rankByStandardizedEdge(latestByGame(slate.props)), [slate]);
-  const picks = filterPicks(ranked, filters);
+  const reads = useMemo(() => rankedReads(slate), [slate]);
+  const picks = filterPicks(reads, filters);
   const shown = showAll ? picks : picks.slice(0, TOP_PICKS);
 
   function filterBy(change: Partial<Filters>): void {
@@ -73,7 +66,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
         <div className="picks-intro">
           <BoardStamp slate={slate} />
           <h1>Daily Picks</h1>
-          <p className="picks-lead">Every prop on the board. Bigger edges on steadier stats rank first.</p>
+          <p className="picks-lead">Every prop where we lean over or under. Bigger edges on steadier stats rank first.</p>
         </div>
         <p className="picks-count" role="status">
           <b>{picks.length.toLocaleString("en-US")}</b> {picks.length === 1 ? "pick" : "picks"}
@@ -82,18 +75,18 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
       <PickFilters filters={filters} onChange={filterBy} />
       {picks.length === 0 ? (
         <p className="picks-empty">
-          {ranked.length === 0
-            ? "No picks posted yet. Check back closer to tip-off."
+          {reads.length === 0
+            ? "No picks yet. They appear once sportsbooks post lines."
             : "No picks match these filters."}
         </p>
       ) : (
         <ol className="pick-list">
-          {shown.map((prop, index) => (
+          {shown.map((read, index) => (
             <PickRow
-              key={prop.prop_id}
-              prop={prop}
+              key={read.prop.prop_id}
+              read={read}
               rank={index + 1}
-              game={slate.games.find((game) => game.game_id === prop.game_id)}
+              game={slate.games.find((game) => game.game_id === read.prop.game_id)}
               dateEt={slate.date_et}
               gate={gate}
               linkRef={index === TOP_PICKS ? firstHidden : undefined}
@@ -166,28 +159,27 @@ function PickFilters({
 }
 
 function PickRow({
-  prop,
+  read,
   rank,
   game,
   dateEt,
   gate,
   linkRef,
 }: {
-  prop: Prop;
+  read: Read;
   rank: number;
   game: Game | undefined;
   dateEt: string;
   gate: GateReport | null;
   linkRef: Ref<HTMLAnchorElement> | undefined;
 }): ReactElement {
+  const { prop, side, edge } = read;
   const slip = useSlip();
   const saved = slip.find(prop.prop_id);
-  const state = lineState(prop);
-  const read = toRead(prop);
-  const otherSide = read && saved?.lean && sideOf(saved.lean) !== read.side ? saved.lean : null;
+  const otherSide = saved?.lean && sideOf(saved.lean) !== side ? saved.lean : null;
   const who = `${prop.player} ${MARKET_LABELS[prop.market]}`;
-  const lastTen = read ? lastTenForSide(prop, read.side) : null;
-  const text = propText(prop);
+  const lastTen = lastTenForSide(prop, side);
+  const text = readText(read, MARKET_LABELS[prop.market]);
   return (
     <li className={saved ? "pick-row pick-saved" : "pick-row"} data-testid="pick-row">
       <div className="pick-who">
@@ -208,11 +200,9 @@ function PickRow({
           <UnvalidatedTag gate={gate} market={prop.market} point={prop.snapshot_point} />
         </div>
       </div>
-      {state.kind === "posted" ? (
-        <p className="pick-edge">
-          <span>Edge</span> <b>{formatEdge(state.edge)}</b>
-        </p>
-      ) : null}
+      <p className="pick-edge">
+        <span>Edge</span> <b>{formatEdge(edge)}</b>
+      </p>
       {saved ? (
         <button
           type="button"
@@ -222,16 +212,16 @@ function PickRow({
         >
           {`✓ ${otherSide ?? "In slip"}`}
         </button>
-      ) : read ? (
+      ) : (
         <button
           type="button"
           className="slip-add"
           aria-label={`Add ${who} to slip`}
-          onClick={() => slip.save(slipItem(read, read.side, game, dateEt))}
+          onClick={() => slip.save(slipItem(read, side, game, dateEt))}
         >
           + Slip
         </button>
-      ) : null}
+      )}
     </li>
   );
 }
