@@ -1101,7 +1101,7 @@ class _RosterWalk:
         self.games_by_team: dict[int, list[_Game]] = {}
         self.odds_index = 0
         self.pending_odds: list[Mapping[str, Any]] = []
-        self.visible_odds: list[Mapping[str, Any]] = []
+        self.upcoming_odds: list[Mapping[str, Any]] = []
         self.history: _History | None = None
         self.as_of: datetime | None = None
 
@@ -1114,7 +1114,10 @@ class _RosterWalk:
         injury_rows: list[Mapping[str, Any]] = []
         if injury_status == "ok" and report is not None:
             injury_rows = list(self.archive.injury_rows.get(int(report["report_id"]), ()))
-        quotes = _quotes_visible_at(self.visible_odds, self.games, as_of)
+        self.upcoming_odds = [
+            row for row in self.upcoming_odds if self.games[int(row["game_id"])].tip_utc > as_of
+        ]
+        quotes = _latest_quotes(self.upcoming_odds)
         if self.history is None:
             self.history = _History(
                 as_of,
@@ -1168,7 +1171,7 @@ class _RosterWalk:
                 break
             self.odds_index += 1
             if int(row["game_id"]) in self.games:
-                self.visible_odds.append(row)
+                self.upcoming_odds.append(row)
                 grew = True
             else:
                 self.pending_odds.append(row)
@@ -1185,7 +1188,7 @@ class _RosterWalk:
         kept_odds: list[Mapping[str, Any]] = []
         for row in self.pending_odds:
             if int(row["game_id"]) in self.games:
-                self.visible_odds.append(row)
+                self.upcoming_odds.append(row)
             else:
                 kept_odds.append(row)
         self.pending_odds = kept_odds
@@ -1317,19 +1320,11 @@ def _with_utc(row: Mapping[str, Any], *fields: str) -> dict[str, Any]:
     return copied
 
 
-def _quotes_visible_at(
-    odds_rows: Sequence[Mapping[str, Any]],
-    games: Mapping[int, _Game],
-    as_of: datetime,
-) -> list[_Quote]:
+def _latest_quotes(odds_rows: Sequence[Mapping[str, Any]]) -> list[_Quote]:
     grouped: dict[tuple[int, int, str, str], list[Mapping[str, Any]]] = {}
     for row in odds_rows:
-        game_id = int(row["game_id"])
-        game = games.get(game_id)
-        if game is None or game.tip_utc <= as_of:
-            continue
         key = (
-            game_id,
+            int(row["game_id"]),
             int(row["player_id"]),
             str(row["market"]),
             str(row["snapshot_point"]),
