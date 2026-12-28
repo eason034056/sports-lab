@@ -1,13 +1,15 @@
 """Upsert box scores and rewrite a row only when its content hash changes.
 
-Zero-minute rows are stored. Non-finite and negative minutes are counted as
-rejected and are not written. A box that does not match a stored game is
-skipped: an excluded Cup championship, or a lookback date whose game was
-never scheduled, is not a rejected row. A second game for the same player
+Only a final box is stored. A game still being played is counted as unfinished
+and left for the next run, because its box is a partial line that looks like a
+complete one. Zero-minute rows are stored. Non-finite and negative minutes are
+counted as rejected and are not written. A box that does not match a stored
+game is skipped: an excluded Cup championship, or a lookback date whose game
+was never scheduled, is not a rejected row. A second game for the same player
 and Eastern date is quarantined through ``db.ingest``. The hash covers the
 stored stat fields and ignores ``available_at``. A matching hash still
-refreshes the player row. A lineup that is not posted keeps a starter that
-is already stored.
+refreshes the player row. A lineup that is not posted keeps a starter that is
+already stored.
 """
 
 from __future__ import annotations
@@ -65,13 +67,14 @@ class StoredGame:
 
 @dataclass(frozen=True)
 class BoxScoreDiff:
-    """How many stat rows were inserted, updated, left alone, or quarantined."""
+    """How many stat rows were written or skipped, and how many games were not final."""
 
     inserted: int = 0
     updated: int = 0
     unchanged: int = 0
     quarantined: int = 0
     rejected: int = 0
+    unfinished: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -80,6 +83,7 @@ class BoxScoreDiff:
             "unchanged": self.unchanged,
             "quarantined": self.quarantined,
             "rejected": self.rejected,
+            "unfinished": self.unfinished,
         }
 
 
@@ -122,6 +126,7 @@ def ingest_box_scores(
         )
     parsed: list[ParsedStat] = []
     rejected = 0
+    unfinished = 0
     for day in dates:
         for season_type in COUNTING_SEASON_TYPES:
             for box in client.box_scores(day, season_type):
@@ -129,6 +134,9 @@ def ingest_box_scores(
                     continue
                 game = _resolve(box, day, by_id, by_match)
                 if game is None:
+                    continue
+                if not _is_final(box):
+                    unfinished += 1
                     continue
                 rows, bad = _players(box, game)
                 rejected += bad
@@ -143,13 +151,19 @@ def ingest_box_scores(
         else row
         for row in parsed
     ]
-    return _write(
+    diff = _write(
         conn,
         applied,
         available_at=available_at,
         rejected=rejected,
         preserve_starter=preserve_starter,
     )
+    return replace(diff, unfinished=unfinished)
+
+
+def _is_final(box: Mapping[str, Any]) -> bool:
+    status = box.get("status")
+    return isinstance(status, str) and status.split("/")[0].strip().casefold() == "final"
 
 
 def _counts(box: Mapping[str, Any], season_type: str) -> bool:

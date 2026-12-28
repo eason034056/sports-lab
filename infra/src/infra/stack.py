@@ -948,8 +948,8 @@ class SportsLabStack(Stack):
         daily_rule = events.Rule(
             self,
             "DailyMorningPipelineSchedule",
-            schedule=events.Schedule.cron(minute="0", hour="13"),
-            description="Run the daily morning pipeline at 13:00 UTC.",
+            schedule=events.Schedule.cron(minute="45", hour="6,13"),
+            description="Run the daily pipeline at 06:45 UTC, and again at 13:45 UTC.",
         )
         daily_rule.add_target(
             targets.EcsTask(
