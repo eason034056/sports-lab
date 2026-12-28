@@ -312,7 +312,7 @@ def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> None:
             path.write_bytes(body)
 
     monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
-    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through: [])
+    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
 
 
 def _stub_writer(monkeypatch: pytest.MonkeyPatch, written: list[tuple[int, str]]) -> None:

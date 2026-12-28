@@ -9,6 +9,7 @@ from gamelog.query import load_log_rows
 
 THROUGH = date(2026, 3, 7)
 TIP = datetime(2026, 3, 7, 23, 0, tzinfo=UTC)
+AS_OF = datetime(2026, 3, 8, 6, 45, tzinfo=UTC)
 
 
 def _team(conn: object, team_id: int, abbr: str) -> None:
@@ -165,7 +166,7 @@ def test_traded_player_keeps_pre_trade_games_on_the_current_team_log(conn: objec
     _game(conn, 101, later, 3, 1)
     _stat(conn, 101, 10, pts=22, team_id=3)
 
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "LAL") == ["Casey North"]
     assert _names(logs, "BOS") == []
     games = logs["LAL"].players[0].games
@@ -190,7 +191,7 @@ def test_pre_trade_game_against_the_current_club_keeps_the_old_home_flag(
     _stat(conn, 110, 10, pts=19, team_id=1)
     conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
 
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "BOS") == []
     assert _names(logs, "LAL") == ["Casey North"]
     game = logs["LAL"].players[0].games[0]
@@ -209,7 +210,7 @@ def test_null_team_id_falls_back_to_the_current_club_when_that_club_played(
     _player(conn, 10, 1, "Casey", "North")
     _game(conn, 120, TIP, 1, 2)
     _stat(conn, 120, 10, pts=15, team_id=None)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "BOS") == ["Casey North"]
     game = logs["BOS"].players[0].games[0]
     assert game["home"] is True
@@ -226,7 +227,7 @@ def test_null_team_id_after_a_trade_does_not_crash_or_invent_a_club(conn: object
     _game(conn, 130, tip, 1, 2)
     _stat(conn, 130, 10, pts=11, team_id=None)
     conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "LAL") == []
     assert _names(logs, "BOS") == []
     assert _names(logs, "NYK") == []

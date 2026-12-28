@@ -161,7 +161,7 @@ def test_no_new_eventbridge_schedule_for_training() -> None:
         for resource in _of_type(res, "AWS::Events::Rule").values()
         if resource["Properties"].get("ScheduleExpression")
     ]
-    assert sorted(scheduled) == ["cron(0 13 * * ? *)", "rate(5 minutes)"]
+    assert sorted(scheduled) == ["cron(45 6,13 * * ? *)", "rate(5 minutes)"]
     rendered = json.dumps(res)
     assert "dispatcher.train_job" not in rendered
 

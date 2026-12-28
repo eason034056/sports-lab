@@ -1,12 +1,12 @@
-"""Load the stat rows a nightly publish is allowed to see.
+"""Load the stat rows a publish is allowed to see.
 
 ``load_log_rows`` reads completed games whose Eastern date is on or before
-``through``. A row is knowable only when both ``games.available_at`` and
-``player_game_stats.available_at`` are strictly earlier than the next
-Eastern midnight after ``through``. That is the same ``available_at`` rule
-as the feature builder, with the cutoff pinned to the end of the through
-date instead of a separate clock. A stamp at that midnight belongs to the
-next date and stays hidden.
+``through``. A row is knowable when both ``games.available_at`` and
+``player_game_stats.available_at`` are at or before ``as_of``, the publish
+time. That is the same ``available_at`` rule as the feature builder. The
+cutoff cannot come from ``through``: box scores for that date arrive after
+its midnight. The daily job stamps and publishes with one clock, so a stamp
+equal to ``as_of`` is visible.
 
 The season is the one that contains ``through``. October through December
 use that calendar year as the start year. January through September use the
@@ -28,11 +28,8 @@ game is left unmatched, the same safe drop as before the backfill.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
-from zoneinfo import ZoneInfo
-
-ET = ZoneInfo("America/New_York")
 
 COUNTING_SEASON_TYPES: tuple[str, ...] = ("regular", "ist", "playin", "playoffs")
 
@@ -62,8 +59,8 @@ LEFT JOIN teams played ON played.team_id = COALESCE(pgs.team_id, p.team_id)
 JOIN teams home ON home.team_id = g.home_team_id
 JOIN teams away ON away.team_id = g.away_team_id
 WHERE g.game_date_et <= %(through)s
-  AND g.available_at < %(cutoff)s
-  AND pgs.available_at < %(cutoff)s
+  AND g.available_at <= %(as_of)s
+  AND pgs.available_at <= %(as_of)s
   AND g.season = %(season)s
   AND g.season_type = ANY(%(season_types)s)
   AND (
@@ -80,19 +77,8 @@ def season_label_for(through: date) -> str:
     return f"{start}-{str(start + 1)[-2:]}"
 
 
-def visibility_cutoff(through: date) -> datetime:
-    """Return the first Eastern instant that is no longer part of ``through``.
-
-    Rows must be strictly earlier than this instant. Midnight at the start
-    of the next Eastern date is the cutoff, including across the March and
-    November daylight-saving changes.
-    """
-    nxt = through + timedelta(days=1)
-    return datetime(nxt.year, nxt.month, nxt.day, tzinfo=ET)
-
-
-def load_log_rows(conn: Any, through: date) -> list[dict[str, Any]]:
-    """Return knowable stat rows for ``through`` as plain dicts.
+def load_log_rows(conn: Any, through: date, *, as_of: datetime) -> list[dict[str, Any]]:
+    """Return the stat rows through ``through`` that were known at ``as_of``.
 
     ``conn`` must yield dict rows, the same convention the feature builder
     uses. The list is ordered by Eastern date, game id, and player id.
@@ -106,7 +92,7 @@ def load_log_rows(conn: Any, through: date) -> list[dict[str, Any]]:
         _SQL,
         {
             "through": through,
-            "cutoff": visibility_cutoff(through),
+            "as_of": as_of,
             "season": season_label_for(through),
             "season_types": list(COUNTING_SEASON_TYPES),
         },

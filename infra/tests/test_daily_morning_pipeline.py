@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import json
 import zipfile
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import pytest
 from aws_cdk import assertions
 
 LOG_GROUP_NAME = "/ecs/sports-lab-snapshot"
-DAILY_CRON = "cron(0 13 * * ? *)"
+ET = ZoneInfo("America/New_York")
+DAILY_CRON = "cron(45 6,13 * * ? *)"
 DAILY_COMMAND = ["python", "-m", "dispatcher.daily_job"]
 STACK_SOURCE = Path(__file__).resolve().parents[1] / "src" / "infra" / "stack.py"
 STATEFUL_LOGICAL_IDS = (
@@ -286,7 +290,7 @@ def test_snapshot_container_receives_models_and_public_data_buckets() -> None:
     assert _snapshot_container(res)["Command"] == ["python", "-m", "dispatcher.snapshot_task"]
 
 
-def test_daily_morning_schedule_runs_fargate_at_13_utc() -> None:
+def test_daily_morning_schedule_runs_fargate_twice_a_day() -> None:
     """One cron rule starts the snapshot task on a public subnet with the daily command."""
     res = _resources(_template())
     rules = [
@@ -318,6 +322,22 @@ def test_daily_morning_schedule_runs_fargate_at_13_utc() -> None:
     payload = json.loads(target["Input"])
     overrides = payload["containerOverrides"]
     assert overrides == [{"name": "snapshot", "command": DAILY_COMMAND}]
+
+
+@pytest.mark.parametrize("game_day", [date(2026, 1, 15), date(2026, 4, 5)], ids=["EST", "EDT"])
+def test_first_daily_run_falls_between_the_last_game_and_the_next_12h_point(game_day: date) -> None:
+    """A 22:30 ET tip has ended, and a 15:00 ET tip the next day still gets its numbers."""
+    [rule] = [
+        resource["Properties"]
+        for logical_id, resource in _of_type(_resources(_template()), "AWS::Events::Rule").items()
+        if logical_id.startswith("DailyMorningPipelineSchedule")
+    ]
+    minute, hours = rule["ScheduleExpression"].removeprefix("cron(").split()[:2]
+    next_day = game_day + timedelta(days=1)
+    first_run = datetime.combine(next_day, time(int(hours.split(",")[0]), int(minute)), tzinfo=UTC)
+    last_tip = datetime.combine(game_day, time(22, 30), tzinfo=ET)
+    next_tip = datetime.combine(next_day, time(15, 0), tzinfo=ET)
+    assert last_tip + timedelta(hours=3) <= first_run < next_tip - timedelta(hours=12)
 
 
 def test_daily_job_is_excluded_from_the_lambda_asset() -> None:
