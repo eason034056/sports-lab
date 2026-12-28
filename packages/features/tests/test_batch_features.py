@@ -43,10 +43,11 @@ def _seed(conn: object) -> None:
                 """
                 INSERT INTO player_game_stats (
                     game_id, player_id, game_date_et, starter, "min",
-                    pts, reb, ast, fg3m, stl, blk, available_at
-                ) VALUES (%s, %s, %s, true, 30, %s, 4, 3, 1, 1, 0, %s)
+                    pts, reb, ast, fg3m, stl, blk, available_at, team_id
+                ) VALUES (%s, %s, %s, true, 30, %s, 4, 3, 1, 1, 0, %s,
+                    (SELECT team_id FROM players WHERE player_id = %s))
                 """,
-                (game_id, player_id, game_date, pts, tip),
+                (game_id, player_id, game_date, pts, tip, player_id),
             )
 
 
@@ -95,8 +96,9 @@ def test_batch_features_do_not_see_later_box_scores(conn: object) -> None:
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
-        ) VALUES (3, 10, %s, true, 30, 99, 4, 3, 1, 1, 0, %s)
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
+        ) VALUES (3, 10, %s, true, 30, 99, 4, 3, 1, 1, 0, %s,
+            (SELECT team_id FROM players WHERE player_id = 10))
         """,
         (game_date, later_tip),
     )

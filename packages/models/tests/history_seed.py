@@ -64,13 +64,14 @@ def seed_history_slate(
                 """
                 INSERT INTO player_game_stats (
                     game_id, player_id, game_date_et, starter, "min",
-                    pts, reb, ast, fg3m, stl, blk, available_at
+                    pts, reb, ast, fg3m, stl, blk, available_at, team_id
                 ) VALUES (
                     %s, %s, %s, true, 30,
-                    %s, 5, 4, 1, 1, 0, %s
+                    %s, 5, 4, 1, 1, 0, %s,
+                    (SELECT team_id FROM players WHERE player_id = %s)
                 )
                 """,
-                (game_id, player_id, row["game_date_et"], pts, tip),
+                (game_id, player_id, row["game_date_et"], pts, tip, player_id),
             )
             if has_lines:
                 for market in MARKETS:

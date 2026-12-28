@@ -103,10 +103,11 @@ def _box(
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
         ) VALUES (
             %(game_id)s, %(player_id)s, %(game_date)s, TRUE, 32,
-            %(pts)s, 4, 3, 1, 1, 0, %(stamp)s
+            %(pts)s, 4, 3, 1, 1, 0, %(stamp)s,
+            (SELECT team_id FROM players WHERE player_id = %(player_id)s)
         )
         """,
         {

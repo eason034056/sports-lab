@@ -83,6 +83,32 @@ def test_later_box_scores_do_not_change_earlier_features(conn: object) -> None:
     assert after_actual == before_actual + 80.0
 
 
+def test_a_later_trade_does_not_change_labeled_features(conn: object) -> None:
+    seed_market_cases(conn)
+    before = build_labeled_rows(conn, markets=("pts", "pra"))
+    second_game = next(row for row in before if row.game_id == 2 and row.market == "pts")
+    assert second_game.features["is_home"] == 1.0
+    assert second_game.features["team_pts_mean_5"] == 19.0
+    conn.execute(
+        "INSERT INTO teams (team_id, abbreviation, full_name) VALUES (30, 'NEW', 'New Team')"
+    )
+    conn.execute("UPDATE players SET team_id = 30 WHERE player_id = 101")
+    conn.execute("UPDATE players SET team_id = 20 WHERE player_id = 102")
+    conn.execute("UPDATE players SET team_id = NULL WHERE player_id = 103")
+    after = build_labeled_rows(conn, markets=("pts", "pra"))
+    assert [(row.game_id, row.player_id, row.market, row.snapshot_point) for row in after] == [
+        (row.game_id, row.player_id, row.market, row.snapshot_point) for row in before
+    ]
+    assert [dict(row.features) for row in after] == [dict(row.features) for row in before]
+
+
+def test_training_rows_need_the_club_from_each_game(conn: object) -> None:
+    seed_market_cases(conn)
+    conn.execute("UPDATE player_game_stats SET team_id = NULL WHERE game_id = 2")
+    with pytest.raises(ValueError, match="game 2 player 101 has no club"):
+        build_labeled_rows(conn, markets=("pts",))
+
+
 def test_explicit_cutoff_must_be_strictly_before_tip(conn: object) -> None:
     seed_market_cases(conn)
     tip = datetime(2023, 11, 2, 23, 0, tzinfo=UTC)
