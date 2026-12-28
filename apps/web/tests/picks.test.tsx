@@ -61,6 +61,13 @@ describe("what counts as a pick", () => {
     expect(rows()).toEqual([]);
     expect(screen.getByText("No picks yet. They appear once sportsbooks post lines.")).toBeTruthy();
   });
+
+  it("explains an empty list when every posted line matches the projection", () => {
+    renderBoard(slateWith({ player: "Even", prediction: 24.5, line: 24.5 }, { player: "Also Even", prediction: 10, line: 10 }));
+    expect(rows()).toEqual([]);
+    expect(screen.getByText("No picks right now. Every posted line matches our projection, so there is no side to take.")).toBeTruthy();
+    expect(screen.queryByText("No picks yet. They appear once sportsbooks post lines.")).toBeNull();
+  });
 });
 
 describe("ranking", () => {
@@ -282,6 +289,36 @@ describe("filters", () => {
     }
     expect(screen.getByText("No picks match these filters.")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("0 picks");
+  });
+
+  it("points a search with no match to the game on Today", async () => {
+    const user = userEvent.setup();
+    renderBoard(
+      slateWith(
+        { player: "Listed" },
+        { player: "No Line", line: null },
+        { player: "No Side", prediction: 24.5, line: 24.5 },
+      ),
+    );
+    const search = screen.getByRole("searchbox", { name: "Search players" });
+    await user.type(search, "No Line");
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.getByText(/without a line or without a side/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Today" }).getAttribute("href")).toBe("/");
+    await user.clear(search);
+    await user.type(search, "No Side");
+    expect(players()).toEqual([]);
+    expect(screen.getByRole("link", { name: "Today" }).getAttribute("href")).toBe("/");
+  });
+
+  it("does not send a side or market miss to Today", async () => {
+    const user = userEvent.setup();
+    renderBoard(slateWith({ player: "Up" }));
+    await user.click(group("Side").getByRole("button", { name: "Under" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
   });
 
   it("applies every filter together", async () => {

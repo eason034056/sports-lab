@@ -4,7 +4,7 @@ import { useMemo, useRef, useState, type ReactElement, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
 
-import { formatEdge, lastTenForSide, type Side } from "../lib/derive";
+import { formatEdge, lastTenForSide, latestByGame, lineState, type Side } from "../lib/derive";
 import { MARKET_LABELS, POSITIONS } from "../lib/domain";
 import { eventHref } from "../lib/paths";
 import { foldName } from "../lib/player-names";
@@ -30,6 +30,17 @@ type Filters = {
 const positionFilterSchema = positionSchema.or(z.literal("all"));
 
 const NO_FILTERS: Filters = { side: "all", market: "all", position: "all", query: "" };
+
+const NO_LINES_YET = "No picks yet. They appear once sportsbooks post lines.";
+const ALL_PUSHES = "No picks right now. Every posted line matches our projection, so there is no side to take.";
+
+function linesArePosted(slate: Slate): boolean {
+  return latestByGame(slate.props).some((prop) => lineState(prop).kind === "posted");
+}
+
+function emptyBoardMessage(slate: Slate): string {
+  return linesArePosted(slate) ? ALL_PUSHES : NO_LINES_YET;
+}
 
 function filterPicks(reads: readonly Read[], { side, market, position, query }: Filters): Read[] {
   const typed = foldName(query);
@@ -74,11 +85,21 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
       </header>
       <PickFilters filters={filters} onChange={filterBy} />
       {picks.length === 0 ? (
-        <p className="picks-empty">
-          {reads.length === 0
-            ? "No picks yet. They appear once sportsbooks post lines."
-            : "No picks match these filters."}
-        </p>
+        <div className="picks-empty">
+          {reads.length === 0 ? (
+            <p>{emptyBoardMessage(slate)}</p>
+          ) : (
+            <>
+              <p>No picks match these filters.</p>
+              {foldName(filters.query) ? (
+                <p className="picks-empty-hint">
+                  A player without a line or without a side is not listed here. Open the game from{" "}
+                  <a href="/">Today</a>.
+                </p>
+              ) : null}
+            </>
+          )}
+        </div>
       ) : (
         <ol className="pick-list">
           {shown.map((read, index) => (
