@@ -134,7 +134,7 @@ def execute(
             print("database connection is not configured", file=sys.stderr)
             return 2
     try:
-        rows = load_log_rows(conn, through)
+        rows = load_log_rows(conn, through, as_of=clock)
         logs = build_team_log(rows, through)
         documents = documents_from(logs)
         manifest = build_manifest(version, through.isoformat())

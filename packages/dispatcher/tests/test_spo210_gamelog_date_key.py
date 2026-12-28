@@ -51,8 +51,8 @@ def _stub_published_slate(
         del conn, now, version
         _write_slate_tree(Path(output_dir), date_et)
 
-    def fake_load_log_rows(conn: Any, through: date) -> list[Any]:
-        del conn
+    def fake_load_log_rows(conn: Any, through: date, *, as_of: datetime) -> list[Any]:
+        del conn, as_of
         loaded_through.append(through)
         return []
 
@@ -132,8 +132,8 @@ def test_skipped_predictions_still_publish_dateless_gamelogs(
         del conn, output_dir, now, version
         raise ValueError("no active prediction rows to publish")
 
-    def fake_load_log_rows(conn: Any, through: date) -> list[Any]:
-        del conn
+    def fake_load_log_rows(conn: Any, through: date, *, as_of: datetime) -> list[Any]:
+        del conn, as_of
         loaded_through.append(through)
         return []
 

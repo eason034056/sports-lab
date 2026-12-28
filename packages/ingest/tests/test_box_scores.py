@@ -192,3 +192,33 @@ def test_championship_box_is_not_written(conn):
     ids = {row["game_id"] for row in stored}
     assert 7002 not in ids
     assert diff.inserted == 1
+
+
+@pytest.mark.parametrize("status", ["4th Qtr", "Halftime", "7:00 pm ET", "Postponed", None])
+def test_a_box_that_is_not_final_is_not_written(conn, status):
+    live = {**box(players_home=[stat_line(minutes="31:00", pts=22)]), "status": status}
+    fake = _load(conn, [game()], {(GAME_DATE, "regular"): [live]})
+    diff = ingest_box_scores(conn, fake, [GAME_DATE], available_at=NOW)
+    assert conn.execute("SELECT count(*) AS n FROM player_game_stats").fetchone()["n"] == 0
+    assert diff.as_dict() == {
+        "inserted": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "quarantined": 0,
+        "rejected": 0,
+        "unfinished": 1,
+    }
+
+
+@pytest.mark.parametrize("status", ["Final", "Final/OT"])
+def test_a_late_game_is_written_by_the_first_run_after_it_ends(conn, status):
+    late = {**box(players_home=[stat_line(minutes="31:00", pts=22)]), "status": "4th Qtr"}
+    fake = _load(conn, [game()], {(GAME_DATE, "regular"): [late]})
+    ingest_box_scores(conn, fake, [GAME_DATE], available_at=NOW)
+    ended = {**box(players_home=[stat_line(minutes="36:00", pts=27)]), "status": status}
+    fake._boxes[(GAME_DATE, "regular")] = [ended]
+    second_run = datetime(2026, 1, 15, 19, 0, tzinfo=UTC)
+    diff = ingest_box_scores(conn, fake, [GAME_DATE], available_at=second_run)
+    assert (diff.inserted, diff.unfinished) == (1, 0)
+    row = conn.execute("SELECT pts, available_at FROM player_game_stats").fetchone()
+    assert row == {"pts": Decimal("27"), "available_at": second_run}

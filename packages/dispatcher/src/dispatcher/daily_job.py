@@ -1,10 +1,12 @@
-"""Daily morning Fargate job: schedule, yesterday boxes, settle, publish.
+"""Daily Fargate job: schedule, yesterday boxes, settle, publish.
 
-Run ``python -m dispatcher.daily_job``. The job reuses the snapshot task
-database helper and the ingest BallDontLie key helper. A missing public
-bucket or a missing live model skips publish and still exits 0 after the
-schedule and box-score stages succeed. Database, API, and ingest failures
-exit non-zero so the ECS task-failure alert can fire.
+Run ``python -m dispatcher.daily_job``. It runs twice a day: once after the
+last game ends, and again later for games that ran long and for stat
+corrections. A second run with nothing new changes no box score. The job
+reuses the snapshot task database helper and the ingest BallDontLie key
+helper. A missing public bucket or a missing live model skips publish and
+still exits 0 after the schedule and box-score stages succeed. Database, API,
+and ingest failures exit non-zero so the ECS task-failure alert can fire.
 """
 
 from __future__ import annotations
@@ -172,7 +174,7 @@ def run_from_environment(
             "box-scores "
             f"inserted={counts.get('inserted', 0)} updated={counts.get('updated', 0)} "
             f"unchanged={counts.get('unchanged', 0)} quarantined={counts.get('quarantined', 0)} "
-            f"rejected={counts.get('rejected', 0)}"
+            f"rejected={counts.get('rejected', 0)} unfinished={counts.get('unfinished', 0)}"
         )
         if int(counts.get("rejected", 0) or 0):
             print("box-scores rejected rows", file=sys.stderr)
@@ -270,8 +272,8 @@ def _publish_public(
 ) -> int:
     """Build prediction JSON and team game logs, then upload them.
 
-    Box scores load through ``yesterday_et(now)``. Team files upload under
-    the dateless ``latest/gamelog`` pointer.
+    Box scores load through ``yesterday_et(now)``, as known at ``now``. Team
+    files upload under the dateless ``latest/gamelog`` pointer.
     """
     from gamelog.build import build_team_log, parse_through
     from gamelog.publish import (
@@ -301,7 +303,7 @@ def _publish_public(
             print(f"publish predictions skipped: {exc}")
         else:
             uploaded += _upload_tree(s3, bucket, output_dir)
-    rows = load_log_rows(conn, parse_through(through.isoformat()))
+    rows = load_log_rows(conn, parse_through(through.isoformat()), as_of=now)
     logs = build_team_log(rows, through)
     documents = documents_from(logs)
     version = default_version(through, now)
