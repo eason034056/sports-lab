@@ -17,6 +17,10 @@ Skip rules, applied after the feature row exists:
   A null component is not treated as zero, so a combo with one null piece
   is dropped while a single-stat market with a present value is kept
 
+Each player is placed on the club from that box score, not the club today.
+The club is the only feature input taken from the target game, and it is
+public before tip.
+
 ``actual`` is the sum of the market's components. ``line`` is the visible
 median for that snapshot when one exists, otherwise ``None``. The line is
 not inserted into ``features``.
@@ -61,6 +65,7 @@ def build_labeled_rows(
     games = _load_games(conn, game_ids)
     stats = _load_stats(conn, game_ids)
     extras = _box_players(stats)
+    clubs = _box_clubs(stats)
     cutoffs = tuple((point.game_id, point.as_of, point.snapshot_point) for point in resolved)
     points_for: dict[tuple[int, datetime, str], list[EvalPoint]] = {}
     for point in resolved:
@@ -75,6 +80,7 @@ def build_labeled_rows(
         cutoffs,
         markets=needed,
         extra_player_ids_by_game=extras,
+        clubs_by_game=clubs,
     ):
         if not batch:
             continue
@@ -256,6 +262,7 @@ def _load_stats(conn, game_ids: Sequence[int]) -> dict[tuple[int, int], dict]:
         """
         SELECT game_id,
                player_id,
+               team_id,
                "min" AS minutes,
                pts, reb, ast, fg3m, stl, blk
         FROM player_game_stats
@@ -271,6 +278,15 @@ def _box_players(stats: dict[tuple[int, int], dict]) -> dict[int, tuple[int, ...
     for game_id, player_id in stats:
         grouped.setdefault(game_id, []).append(player_id)
     return {game_id: tuple(sorted(player_ids)) for game_id, player_ids in grouped.items()}
+
+
+def _box_clubs(stats: dict[tuple[int, int], dict]) -> dict[int, dict[int, int]]:
+    grouped: dict[int, dict[int, int]] = {}
+    for (game_id, player_id), stat in stats.items():
+        if stat["team_id"] is None:
+            raise ValueError(f"game {game_id} player {player_id} has no club")
+        grouped.setdefault(game_id, {})[player_id] = int(stat["team_id"])
+    return grouped
 
 
 def _visible_lines(
