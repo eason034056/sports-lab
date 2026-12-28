@@ -392,7 +392,7 @@ def _stub_publish_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
         _write_prediction_tree(Path(output_dir))
 
     monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
-    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through: [])
+    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
 
 
 def test_publish_public_uploads_cloudfront_gamelog_and_prediction_keys(

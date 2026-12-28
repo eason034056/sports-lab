@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from gamelog.build import build_team_log
@@ -14,6 +14,7 @@ from gamelog.teams import NBA_TEAMS
 
 THROUGH = date(2026, 3, 7)
 TIP = datetime(2026, 3, 7, 23, 0, tzinfo=UTC)
+AS_OF = datetime(2026, 3, 8, 6, 45, tzinfo=UTC)
 
 
 def _team(conn: object, team_id: int, abbr: str) -> None:
@@ -135,14 +136,14 @@ def test_traded_player_keeps_pre_trade_games_on_the_current_team_log(conn: objec
     _player(conn, 10, 1, "Casey", "North")
     _game(conn, 100, TIP, 1, 2, TIP)
     _stat(conn, 100, 10, 30, TIP, pts=18, team_id=1)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "BOS") == ["Casey North"]
     assert logs["BOS"].players[0].games[0]["home"] is True
     assert logs["BOS"].players[0].games[0]["opponent"] == "NYK"
     assert _names(logs, "NYK") == []
 
     conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
-    moved = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    moved = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(moved, "BOS") == []
     assert _names(moved, "NYK") == []
     assert _names(moved, "LAL") == ["Casey North"]
@@ -154,7 +155,7 @@ def test_traded_player_keeps_pre_trade_games_on_the_current_team_log(conn: objec
     later_tip = datetime(2026, 3, 6, 23, 0, tzinfo=UTC)
     _game(conn, 101, later_tip, 3, 1, later_tip)
     _stat(conn, 101, 10, 28, later_tip, pts=22, team_id=3)
-    current = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    current = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(current, "LAL") == ["Casey North"]
     games = current["LAL"].players[0].games
     assert [game["date_et"] for game in games] == ["2026-03-07", "2026-03-06"]
@@ -200,14 +201,14 @@ def test_pre_trade_game_against_the_current_club_keeps_the_old_venue(conn: objec
     tip = datetime(2026, 3, 5, 23, 0, tzinfo=UTC)
     _game(conn, 110, tip, 1, 3, tip)
     _stat(conn, 110, 10, 30, tip, pts=19, team_id=1)
-    before = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    before = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(before, "BOS") == ["Casey North"]
     original = before["BOS"].players[0].games[0]
     assert original["home"] is True
     assert original["opponent"] == "LAL"
 
     conn.execute("UPDATE players SET team_id = 3 WHERE player_id = 10")  # type: ignore[attr-defined]
-    after = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    after = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(after, "BOS") == []
     assert _names(after, "LAL") == ["Casey North"]
     kept = after["LAL"].players[0].games[0]
@@ -229,31 +230,37 @@ def test_dst_boundary_uses_the_eastern_date_of_the_tip(conn: object) -> None:
     _stat(conn, 200, 10, 30, before, pts=15)
     _game(conn, 201, after, 2, 1, datetime(2026, 3, 7, 12, 0, tzinfo=UTC))
     _stat(conn, 201, 11, 30, datetime(2026, 3, 7, 12, 0, tzinfo=UTC), pts=9)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "BOS") == ["Casey North"]
     assert logs["BOS"].players[0].games[0]["date_et"] == "2026-03-07"
     assert _names(logs, "NYK") == []
 
 
-def test_available_at_cutoff_hides_the_next_morning_and_the_exact_midnight(
-    conn: object,
-) -> None:
-    """A stat stamped at the next Eastern midnight is not knowable on through."""
+def test_last_night_is_published_once_its_box_score_is_known(conn: object) -> None:
+    """Box scores arrive after midnight, so the publish time decides, not the game date."""
     _team(conn, 1, "BOS")
     _team(conn, 2, "NYK")
     _player(conn, 10, 1, "Casey", "North")
     _player(conn, 11, 1, "Eden", "Brooks", position="F")
-    _player(conn, 12, 1, "Micah", "Lang", position="C")
-    _game(conn, 300, TIP, 1, 2, TIP)
-    _stat(conn, 300, 10, 30, datetime(2026, 3, 8, 4, 59, tzinfo=UTC), pts=11)
-    _stat(conn, 300, 11, 30, datetime(2026, 3, 8, 5, 0, tzinfo=UTC), pts=12)
-    _stat(conn, 300, 12, 0, datetime(2026, 3, 8, 13, 0, tzinfo=UTC), pts=13)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
-    assert _names(logs, "BOS") == ["Casey North"]
-    assert logs["BOS"].players[0].games[0]["minutes"] == 30
+    publish = datetime(2026, 3, 8, 6, 45, tzinfo=UTC)
+    _game(conn, 300, TIP, 1, 2, publish)
+    _stat(conn, 300, 10, 30, publish, pts=11)
+    _stat(conn, 300, 11, 30, publish + timedelta(seconds=1), pts=12)
 
-    later = build_team_log(load_log_rows(conn, date(2026, 3, 8)), date(2026, 3, 8))
-    assert _names(later, "BOS") == ["Casey North", "Eden Brooks", "Micah Lang"]
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=publish), THROUGH)
+    assert _names(logs, "BOS") == ["Casey North"]
+
+
+def test_a_game_after_through_is_omitted_even_when_it_is_known(conn: object) -> None:
+    """``as_of`` does not widen the date range."""
+    _team(conn, 1, "BOS")
+    _team(conn, 2, "NYK")
+    _player(conn, 10, 1, "Casey", "North")
+    next_day = TIP + timedelta(days=1)
+    _game(conn, 301, next_day, 1, 2, next_day)
+    _stat(conn, 301, 10, 30, next_day)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
+    assert _names(logs, "BOS") == []
 
 
 def test_game_available_at_in_the_future_hides_an_otherwise_ready_stat(conn: object) -> None:
@@ -261,9 +268,9 @@ def test_game_available_at_in_the_future_hides_an_otherwise_ready_stat(conn: obj
     _team(conn, 1, "BOS")
     _team(conn, 2, "NYK")
     _player(conn, 10, 1, "Casey", "North")
-    _game(conn, 310, TIP, 1, 2, datetime(2026, 3, 8, 5, 0, tzinfo=UTC))
+    _game(conn, 310, TIP, 1, 2, AS_OF + timedelta(seconds=1))
     _stat(conn, 310, 10, 30, TIP)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "BOS") == []
 
 
@@ -287,7 +294,7 @@ def test_scheduled_preseason_and_prior_season_rows_are_omitted(conn: object) -> 
     _stat(conn, 403, 13, 30, TIP, pts=21)
     _game(conn, 404, TIP, 1, 2, TIP, status=None)
     _stat(conn, 404, 14, 12, TIP, pts=8)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert _names(logs, "BOS") == ["Avery Stone", "Quinn Vale"]
     by_name = {player.player: player for player in logs["BOS"].players}
     assert by_name["Quinn Vale"].games[0]["stats"]["pts"] == 21
@@ -305,7 +312,9 @@ def test_starter_flag_reaches_the_team_file(conn: object) -> None:
     _stat(conn, 500, 10, 30, TIP, starter=True)
     _stat(conn, 500, 11, 12, TIP, starter=False)
     _stat(conn, 500, 12, 20, TIP, starter=None)
-    document = documents_from(build_team_log(load_log_rows(conn, THROUGH), THROUGH))["BOS"]
+    document = documents_from(build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH))[
+        "BOS"
+    ]
     flags = {player["player"]: player["games"][0]["starter"] for player in document["players"]}
     assert flags == {"Casey North": True, "Eden Brooks": False, "Micah Lang": None}
 
@@ -317,7 +326,7 @@ def test_publish_writes_thirty_files_from_postgres(conn: object, tmp_path: Path)
     _player(conn, 10, 1, "Casey", "North")
     _game(conn, 500, TIP, 1, 2, TIP)
     _stat(conn, 500, 10, 0, TIP, pts=0)
-    logs = build_team_log(load_log_rows(conn, THROUGH), THROUGH)
+    logs = build_team_log(load_log_rows(conn, THROUGH, as_of=AS_OF), THROUGH)
     assert logs["BOS"].players[0].games[0]["minutes"] == 0
     assert logs["BOS"].players[0].form["pts"].l10_n == 0
     assert logs["BOS"].players[0].form["pts"].form == "0/0"

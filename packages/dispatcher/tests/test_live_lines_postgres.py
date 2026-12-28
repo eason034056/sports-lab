@@ -3,23 +3,17 @@
 from __future__ import annotations
 
 import json
-import os
-import uuid
-from collections.abc import Iterator
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import quote_plus, urlsplit, urlunsplit
 
 import psycopg
 import pytest
-from db.migrate import upgrade
 from dispatcher.claims import claim_key
 from dispatcher.live_lines import SnapshotJob, record_snapshot
 from dispatcher.snapshot_task import run_claimed_snapshots
 from ingest.bdl_client import BdlApiError
-from psycopg.rows import dict_row
 from schedule_fixture import FakeS3
 
 FIXTURES = Path(__file__).resolve().parents[2] / "ingest" / "tests" / "fixtures" / "synthetic"
@@ -334,39 +328,3 @@ def _seed_claim(s3: FakeS3, key: str) -> None:
         sort_keys=True,
     ).encode("utf-8")
     s3.objects[key] = (body, '"seed"')
-
-
-def _database_url() -> str:
-    explicit = os.environ.get("DATABASE_URL")
-    if explicit:
-        return explicit
-    user = os.environ["PGUSER"]
-    password = os.environ["PGPASSWORD"]
-    host = os.environ.get("PGHOST", "127.0.0.1")
-    port = os.environ.get("PGPORT", "5432")
-    name = os.environ.get("PGDATABASE", "sports_lab")
-    scheme = "postgresql://"
-    auth = quote_plus(user) + ":" + quote_plus(password) + "@"
-    return scheme + auth + host + ":" + port + "/" + quote_plus(name)
-
-
-def _url_for_database(url: str, dbname: str) -> str:
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, f"/{dbname}", "", ""))
-
-
-@pytest.fixture
-def conn() -> Iterator[object]:
-    """Apply migrations to a throwaway database and roll the test back."""
-    admin = _url_for_database(_database_url(), "postgres")
-    name = f"spo183_{uuid.uuid4().hex[:12]}"
-    with psycopg.connect(admin, autocommit=True) as connection:
-        connection.execute(f'CREATE DATABASE "{name}"')
-    url = _url_for_database(admin, name)
-    upgrade(url)
-    with psycopg.connect(url, row_factory=dict_row) as connection:
-        connection.execute("SELECT 1")
-        yield connection
-        connection.rollback()
-    with psycopg.connect(admin, autocommit=True) as connection:
-        connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
