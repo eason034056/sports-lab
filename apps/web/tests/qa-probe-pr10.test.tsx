@@ -106,7 +106,7 @@ describe("PR 10 defect probes", () => {
       </SlipProvider>,
     );
     expect(screen.queryByText("No picks match these filters.")).toBeNull();
-    expect(screen.getByText("No picks posted yet. Check back closer to tip-off.")).toBeTruthy();
+    expect(screen.getByText("No picks yet. They appear once sportsbooks post lines.")).toBeTruthy();
   });
 
   it("round-trips a schema-valid game id that contains an ampersand", () => {
