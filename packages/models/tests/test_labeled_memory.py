@@ -51,10 +51,11 @@ def _seed(conn: object, games: int = 8) -> None:
                 """
                 INSERT INTO player_game_stats (
                     game_id, player_id, game_date_et, starter, "min",
-                    pts, reb, ast, fg3m, stl, blk, available_at
-                ) VALUES (%s, %s, %s, true, 30, 10, 4, 3, 1, 1, 0, %s)
+                    pts, reb, ast, fg3m, stl, blk, available_at, team_id
+                ) VALUES (%s, %s, %s, true, 30, 10, 4, 3, 1, 1, 0, %s,
+                    (SELECT team_id FROM players WHERE player_id = %s))
                 """,
-                (game_id, player_id, game_date, tip),
+                (game_id, player_id, game_date, tip, player_id),
             )
 
 

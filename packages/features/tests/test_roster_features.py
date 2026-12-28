@@ -52,10 +52,12 @@ def _insert_slate(conn: object, *, line_at: datetime) -> None:
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
         ) VALUES
-            (1, 10, %(game_date)s, TRUE, 30, 10, 4, 3, 1, 1, 0, %(stamp)s),
-            (1, 11, %(game_date)s, TRUE, 28, 8, 3, 2, 1, 0, 0, %(stamp)s)
+            (1, 10, %(game_date)s, TRUE, 30, 10, 4, 3, 1, 1, 0, %(stamp)s,
+                (SELECT team_id FROM players WHERE player_id = 10)),
+            (1, 11, %(game_date)s, TRUE, 28, 8, 3, 2, 1, 0, 0, %(stamp)s,
+                (SELECT team_id FROM players WHERE player_id = 11))
         """,
         {"game_date": game_date, "stamp": VISIBLE},
     )
@@ -122,10 +124,11 @@ def test_roster_features_ignore_rows_published_after_as_of(conn: object) -> None
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
         ) VALUES (
             50, 10, %(game_date)s, TRUE, 40,
-            100, 20, 15, 8, 4, 3, %(stamp)s
+            100, 20, 15, 8, 4, 3, %(stamp)s,
+            (SELECT team_id FROM players WHERE player_id = 10)
         )
         """,
         {"game_date": game_date, "stamp": leaked_stamp},

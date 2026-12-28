@@ -77,13 +77,14 @@ def _stat(
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
         ) VALUES (
             %s, %s, %s, true, %s,
-            %s, %s, %s, %s, %s, %s, %s
+            %s, %s, %s, %s, %s, %s, %s,
+            (SELECT team_id FROM players WHERE player_id = %s)
         )
         """,
-        (game_id, player_id, game_date, minutes, pts, reb, ast, fg3m, stl, blk, tip),
+        (game_id, player_id, game_date, minutes, pts, reb, ast, fg3m, stl, blk, tip, player_id),
     )
 
 
