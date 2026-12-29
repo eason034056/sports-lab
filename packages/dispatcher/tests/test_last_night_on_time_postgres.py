@@ -52,6 +52,7 @@ def _run(conn: Any, status: str, monkeypatch: pytest.MonkeyPatch) -> tuple[int, 
         s3=s3,
         now=FIRST_RUN,
         sync_schedule=lambda *args, **kwargs: 1,
+        verify=lambda site_url: True,
     )
     return code, json.loads(s3.objects["data/v1/public/latest/gamelog/BOS.json"])
 

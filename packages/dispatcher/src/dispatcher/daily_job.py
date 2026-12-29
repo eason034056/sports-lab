@@ -1,4 +1,4 @@
-"""Daily Fargate job: schedule, yesterday boxes, settle, publish game logs.
+"""Daily Fargate job: schedule, yesterday boxes, settle, publish game logs, check the site.
 
 Run ``python -m dispatcher.daily_job``. It runs twice a day: once after the
 last game ends, and again later for games that ran long and for stat
@@ -7,13 +7,16 @@ pre-game task publishes the predictions, so the two never write the same
 file. The job reuses the snapshot task database helper and the ingest BallDontLie key
 helper. A missing public bucket or a missing live model skips publish and
 still exits 0 after the schedule and box-score stages succeed. Database, API,
-and ingest failures exit non-zero so the ECS task-failure alert can fire.
+and ingest failures exit non-zero so the ECS task-failure alert can fire, and
+so does a public site whose files disagree. Only a run that finished every
+stage prints ``DAILY_OK``. An alarm counts that line.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -24,11 +27,15 @@ from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
 from ingest.pipeline import run_schedule
 from ingest.schedule import S3SchedulePublisher, ingest_schedule
+from publish.invariants import verify_main
 
 from dispatcher.snapshot_task import connect
 
 ET = ZoneInfo("America/New_York")
 BDL_API_KEY_SECRET = "sports-lab/bdl-api-key"
+DAILY_OK = "daily ok"
+CACHE_WAIT_SECONDS = 75
+VERIFY_ATTEMPTS = 2
 MARKET_COMPONENTS: dict[str, tuple[str, ...]] = {
     "pts": ("pts",),
     "reb": ("reb",),
@@ -139,8 +146,9 @@ def run_from_environment(
     ingest_boxes: Callable[..., Any] | None = None,
     settle: Callable[..., Any] | None = None,
     publish: Callable[..., Any] | None = None,
+    verify: Callable[[str], bool] | None = None,
 ) -> int:
-    """Run the four morning stages. Return 0 on success and 1 on failure."""
+    """Run the five stages. Return 0 on success and 1 on failure."""
     clock = now if now is not None else datetime.now(UTC)
     opened_conn = None
     opened_client = None
@@ -164,6 +172,7 @@ def run_from_environment(
         boxes_fn = ingest_boxes or _ingest_yesterday_boxes
         settle_fn = settle or settle_yesterday_predictions
         publish_fn = publish or publish_game_logs
+        verify_fn = verify or verify_site
 
         games = schedule_fn(conn, client, now=clock, s3=s3, bucket=bucket)
         print(f"schedule games={games}")
@@ -190,6 +199,14 @@ def run_from_environment(
             return 0
         uploaded = publish_fn(conn, now=clock, s3=s3, bucket=public_bucket)
         print(f"publish uploaded={uploaded}")
+        site_url = env.get("SITE_URL", "").strip()
+        if not site_url:
+            print("verify skipped: SITE_URL is unset")
+            return 0
+        if not verify_fn(site_url):
+            print(f"site check failed {VERIFY_ATTEMPTS} times: {site_url}", file=sys.stderr)
+            return 1
+        print(DAILY_OK)
         return 0
     except (BdlError, MissingApiKey, RuntimeError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -210,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="dispatcher.daily_job",
-        description="Sync the NBA schedule, ingest yesterday's box scores, settle, and publish.",
+        description="Sync the schedule, ingest yesterday's box scores, settle, publish, and check.",
     )
     parser.parse_args(argv)
     return run_from_environment(os.environ)
@@ -291,6 +308,25 @@ def publish_game_logs(conn: Any, *, now: datetime, s3: Any, bucket: str) -> int:
         )
     print(f"publish gamelog through={through.isoformat()} version={version} teams={len(documents)}")
     return len(NBA_TEAMS)
+
+
+def verify_site(
+    site_url: str,
+    *,
+    check: Callable[[list[str]], int] = verify_main,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Check the files users download. A mismatch has to show up twice.
+
+    CloudFront keeps a file for 60 seconds, so each attempt waits longer than
+    that. The second attempt covers a pre-game task that replaced the home
+    page during the first.
+    """
+    for _attempt in range(VERIFY_ATTEMPTS):
+        sleep(CACHE_WAIT_SECONDS)
+        if check(["--base-url", site_url]) == 0:
+            return True
+    return False
 
 
 def _actual_for_market(row: Mapping[str, Any], market: str) -> float | None:
