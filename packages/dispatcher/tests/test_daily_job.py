@@ -391,34 +391,30 @@ def _stub_publish_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
 
 
-def test_publish_public_uploads_cloudfront_gamelog_and_prediction_keys(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Team logs land on the CloudFront path the site fetches. Top-level gamelog/ is unused."""
-    from dispatcher.daily_job import _publish_public
+def test_the_daily_job_uploads_only_game_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Predictions belong to the pre-game task, so the two jobs never share a file."""
+    from dispatcher.daily_job import run_from_environment
 
     _stub_publish_inputs(monkeypatch)
     s3 = FakeS3()
-    uploaded = _publish_public(
-        FakeConn(),
-        now=NOW,
+    code = run_from_environment(
+        _env(),
+        conn=FakeConn(live_models=1),
+        client=FakeClient(),
         s3=s3,
-        bucket="public-bucket",
-        models_bucket="models-bucket",
+        now=NOW,
+        sync_schedule=lambda conn, client, **kwargs: 1,
+        ingest_boxes=lambda conn, client, **kwargs: {"inserted": 0},
+        settle=lambda conn, **kwargs: 0,
     )
-    expected = set(PREDICTION_FILES) | {
+    assert code == 0
+    assert {str(call["Key"]) for call in s3.puts} == {
         f"data/v1/public/latest/gamelog/{team}.json" for team in NBA_TEAMS
     }
-    keys = {str(call["Key"]) for call in s3.puts}
-    assert keys == expected
-    assert uploaded == len(expected)
-    assert all(not key.startswith("gamelog/") for key in keys)
-    assert "gamelog/manifest.json" not in keys
-    assert "data/v1/public/gamelog/manifest.json" not in keys
     for team in NBA_TEAMS:
         key = f"data/v1/public/latest/gamelog/{team}.json"
         call = next(item for item in s3.puts if item["Key"] == key)
-        assert call["Bucket"] == "public-bucket"
+        assert call["Bucket"] == _env()["PUBLIC_DATA_BUCKET"]
         assert call["ContentType"] == "application/json"
         assert call["CacheControl"] == LATEST_GAMELOG_CACHE_CONTROL
         assert call["CacheControl"] != TEAM_CACHE_CONTROL
