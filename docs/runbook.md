@@ -55,6 +55,18 @@ aws ecs list-tasks --region us-east-1 --cluster sports-lab --desired-status STOP
    - Publish refused because the daily data check failed
    - Weekly retrain missing labeled rows or a live model
 
+## A model was trained on another feature version
+
+A pre-game task that stops with `was trained on feature version 1, but this code builds version 2` has a live model that does not match the deployed code. Odds are still recorded. No predictions are written for that run. `--promote-version` refuses the same models.
+
+`FEATURE_VERSION` in `packages/features/src/features/contract.py` goes up when a change gives different feature values. To release such a change:
+
+1. Train every market on the new code. Keep the result as candidates.
+2. Deploy between the last tip of the day and the next 12h point. A game keeps the model version of its first prediction, so a game that already has one cannot be scored by the new code.
+3. Promote each new version with `python -m dispatcher.train_job --promote-version <version>`, run on the new image.
+
+To go back, deploy the previous code first. Then roll the models back as below.
+
 ## Model version rollback
 
 A live switch and a rollback both require explicit approval. `rollback_live_model` restores `previous_live_version` for one market.

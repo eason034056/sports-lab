@@ -218,7 +218,7 @@ def _promote_existing(conn: Any, store: S3ArtifactStore, version: str) -> int:
         load_registered_model(conn, version, store)
     except (ArtifactIntegrityError, ValueError, KeyError, OSError) as exc:
         print(
-            f"promotion refused: artifact for {version} is missing or corrupt: {exc}",
+            f"promotion refused: {version} did not load: {exc}",
             file=sys.stderr,
         )
         return 1

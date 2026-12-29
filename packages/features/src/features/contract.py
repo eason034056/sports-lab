@@ -33,6 +33,12 @@ MARKET_COMPONENTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     }
 )
 
+# Add 1 when the same database rows start to give different feature values.
+# Models trained on the old values then stop loading until they are retrained.
+#   1: a past game counts for the club the player is on today
+#   2: a past game counts for the club the player was on in that game
+FEATURE_VERSION = 2
+
 FEATURE_NAMES: tuple[str, ...] = (
     "player_target_mean_5",
     "player_target_mean_10",
