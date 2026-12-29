@@ -75,6 +75,22 @@ def test_a_market_that_no_book_has_priced_comes_back_without_prices(
     assert load_prepared(store, save_prepared(store, "first/pr", unpriced)) == unpriced
 
 
+def test_a_combo_row_without_component_features_comes_back_without_them(
+    store: LocalArtifactStore, prepared: PreparedMarket
+) -> None:
+    first, second, *others = prepared.rows
+    mixed = replace(prepared, rows=(first, replace(second, component_features={}), *others))
+    assert load_prepared(store, save_prepared(store, "first/pr", mixed)) == mixed
+
+
+def test_a_row_from_another_market_is_refused(
+    store: LocalArtifactStore, prepared: PreparedMarket
+) -> None:
+    stranger = replace(prepared.rows[0], market="pts")
+    with pytest.raises(ValueError, match="pts"):
+        save_prepared(store, "first/pr", replace(prepared, rows=(*prepared.rows, stranger)))
+
+
 def test_a_changed_file_is_refused(
     store: LocalArtifactStore, prepared: PreparedMarket, tmp_path: Path
 ) -> None:
@@ -98,10 +114,11 @@ def test_data_built_with_other_features_is_refused(
         load_prepared(store, uri)
 
 
+@pytest.mark.parametrize("season", ["2025-26", "2026-27"])
 def test_an_exam_season_cannot_be_stored(
-    store: LocalArtifactStore, prepared: PreparedMarket, tmp_path: Path
+    store: LocalArtifactStore, prepared: PreparedMarket, tmp_path: Path, season: str
 ) -> None:
-    exam = replace(prepared.rows[0], season="2025-26")
-    with pytest.raises(ValueError, match="2025-26"):
+    exam = replace(prepared.rows[0], season=season)
+    with pytest.raises(ValueError, match=season):
         save_prepared(store, "first/pr", replace(prepared, rows=(*prepared.rows, exam)))
     assert not [path for path in tmp_path.rglob("*") if path.is_file()]
