@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -17,17 +18,29 @@ from publish.query import (
     load_active_predictions,
     load_books,
     load_form_games,
+    load_game_dates,
     load_latest_gate,
+    load_prediction_dates,
+    load_read_time,
 )
 from publish.schema import validate_game_point, validate_gate, validate_slate
 
 ET = ZoneInfo("America/New_York")
 
 
+class NoActivePredictionError(ValueError):
+    """There is no active prediction to publish."""
+
+
 @dataclass(frozen=True)
 class Publication:
-    """The documents one publish writes, keyed by public path pieces."""
+    """The documents one publish writes, keyed by public path pieces.
 
+    ``read_at`` is the database clock just before the rows were read, so the
+    documents hold every change committed by then.
+    """
+
+    read_at: datetime
     date_et: str
     slates: dict[str, dict[str, Any]]
     games: dict[tuple[str, str], dict[str, Any]]
@@ -35,13 +48,24 @@ class Publication:
     gate: dict[str, Any] | None
 
 
-def build_publication(conn: Any, *, now: datetime) -> Publication:
-    """Build every slate and game file from the current active rows."""
+def build_publication(
+    conn: Any, *, now: datetime, game_ids: Collection[int] | None = None
+) -> Publication:
+    """Build the slate and game files from the current active rows.
+
+    ``game_ids`` limits the build to the dates of those games, plus the date on
+    the home page. That date can differ from theirs, and it can change with no
+    new prediction. By default every date is built.
+    """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    rows = load_active_predictions(conn)
-    if not rows:
-        raise ValueError("no active prediction rows to publish")
+    read_at = load_read_time(conn)
+    published = load_prediction_dates(conn)
+    if not published:
+        raise NoActivePredictionError("no active prediction rows to publish")
+    home = _home_date(now, published)
+    wanted = published if game_ids is None else load_game_dates(conn, game_ids) | {home}
+    rows = load_active_predictions(conn, wanted)
     by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         by_date[_date_et(row)].append(row)
@@ -51,8 +75,7 @@ def build_publication(conn: Any, *, now: datetime) -> Publication:
         slate, game_docs = _build_date(conn, date_et, date_rows, now=now)
         slates[date_et] = slate
         games.update(game_docs)
-    latest_date = _latest_date(now, slates)
-    latest = slates[latest_date]
+    latest = slates[home.isoformat()]
     for slate in slates.values():
         validate_slate(slate)
     for document in games.values():
@@ -60,7 +83,14 @@ def build_publication(conn: Any, *, now: datetime) -> Publication:
     gate = _build_gate(load_latest_gate(conn))
     if gate is not None:
         validate_gate(gate)
-    return Publication(date_et=latest_date, slates=slates, games=games, latest=latest, gate=gate)
+    return Publication(
+        read_at=read_at,
+        date_et=home.isoformat(),
+        slates=slates,
+        games=games,
+        latest=latest,
+        gate=gate,
+    )
 
 
 def _build_gate(decisions: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any] | None:
@@ -246,11 +276,8 @@ def _tip_et(tip: datetime) -> str:
     return f"{hour}:{local.strftime('%M %p')}"
 
 
-def _latest_date(now: datetime, slates: dict[str, dict[str, Any]]) -> str:
-    today = now.astimezone(ET).date().isoformat()
-    if today in slates:
-        return today
-    upcoming = sorted(date for date in slates if date >= today)
-    if upcoming:
-        return upcoming[0]
-    return sorted(slates)[-1]
+def _home_date(now: datetime, dates: Collection[date]) -> date:
+    """Return today in New York, else the next date, else the last one."""
+    today = now.astimezone(ET).date()
+    upcoming = [value for value in dates if value >= today]
+    return min(upcoming) if upcoming else max(dates)

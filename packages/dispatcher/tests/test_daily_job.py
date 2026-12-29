@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -361,41 +360,11 @@ def test_yesterday_is_the_eastern_calendar_date() -> None:
     assert yesterday_et(late).isoformat() == "2026-01-14"
 
 
-PREDICTION_FILES: dict[str, bytes] = {
-    "data/v1/public/latest/slate.json": b'{"slate":"latest","date_et":"2026-01-16"}\n',
-    "data/v1/public/latest/games/7001/12h.json": b'{"game":"latest"}\n',
-    "data/v1/public/slates/2026-01-16.json": b'{"slate":"day"}\n',
-    "data/v1/public/games/7001/12h.json": b'{"game":"immutable"}\n',
-    "data/v1/public/gate.json": b'{"gate":1}\n',
-}
-
-
-def _write_prediction_tree(output_dir: Path) -> None:
-    for relative, body in PREDICTION_FILES.items():
-        path = output_dir / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
-
-
-def _stub_publish_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_publish_predictions(
-        conn: Any,
-        output_dir: Path,
-        *,
-        now: datetime,
-    ) -> None:
-        del conn, now
-        _write_prediction_tree(Path(output_dir))
-
-    monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
-    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
-
-
 def test_the_daily_job_uploads_only_game_logs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Predictions belong to the pre-game task, so the two jobs never share a file."""
     from dispatcher.daily_job import run_from_environment
 
-    _stub_publish_inputs(monkeypatch)
+    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
     s3 = FakeS3()
     code = run_from_environment(
         _env(),

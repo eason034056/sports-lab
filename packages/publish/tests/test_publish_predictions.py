@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -52,7 +52,7 @@ def _public(root: Path, *parts: str) -> Path:
 
 def test_query_returns_active_rows_and_ignores_superseded(conn: object) -> None:
     seed_active_slate(conn)
-    rows = load_active_predictions(conn)
+    rows = load_active_predictions(conn, [date.fromisoformat(DATE_ET)])
     assert rows
     assert all(row["status"] == "active" for row in rows)
     assert all(row["tip_utc"] == TIP for row in rows)
@@ -262,7 +262,7 @@ def test_invented_line_is_not_written_when_median_is_missing(conn: object) -> No
            AND status = 'active'
         """
     )
-    rows = load_active_predictions(conn)
+    rows = load_active_predictions(conn, [date.fromisoformat(DATE_ET)])
     stl = next(row for row in rows if row["market"] == "stl" and row["snapshot_point"] == "1h")
     assert stl["line"] is None
     assert stl["edge"] is None

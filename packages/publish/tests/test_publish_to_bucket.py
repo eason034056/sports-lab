@@ -9,6 +9,7 @@ from decimal import Decimal
 import pytest
 from botocore.exceptions import ClientError
 from db.constants import MARKETS, SNAPSHOT_POINTS
+from publish import build
 from publish.upload import publish_to_bucket
 from publish_db import admin_url, conn, migrated_database
 from publish_s3 import FakeBucket
@@ -79,7 +80,9 @@ def test_a_refused_put_fails_the_publish(conn: object) -> None:
         publish_to_bucket(conn, s3, BUCKET, now=NOW)
 
 
-def test_an_older_read_that_uploads_last_keeps_the_newer_files(conn: object) -> None:
+def test_an_older_read_that_uploads_last_keeps_the_newer_files(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
     seed_active_slate(conn)
     s3 = FakeBucket()
 
@@ -90,11 +93,20 @@ def test_an_older_read_that_uploads_last_keeps_the_newer_files(conn: object) -> 
     s3.before_put[f"data/v1/public/games/{GAME_ID}/12h.json"] = newer_job
     publish_to_bucket(conn, s3, BUCKET, now=NOW)
     assert _line(s3, SLATE) == _line(s3, CURRENT_GAME) == 3.5
+    newer, older = capsys.readouterr().out.splitlines()
+    assert newer == "publish uploaded=10 unchanged=0 stale=0"
+    assert older == "publish uploaded=0 unchanged=7 stale=3"
 
 
-def test_a_newer_file_that_lands_between_the_check_and_the_put_is_kept(conn: object) -> None:
+@pytest.mark.parametrize(
+    "conflict", [("PreconditionFailed", 412), ("ConditionalRequestConflict", 409)]
+)
+def test_a_newer_file_that_lands_between_the_check_and_the_put_is_kept(
+    conn: object, conflict: tuple[str, int]
+) -> None:
     seed_active_slate(conn)
     s3 = FakeBucket()
+    s3.conflict = conflict
     publish_to_bucket(conn, s3, BUCKET, now=NOW)
 
     def newer_job() -> None:
@@ -105,6 +117,25 @@ def test_a_newer_file_that_lands_between_the_check_and_the_put_is_kept(conn: obj
     s3.before_put[SLATE] = newer_job
     publish_to_bucket(conn, s3, BUCKET, now=NOW)
     assert _line(s3, SLATE) == 3.5
+
+
+def test_a_newer_file_published_during_a_slow_build_is_kept(
+    conn: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older job has read its rows, but has not finished building."""
+    seed_active_slate(conn)
+    s3 = FakeBucket()
+    load_latest_gate = build.load_latest_gate
+
+    def newer_job_runs_first(conn: object) -> dict:
+        monkeypatch.setattr(build, "load_latest_gate", load_latest_gate)
+        _fill_line(conn, "3.5")
+        publish_to_bucket(conn, s3, BUCKET, now=NOW)
+        return load_latest_gate(conn)
+
+    monkeypatch.setattr(build, "load_latest_gate", newer_job_runs_first)
+    publish_to_bucket(conn, s3, BUCKET, now=NOW)
+    assert _line(s3, SLATE) == _line(s3, CURRENT_GAME) == 3.5
 
 
 def test_a_file_that_never_settles_fails_the_publish(conn: object) -> None:

@@ -22,6 +22,7 @@ class FakeBucket:
         self.put_keys: list[str] = []
         self.before_put: dict[str, Callable[[], None]] = {}
         self.fail_on: str | None = None
+        self.conflict = ("PreconditionFailed", 412)
 
     def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         if Key not in self.objects:
@@ -36,9 +37,9 @@ class FakeBucket:
         if key == self.fail_on:
             raise _error("AccessDenied", 403, "PutObject")
         if kwargs.get("IfNoneMatch") == "*" and key in self.objects:
-            raise _error("PreconditionFailed", 412, "PutObject")
+            raise _error(*self.conflict, "PutObject")
         if "IfMatch" in kwargs and kwargs["IfMatch"] != self._etag(key):
-            raise _error("PreconditionFailed", 412, "PutObject")
+            raise _error(*self.conflict, "PutObject")
         self.objects[key] = kwargs["Body"]
         self.metadata[key] = dict(kwargs.get("Metadata", {}))
         self.put_keys.append(key)

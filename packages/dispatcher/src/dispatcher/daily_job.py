@@ -1,9 +1,10 @@
-"""Daily Fargate job: schedule, yesterday boxes, settle, publish.
+"""Daily Fargate job: schedule, yesterday boxes, settle, publish game logs.
 
 Run ``python -m dispatcher.daily_job``. It runs twice a day: once after the
 last game ends, and again later for games that ran long and for stat
-corrections. A second run with nothing new changes no box score. The job
-reuses the snapshot task database helper and the ingest BallDontLie key
+corrections. A second run with nothing new changes no box score. The
+pre-game task publishes the predictions, so the two never write the same
+file. The job reuses the snapshot task database helper and the ingest BallDontLie key
 helper. A missing public bucket or a missing live model skips publish and
 still exits 0 after the schedule and box-score stages succeed. Database, API,
 and ingest failures exit non-zero so the ECS task-failure alert can fire.
@@ -162,7 +163,7 @@ def run_from_environment(
         schedule_fn = sync_schedule or _sync_schedule
         boxes_fn = ingest_boxes or _ingest_yesterday_boxes
         settle_fn = settle or settle_yesterday_predictions
-        publish_fn = publish or _publish_public
+        publish_fn = publish or publish_game_logs
 
         games = schedule_fn(conn, client, now=clock, s3=s3, bucket=bucket)
         print(f"schedule games={games}")
@@ -187,13 +188,7 @@ def run_from_environment(
         if live == 0:
             print("publish skipped: no live model version")
             return 0
-        uploaded = publish_fn(
-            conn,
-            now=clock,
-            s3=s3,
-            bucket=public_bucket,
-            models_bucket=env.get("MODELS_BUCKET", "").strip(),
-        )
+        uploaded = publish_fn(conn, now=clock, s3=s3, bucket=public_bucket)
         print(f"publish uploaded={uploaded}")
         return 0
     except (BdlError, MissingApiKey, RuntimeError, OSError, ValueError) as exc:
@@ -260,15 +255,8 @@ def _ingest_yesterday_boxes(conn: Any, client: Any, *, now: datetime) -> Any:
     return diff
 
 
-def _publish_public(
-    conn: Any,
-    *,
-    now: datetime,
-    s3: Any,
-    bucket: str,
-    models_bucket: str,
-) -> int:
-    """Build prediction JSON and team game logs, then upload them.
+def publish_game_logs(conn: Any, *, now: datetime, s3: Any, bucket: str) -> int:
+    """Upload the thirty team game logs and return how many files were put.
 
     Box scores load through ``yesterday_et(now)``, as known at ``now``. Team
     files upload under the dateless ``latest/gamelog`` pointer.
@@ -285,11 +273,7 @@ def _publish_public(
     from gamelog.query import load_log_rows
     from gamelog.schema import validate_publication
     from gamelog.teams import NBA_TEAMS
-    from publish.upload import publish_to_bucket
 
-    if models_bucket:
-        print(f"publish models_bucket={models_bucket}")
-    uploaded = publish_to_bucket(conn, s3, bucket, now=now)
     through = yesterday_et(now)
     rows = load_log_rows(conn, parse_through(through.isoformat()), as_of=now)
     logs = build_team_log(rows, through)
@@ -305,9 +289,8 @@ def _publish_public(
             ContentType="application/json",
             CacheControl=LATEST_CACHE_CONTROL,
         )
-        uploaded += 1
     print(f"publish gamelog through={through.isoformat()} version={version} teams={len(documents)}")
-    return uploaded
+    return len(NBA_TEAMS)
 
 
 def _actual_for_market(row: Mapping[str, Any], market: str) -> float | None:

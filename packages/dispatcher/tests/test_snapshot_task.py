@@ -7,6 +7,7 @@ import json
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -295,22 +296,22 @@ def _timeout_http() -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
-def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> list[set[int]]:
+    """Write a fixed tree in place of the build. Return the game ids of each call."""
+    published: list[set[int]] = []
+
     def fake_publish_predictions(
-        conn: Any,
-        output_dir: Path,
-        *,
-        now: datetime,
-    ) -> None:
-        del conn, now
-        root = Path(output_dir)
+        conn: Any, output_dir: Path, *, now: datetime, game_ids: set[int]
+    ) -> SimpleNamespace:
+        published.append(game_ids)
         for relative, body in PREDICTION_FILES.items():
-            path = root / relative
+            path = output_dir / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(body)
+        return SimpleNamespace(read_at=now)
 
     monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
-    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
+    return published
 
 
 def _stub_writer(monkeypatch: pytest.MonkeyPatch, written: list[tuple[int, str]]) -> None:
@@ -376,7 +377,7 @@ def test_happy_path_archives_injuries_infers_and_publishes(
     """Committed odds are followed by the injury PDF, pinned inference, and public JSON."""
     written: list[tuple[int, str]] = []
     _stub_writer(monkeypatch, written)
-    _stub_publish(monkeypatch)
+    published = _stub_publish(monkeypatch)
     code, conn, s3, client = _run(monkeypatch)
     assert code == 0
     assert client.calls == [GAME_ID]
@@ -392,6 +393,7 @@ def test_happy_path_archives_injuries_infers_and_publishes(
     assert written == [(GAME_ID, POINT)]
     public_keys = {str(call["Key"]) for call in s3.puts if call.get("Bucket") == "public-bucket"}
     assert public_keys == set(PREDICTION_FILES)
+    assert published == [{GAME_ID}]
 
 
 def test_injury_403_keeps_odds_and_still_infers_and_publishes(
