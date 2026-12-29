@@ -13,16 +13,43 @@ npx --yes aws-cdk@2.1150.0 deploy SportsLabProd --require-approval never -c aler
 
 Skip `cdk bootstrap` when the account already has the CDK qualifier `hnb659fds` bootstrap stack in `us-east-1`. The first stack update is `cdk deploy SportsLabProd -c alertEmail=<real-email>`. After the stack exists, set the GitHub repository variable `ALERT_EMAIL` to the same real address. `.github/workflows/deploy.yml` then runs on push to `master` and on `workflow_dispatch` from `master`.
 
-Daily ingest and prediction publish run in the Fargate task started by EventBridge rule `DailyMorningPipelineSchedule` at 06:45 and 13:45 UTC (`python -m dispatcher.daily_job`). The first run stores last night's games before the next 12h predictions. The second picks up games that ran long (`unfinished=` in the log) and stat corrections. Weekly retrain is still a CLI job. Those jobs do not yet emit `SportsLab/Pipelines` metrics, so the matching alarms stay OK until a metric is published. After a failed run, put a failure metric so the matching alarm can fire:
+Daily ingest and game-log publish run in the Fargate task started by EventBridge rule `DailyMorningPipelineSchedule` at 06:45 and 13:45 UTC (`python -m dispatcher.daily_job`). The first run stores last night's games before the next 12h predictions. The second picks up games that ran long (`unfinished=` in the log) and stat corrections. The pre-game task publishes the predictions, for the dates it just scored and the home page. In its `publish uploaded= unchanged= stale=` log line, `stale` counts files that another task had already published from a later read. That is expected when two tasks overlap. Weekly retrain is still a CLI job.
+
+After it uploads the game logs, the daily job waits 75 seconds for the CloudFront cache and runs `publish verify` against the public site. A mismatch has to show up twice before the job fails. A run that finished every stage ends with the line `daily ok`.
+
+## What each alert means
+
+Every alert emails the `sports-lab-alerts` topic.
+
+| Alert | What happened | Look first at |
+| --- | --- | --- |
+| `SnapshotTaskFailure` rule | A Fargate task exited non-zero: daily, pre-game, or training | That task's log stream |
+| `DailyJobSilenceAlarm` | No `daily ok` for 19 hours. The job did not start, failed, or skipped a stage | The last daily log. A `skipped:` line names the missing setting or model |
+| `DispatcherSilenceAlarm` | The dispatcher has not run for 15 minutes | EventBridge rule `SnapshotDispatchSchedule`, enabled or not |
+| `DispatcherErrorAlarm`, `DispatcherThrottleAlarm` | The dispatcher ran and failed | The dispatcher log |
+| `DispatcherScheduleFailureAlarm`, `DailyMorningScheduleFailureAlarm` | EventBridge could not start its target | The rule's target and role |
+| `MissedPointsAlarm` | A snapshot point passed without a run. Its odds cannot be fetched again | The dispatcher log line with `MissedPoints` names the games and points |
+
+The two custom metrics, `DailyJobSucceeded` and `MissedPoints`, are in the CloudWatch namespace `SportsLab/Pipelines`.
+
+Two cases are expected:
+
+- `DailyJobSilenceAlarm` emails once right after the deploy that creates it, because no run has printed `daily ok` yet. It returns to OK after the next daily run.
+- A tip time that moves on game day counts the points already past under the new tip as missed.
+
+`publish verify` compares the home page with the game logs. Last night's game may differ, because box scores can arrive or be corrected after a prediction. Any older difference is a real mismatch. To run the same check by hand:
 
 ```bash
-aws cloudwatch put-metric-data --region us-east-1 \
-  --namespace SportsLab/Pipelines \
-  --metric-name DailyIngestFailures \
-  --value 1
+uv run python -m publish verify --base-url "https://$(aws cloudformation describe-stacks --region us-east-1 --stack-name SportsLabProd --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text)"
 ```
 
-Use `SnapshotRecorderFailures`, `PredictionPublishFailures`, or `WeeklyRetrainFailures` for those jobs.
+To test the silence alarm, disable the daily rule for a day, wait for the email, and enable it again:
+
+```bash
+rule=$(aws events list-rules --region us-east-1 --query "Rules[?starts_with(Name, 'SportsLabProd-DailyMorningPipelineSchedule')].Name" --output text)
+aws events disable-rule --region us-east-1 --name "$rule"
+aws events enable-rule --region us-east-1 --name "$rule"
+```
 
 ## Failure triage
 
@@ -55,15 +82,63 @@ aws ecs list-tasks --region us-east-1 --cluster sports-lab --desired-status STOP
    - Publish refused because the daily data check failed
    - Weekly retrain missing labeled rows or a live model
 
+## Train and promote models
+
+Training and serving are two Fargate tasks with separate images and roles.
+
+| | `sports-lab-train` | `sports-lab-snapshot` |
+| --- | --- | --- |
+| Image | ECR `sports-lab-train`, built by hand from `dev` | The pipeline repository, built on each deploy from `master` |
+| Size | 2 vCPU, 16 GB, enough for one market | 0.5 vCPU, 1 GB |
+| Models bucket | Read, and add new files. It cannot replace or delete one | Read |
+| Raw bucket, public site | No access | Read and write |
+| `--promote-version` | Refused | Allowed |
+
+1. Merge the training code to `dev` and build its image. A release from `master` is not needed.
+
+```bash
+gh workflow run train-image.yml --ref dev
+```
+
+2. Pick a new experiment id. Model files are write-once, so an id that already holds another model stops the run with `already holds another model`. Start one task per market. A market takes about three hours.
+
+```bash
+output() { aws cloudformation describe-stacks --region us-east-1 --stack-name SportsLabProd --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+network="awsvpcConfiguration={subnets=[$(output PublicSubnetIds)],securityGroups=[$(output FargateSecurityGroupId)],assignPublicIp=ENABLED}"
+experiment=<new-experiment-id>
+for market in pts reb ast fg3m stl blk pr pa ra pra; do
+  aws ecs run-task --region us-east-1 --cluster sports-lab --launch-type FARGATE \
+    --task-definition sports-lab-train --started-by "$experiment" --network-configuration "$network" \
+    --overrides '{"containerOverrides":[{"name":"train","command":["python","-m","dispatcher.train_job","--experiment-id","'"$experiment"'","--markets","'"$market"'"]}]}' \
+    --query "tasks[0].taskArn" --output text
+done
+```
+
+3. Read the result in `/ecs/sports-lab-snapshot`, in the log streams that start with `train/`. A finished run prints `gate`, `candidates registered=` and `returns` lines. A failed run emails `sports-lab-alerts`. The model stays a candidate either way.
+
+```bash
+aws logs tail /ecs/sports-lab-snapshot --region us-east-1 --since 12h --log-stream-name-prefix train/
+```
+
+4. Promote one version on the production task. That image is the one that will load the model, so it refuses a model it cannot use.
+
+```bash
+version="$experiment:pts:holdout"
+aws ecs run-task --region us-east-1 --cluster sports-lab --launch-type FARGATE \
+  --task-definition sports-lab-snapshot --started-by promote --network-configuration "$network" \
+  --overrides '{"containerOverrides":[{"name":"snapshot","command":["python","-m","dispatcher.train_job","--promote-version","'"$version"'"]}]}' \
+  --query "tasks[0].taskArn" --output text
+```
+
 ## A model was trained on another feature version
 
 A pre-game task that stops with `was trained on feature version 1, but this code builds version 2` has a live model that does not match the deployed code. Odds are still recorded. No predictions are written for that run. `--promote-version` refuses the same models.
 
 `FEATURE_VERSION` in `packages/features/src/features/contract.py` goes up when a change gives different feature values. To release such a change:
 
-1. Train every market on the new code. Keep the result as candidates.
+1. Merge the change to `dev` and train every market on it, as above. The result stays a candidate.
 2. Deploy between the last tip of the day and the next 12h point. A game keeps the model version of its first prediction, so a game that already has one cannot be scored by the new code.
-3. Promote each new version with `python -m dispatcher.train_job --promote-version <version>`, run on the new image.
+3. Promote each new version on the `sports-lab-snapshot` task, as above.
 
 To go back, deploy the previous code first. Then roll the models back as below.
 

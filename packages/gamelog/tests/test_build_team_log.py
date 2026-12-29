@@ -62,7 +62,7 @@ def test_sparse_rows_are_skipped_instead_of_raising() -> None:
     rows: list[object] = [
         "not a row",
         _row(player=" ", position="G"),
-        _row(player="Skipped", position="SG"),
+        _row(player="Skipped", position="Bench"),
         _row(player="Eden Brooks", player_id=2, position="F-G", pts="nope"),
         _row(player="Micah Lang", player_id=3, position="C", team="NSQ"),
         _row(
@@ -143,6 +143,17 @@ def test_reversed_position_aliases_and_every_bdl_position() -> None:
         "Quinn Vale": "G-F",
     }
     assert set(positions.values()) == set(POSITIONS)
+
+
+def test_a_specific_position_keeps_the_player_in_the_log() -> None:
+    """BallDontLie lists a few players as SG or PF instead of G or F."""
+    specs = [("PG", "G"), ("SG", "G"), ("SF", "F"), ("PF", "F")]
+    rows = [
+        _row(player=stored, player_id=index, position=stored, game_id=index)
+        for index, (stored, _published) in enumerate(specs, start=1)
+    ]
+    players = build_team_log(rows, "2026-11-11")["NYK"].players
+    assert {player.player: player.position for player in players} == dict(specs)
 
 
 def test_team_switch_keeps_a_game_only_when_that_team_played() -> None:

@@ -86,10 +86,17 @@ def _bucket_id_by_purpose(res: dict[str, Any], purpose: str) -> str:
     return matches[0]
 
 
+def _snapshot_task_id(res: dict[str, Any]) -> str:
+    [logical_id] = [
+        logical_id
+        for logical_id, task in _of_type(res, "AWS::ECS::TaskDefinition").items()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
+    return logical_id
+
+
 def _snapshot_task(res: dict[str, Any]) -> dict[str, Any]:
-    tasks = list(_of_type(res, "AWS::ECS::TaskDefinition").values())
-    assert len(tasks) == 1
-    return tasks[0]["Properties"]
+    return res[_snapshot_task_id(res)]["Properties"]
 
 
 def _snapshot_container(res: dict[str, Any]) -> dict[str, Any]:
@@ -306,7 +313,7 @@ def test_daily_morning_schedule_runs_fargate_twice_a_day() -> None:
     assert len(targets) == 1
     target = targets[0]
     cluster_id = next(iter(_of_type(res, "AWS::ECS::Cluster")))
-    task_id = next(iter(_of_type(res, "AWS::ECS::TaskDefinition")))
+    task_id = _snapshot_task_id(res)
     assert cluster_id in json.dumps(target["Arn"]) or _ref_id(target["Arn"]) == cluster_id
     ecs = target["EcsParameters"]
     assert ecs["LaunchType"] == "FARGATE"

@@ -22,7 +22,6 @@ from models.registry import get_model_version, list_model_versions, register_mod
 from odds_history.median_builder import persist_medians, rebuild_medians
 
 MODELS_BUCKET = "models-bucket"
-PUBLIC_BUCKET = "public-bucket"
 EXPERIMENT_ID = "manual-train"
 SMALL = {
     "n_estimators": 4,
@@ -97,7 +96,7 @@ def _env(**overrides: str) -> dict[str, str]:
     env = {
         "DATABASE_URL": "postgresql://sports@localhost/sports_lab",
         "MODELS_BUCKET": MODELS_BUCKET,
-        "PUBLIC_DATA_BUCKET": PUBLIC_BUCKET,
+        "SERVES_LIVE_MODELS": "true",
     }
     env.update(overrides)
     return env
@@ -380,50 +379,40 @@ def test_a_failed_price_read_exits_nonzero_and_keeps_the_trained_candidates(
     assert {row["market"] for row in list_model_versions(conn)} == set(MARKETS)
 
 
-def test_promote_succeeds_when_at_least_one_gate_passes(
-    conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("flag", ["--promote", "--publish"])
+def test_training_cannot_change_what_the_site_serves(
+    conn: object, monkeypatch: pytest.MonkeyPatch, flag: str
 ) -> None:
-    """A passing gate promotes that market through promote_model_version."""
     _install_train_stubs(monkeypatch, passing=True)
     s3 = FakeS3()
-    code = _run(
-        conn,
-        s3,
-        ["--promote", "--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"],
-    )
-    captured = capsys.readouterr()
-    assert code == 0
-    live = list_model_versions(conn, status="live")
-    assert live
-    assert {row["market"] for row in live} == {"pts"}
-    pts = get_model_version(conn, f"{EXPERIMENT_ID}:pts:holdout")
-    assert pts is not None
-    assert pts["status"] == "live"
-    reb = get_model_version(conn, f"{EXPERIMENT_ID}:reb:holdout")
-    assert reb is not None
-    assert reb["status"] == "candidate"
-    assert "live" in captured.out
+
+    with pytest.raises(SystemExit) as raised:
+        _run(conn, s3, [flag, "--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"])
+
+    assert raised.value.code == 2
+    assert s3.puts == []
+    assert list_model_versions(conn) == []
 
 
-def test_promote_refuses_when_zero_gates_pass(
+def test_a_passing_gate_still_leaves_the_model_a_candidate(
     conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Zero passing gates leaves every candidate unpromoted and exits 1."""
+    _install_train_stubs(monkeypatch, passing=True)
+
+    assert _run(conn, FakeS3(), ["--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"]) == 0
+
+    assert "gates passed=1/40" in capsys.readouterr().out
+    assert {row["status"] for row in list_model_versions(conn)} == {"candidate"}
+
+
+def test_a_model_records_the_commit_its_image_was_built_from(
+    conn: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _install_train_stubs(monkeypatch, passing=False)
-    s3 = FakeS3()
-    code = _run(
-        conn,
-        s3,
-        ["--promote", "--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"],
-    )
-    captured = capsys.readouterr()
-    assert code == 1
-    rows = list_model_versions(conn)
-    assert rows
-    assert {row["status"] for row in rows} == {"candidate"}
-    assert list_model_versions(conn, status="live") == []
-    combined = captured.out + captured.err
-    assert "refus" in combined.lower() or "0" in combined
+
+    assert _run(conn, FakeS3(), ["--experiment-id", "new"], env=_env(CODE_SHA="f00d")) == 0
+
+    assert {row["code_sha"] for row in list_model_versions(conn)} == {"f00d"}
 
 
 def _seed_registered_bundle(
@@ -486,6 +475,22 @@ def test_promote_version_promotes_without_retraining(
     assert stored["status"] == "live"
     assert stored["market"] == "pts"
     assert version in captured.out
+
+
+def test_only_the_code_that_serves_a_model_can_promote_it(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The training image comes from ``dev``, which can build other features than the site."""
+    s3 = FakeS3()
+    _seed_registered_bundle(conn, s3, "pts-manual-ready")
+    env = _env()
+    del env["SERVES_LIVE_MODELS"]
+
+    code = _run(conn, s3, ["--promote-version", "pts-manual-ready"], env=env)
+
+    assert code == 1
+    assert "sports-lab-snapshot" in capsys.readouterr().err
+    assert list_model_versions(conn, status="live") == []
 
 
 def test_promote_version_unknown_version_exits_nonzero(
@@ -573,16 +578,6 @@ def test_missing_models_bucket_exits_nonzero(
     assert code != 0
     combined = captured.out + captured.err
     assert "MODELS_BUCKET" in combined
-
-
-def test_promote_and_promote_version_are_mutually_exclusive(
-    conn: object, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Passing both promotion flags is an argparse error."""
-    s3 = FakeS3()
-    with pytest.raises(SystemExit) as raised:
-        _run(conn, s3, ["--promote", "--promote-version", "pts-manual-ready"])
-    assert raised.value.code not in (0, None)
 
 
 def test_empty_historical_predictions_exit_before_s3_load(

@@ -1,0 +1,223 @@
+"""Read-only measurement of what the model adds to the bookmakers' price.
+
+Run ``python -m dispatcher.measure_edge``. It retrains fixed recipes on the
+seasons before 2023-24 and before 2024-25, predicts each of those seasons,
+and prints returns, weights, and holdout scores. It does not read a saved
+model, score 2025-26, write a file, or write to the database. The whole run
+is one read-only transaction, so Postgres refuses a write.
+
+How to read the output was fixed before the first run:
+
+* ``mean`` is the recipe that decides. ``median`` shows the kind of model that
+  is live today.
+* The model knows something the price does not when ``gain`` is above two
+  errors and ``weight`` is positive in both seasons. There are 16 regions
+  besides ``all``, so one region alone needs three errors.
+* The model is worth betting only when its ``bets`` return is above two
+  errors. A return that ``price_only_bets`` also reaches is not the model's.
+* A model that does not lead always betting the under has shown no skill.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any
+
+from backtest.assemble import lines_from_medians
+from backtest.edge import (
+    REGIONS,
+    Estimate,
+    PricedProp,
+    fit_price_model,
+    lead_over,
+    newly_out_minutes,
+    price_props,
+    prop_key,
+    score_holdout,
+    side_returns,
+)
+from backtest.lines import load_lines_from_db, load_quotes_from_db
+from backtest.roi import QuoteKey
+from db.constants import MARKETS, SNAPSHOT_POINTS
+from db.median import VendorQuote
+from models.cli import DEFAULT_HYPERPARAMS
+from models.contract import LabeledRow, VariantSpec, require_market
+from models.dataset import build_labeled_rows
+from models.history import SELECTION_LINE_SEASONS
+from models.model import TrainedModel, fit_model
+
+from dispatcher.snapshot_task import connect
+
+RECIPES: Mapping[str, VariantSpec] = MappingProxyType(
+    {
+        "mean": VariantSpec("pooled", "mean", "direct", False),
+        "median": VariantSpec("pooled", "median", "direct", False),
+    }
+)
+PRICES = ("mean", "best")
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    conn: Any = None,
+) -> int:
+    """Print the measurement. Return 0 on success and 1 when nothing can be measured."""
+    args = _parser().parse_args(argv)
+    opened = None
+    try:
+        markets = tuple(require_market(item.strip()) for item in args.markets.split(","))
+        if conn is None:
+            conn = opened = connect(os.environ if env is None else env)
+        conn.execute("SET TRANSACTION READ ONLY")
+        for line in measure(conn, markets):
+            print(line, flush=True)
+        return 0
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    finally:
+        if opened is not None:
+            opened.close()
+
+
+def measure(conn: Any, markets: Sequence[str]) -> Iterator[str]:
+    """Yield the report lines for ``markets``."""
+    labeled = build_labeled_rows(conn, markets=markets)
+    if not labeled:
+        raise ValueError("no labeled rows: check games.available_at and player_game_stats")
+    lines = lines_from_medians(load_lines_from_db(conn))
+    found: dict[tuple[str, str], list[PricedProp]] = {}
+    for market in markets:
+        rows = [row for row in labeled if row.market == market]
+        for season in SELECTION_LINE_SEASONS:
+            in_season = [row for row in rows if row.season == season]
+            lined = [row for row in in_season if prop_key(row) in lines]
+            if not lined:
+                continue
+            seen = sum(row.line is not None for row in in_season)
+            yield (
+                f"coverage market={market} season={season} labeled={len(in_season)} "
+                f"stored={len(lined)} seen_at_cutoff={seen}"
+            )
+            quotes = _quotes(conn, market, lined)
+            newly_out = newly_out_minutes(in_season)
+            for recipe in RECIPES:
+                model = train_before(season, rows, market=market, recipe=recipe)
+                priced = price_props(
+                    lined, model.predict(lined), lines, quotes, newly_out=newly_out
+                )
+                yield (
+                    f"priced market={market} season={season} recipe={recipe} "
+                    f"n={len(priced.props)} unpriced={priced.n_unpriced}"
+                )
+                found.setdefault((recipe, season), []).extend(priced.props)
+    for recipe in RECIPES:
+        by_season = {season: found.get((recipe, season), []) for season in SELECTION_LINE_SEASONS}
+        yield from _return_lines(recipe, by_season, markets)
+        yield from _weight_lines(recipe, by_season)
+
+
+def train_before(
+    season: str, rows: Sequence[LabeledRow], *, market: str, recipe: str
+) -> TrainedModel:
+    """Fit one recipe on the seasons before ``season``."""
+    past = [row for row in rows if row.season < season]
+    return fit_model(
+        past,
+        market=market,
+        family="lightgbm",
+        variant=RECIPES[recipe],
+        hyperparams=DEFAULT_HYPERPARAMS,
+        trained_through=max((row.game_date_et for row in past), default=None),
+        code_sha="measure",
+        version=f"measure:{market}:{recipe}:{season}",
+    )
+
+
+def _quotes(
+    conn: Any, market: str, rows: Sequence[LabeledRow]
+) -> dict[QuoteKey, list[VendorQuote]]:
+    game_ids = sorted({row.game_id for row in rows})
+    quotes: dict[QuoteKey, list[VendorQuote]] = {}
+    for point in SNAPSHOT_POINTS:
+        quotes |= load_quotes_from_db(conn, market=market, snapshot_point=point, game_ids=game_ids)
+    return quotes
+
+
+def _return_lines(
+    recipe: str, by_season: Mapping[str, Sequence[PricedProp]], markets: Sequence[str]
+) -> Iterator[str]:
+    for season, props in by_season.items():
+        for scope in ("all", *markets):
+            chosen = [prop for prop in props if REGIONS[scope](prop)]
+            for price in PRICES:
+                returns = side_returns(chosen, price=price)
+                if returns["model"] is None:
+                    continue
+                overs = sum(prop.side == "over" for prop in chosen) / len(chosen)
+                yield (
+                    f"returns recipe={recipe} season={season} scope={scope} price={price} "
+                    f"n={len(chosen)} over_share={overs:.4f} "
+                    + " ".join(_estimate(side, score) for side, score in returns.items())
+                    + " "
+                    + _estimate("lead_over_under", lead_over(chosen, "under", price=price))
+                )
+
+
+def _weight_lines(recipe: str, by_season: Mapping[str, Sequence[PricedProp]]) -> Iterator[str]:
+    for region, holds in REGIONS.items():
+        chosen = {
+            season: [prop for prop in props if holds(prop)] for season, props in by_season.items()
+        }
+        for season, props in chosen.items():
+            fit = fit_price_model(props)
+            if fit is not None:
+                yield (
+                    f"weight recipe={recipe} season={season} region={region} "
+                    f"n={fit.weight.n} {_estimate('weight', fit.weight)}"
+                )
+        first, second = (chosen[season] for season in SELECTION_LINE_SEASONS)
+        score = score_holdout(first, second)
+        if score is None:
+            continue
+        yield (
+            f"holdout recipe={recipe} region={region} n={score.gain.n} "
+            f"gain={score.gain.value:+.6f} gain_error={score.gain.error:.6f} "
+            f"{_bets('bets', score.bets, len(second))} "
+            f"{_bets('price_only_bets', score.price_only_bets, len(second))}"
+        )
+
+
+def _estimate(name: str, estimate: Estimate | None) -> str:
+    if estimate is None:
+        return f"{name}=none"
+    return f"{name}={estimate.value:+.4f} {name}_error={estimate.error:.4f}"
+
+
+def _bets(name: str, estimate: Estimate | None, n_props: int) -> str:
+    if estimate is None:
+        return f"{name}=none"
+    return f"{_estimate(name, estimate)} {name}_share={estimate.n / n_props:.4f}"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dispatcher.measure_edge",
+        description="Measure what the model adds to the price. Reads only.",
+    )
+    parser.add_argument(
+        "--markets",
+        default=",".join(MARKETS),
+        help="Comma-separated markets. Default: all ten.",
+    )
+    return parser
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

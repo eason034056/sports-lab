@@ -2,10 +2,10 @@
 
 The snapshot task records odds first. This module then refreshes today's
 NBA injury PDF, scores completed points with the live model artifacts, and
-publishes public JSON. Injury fetch or parse errors are logged and do not
-undo committed odds or skip inference. A missing live model, models bucket,
-or public-data bucket is a clean skip so odds recording stays independent
-of the first model promotion.
+publishes the predictions for those games' dates. Injury fetch or parse
+errors are logged and do not undo committed odds or skip inference. A
+missing live model, models bucket, or public-data bucket is a clean skip so
+odds recording stays independent of the first model promotion.
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from dispatcher.daily_job import _publish_public, live_model_count
+from publish.upload import publish_to_bucket
+
+from dispatcher.daily_job import live_model_count
 from dispatcher.snapshot_task import SnapshotOutcome
 
 
@@ -52,14 +54,13 @@ def run_pregame_steps(
     if not written:
         print("publish skipped: no predictions written")
         return
-    uploaded = _publish_public(
+    publish_to_bucket(
         conn,
+        s3,
+        public_bucket,
         now=now,
-        s3=s3,
-        bucket=public_bucket,
-        models_bucket=models_bucket,
+        game_ids={item.game_id for item in completed},
     )
-    print(f"publish uploaded={uploaded}")
 
 
 def refresh_injury_report(

@@ -2,10 +2,12 @@
 
 Run ``python -m dispatcher.train_job``. The default mode trains on the locked
 split, scores the 40 go-live gates, uploads versioned artifacts, and registers
-``candidate`` rows. ``--promote`` promotes a market only when at least one of
-its gates passed. ``--promote-version`` promotes one already-registered
-version after the S3 bundle passes checksum validation. Nothing here opens an
-EventBridge schedule.
+``candidate`` rows. It runs on the ``sports-lab-train`` task and never changes
+what the site serves.
+
+``--promote-version`` makes one registered version live after its S3 bundle
+loads. It runs on the ``sports-lab-snapshot`` task, because that is the code
+that will load the model. Nothing here opens an EventBridge schedule.
 
 A training run also prints one ``returns`` line per gate with the return at
 posted prices and the CLV. Those numbers do not decide a gate or a promotion.
@@ -17,7 +19,6 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from typing import Any
 
 from backtest.assemble import assemble_scored_rows, lines_from_medians
@@ -93,8 +94,8 @@ def run_from_environment(
             s3 = _s3_client()
         store = S3ArtifactStore(s3, models_bucket)
         if args.promote_version:
-            return _promote_existing(conn, store, args.promote_version)
-        return _train_and_maybe_promote(conn, env, store, s3, args)
+            return _promote(conn, env, store, args.promote_version)
+        return _train(conn, env, store, args)
     except (ArtifactIntegrityError, RuntimeError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         _rollback(conn)
@@ -113,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="dispatcher.train_job",
         description=(
             "Train locked-split candidates, score the 40 go-live gates, "
-            "upload artifacts, and optionally promote."
+            "and upload artifacts. Or promote one trained version."
         ),
     )
     parser.add_argument("--train-start-season", default=TRAINING_START_SEASON)
@@ -133,17 +134,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--family", default="lightgbm")
     parser.add_argument("--variant", help="One variant id. Default: all 16 variants.")
     parser.add_argument(
-        "--publish",
-        action="store_true",
-        help="After a successful promotion, publish public JSON when PUBLIC_DATA_BUCKET is set.",
-    )
-    promotion = parser.add_mutually_exclusive_group()
-    promotion.add_argument(
-        "--promote",
-        action="store_true",
-        help="After training, promote markets that cleared at least one gate.",
-    )
-    promotion.add_argument(
         "--promote-version",
         metavar="VERSION",
         help="Promote one registered version after verifying its S3 bundle. Does not retrain.",
@@ -151,12 +141,8 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _train_and_maybe_promote(
-    conn: Any,
-    env: Mapping[str, str],
-    store: S3ArtifactStore,
-    s3: Any,
-    args: argparse.Namespace,
+def _train(
+    conn: Any, env: Mapping[str, str], store: S3ArtifactStore, args: argparse.Namespace
 ) -> int:
     _require_locked_split(args)
     markets = _parse_markets(args.markets)
@@ -191,25 +177,17 @@ def _train_and_maybe_promote(
     _print_summary(results, registered)
     _commit(conn)
     _print_returns(conn, scored, results)
-    if not args.promote:
-        return 0
-    passed = [item for item in results if item.passed]
-    if not passed:
-        print(
-            "promotion refused: 0 of "
-            f"{GATE_TOTAL} gates passed; candidates stay candidate and are not live",
-            file=sys.stderr,
-        )
-        return 1
-    promoted = _promote_passing_markets(conn, store, registered, results)
-    _commit(conn)
-    if args.publish:
-        _maybe_publish(conn, env, s3)
-    print(f"promoted versions={','.join(promoted)}")
     return 0
 
 
-def _promote_existing(conn: Any, store: S3ArtifactStore, version: str) -> int:
+def _promote(conn: Any, env: Mapping[str, str], store: S3ArtifactStore, version: str) -> int:
+    if env.get("SERVES_LIVE_MODELS") != "true":
+        print(
+            f"promotion refused: {version} must be loaded by the code that will serve it. "
+            "Run --promote-version on the sports-lab-snapshot task.",
+            file=sys.stderr,
+        )
+        return 1
     row = get_model_version(conn, version)
     if row is None:
         print(f"unknown model version {version}", file=sys.stderr)
@@ -226,31 +204,6 @@ def _promote_existing(conn: Any, store: S3ArtifactStore, version: str) -> int:
     _commit(conn)
     print(f"promoted version={promoted['version']} market={promoted['market']} status=live")
     return 0
-
-
-def _promote_passing_markets(
-    conn: Any,
-    store: S3ArtifactStore,
-    registered: Sequence[Mapping[str, Any]],
-    results: Sequence[ComboResult],
-) -> list[str]:
-    passing_markets = {item.market for item in results if item.passed}
-    by_market = {str(row["market"]): row for row in registered}
-    promoted: list[str] = []
-    for market in MARKETS:
-        if market not in passing_markets:
-            continue
-        row = by_market.get(market)
-        if row is None:
-            raise ValueError(f"no candidate version registered for market {market}")
-        version = str(row["version"])
-        load_registered_model(conn, version, store)
-        live = promote_model_version(conn, version, approved=True)
-        promoted.append(str(live["version"]))
-        print(f"promoted version={live['version']} market={live['market']} status=live")
-    if not promoted:
-        raise ValueError("promotion refused: no registered candidate matched a passing market")
-    return promoted
 
 
 def _ensure_candidates(
@@ -329,23 +282,6 @@ def _print_returns(conn: Any, scored: Sequence[ScoredRow], results: Sequence[Com
 
 def _decimal(value: float | None, spec: str) -> str:
     return "none" if value is None else format(value, spec)
-
-
-def _maybe_publish(conn: Any, env: Mapping[str, str], s3: Any) -> None:
-    public_bucket = env.get("PUBLIC_DATA_BUCKET", "").strip()
-    if not public_bucket:
-        print("publish skipped: PUBLIC_DATA_BUCKET is unset")
-        return
-    from dispatcher.daily_job import _publish_public
-
-    uploaded = _publish_public(
-        conn,
-        now=datetime.now(UTC),
-        s3=s3,
-        bucket=public_bucket,
-        models_bucket=env.get("MODELS_BUCKET", "").strip(),
-    )
-    print(f"publish uploaded={uploaded}")
 
 
 def _candidates(family: str, variant_id: str | None) -> tuple[CandidateSpec, ...]:

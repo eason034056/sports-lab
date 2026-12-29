@@ -41,7 +41,7 @@ class RoiScore:
 
 
 @dataclass(frozen=True, slots=True)
-class _Payout:
+class Payout:
     """Profit on a one-unit stake when that side wins."""
 
     over: float
@@ -78,7 +78,7 @@ def score_roi(
         if side is None:
             continue
         key = (row.game_id, row.player_id, row.market, row.snapshot_point)
-        payout = _payout_at_line(quotes.get(key, ()), row.line)
+        payout = mean_payout(quotes.get(key, ()), row.line)
         if payout is None:
             n_unpriced += 1
             continue
@@ -95,20 +95,36 @@ def score_roi(
     )
 
 
-def _payout_at_line(quotes: Sequence[VendorQuote], line: float) -> _Payout | None:
-    pairs = [
+def mean_payout(quotes: Sequence[VendorQuote], line: float) -> Payout | None:
+    """Average what each side pays across the books that price both sides at ``line``."""
+    pairs = _pairs_at_line(quotes, line)
+    if not pairs:
+        return None
+    return Payout(
+        over=fmean(over for over, _ in pairs),
+        under=fmean(under for _, under in pairs),
+    )
+
+
+def best_payout(quotes: Sequence[VendorQuote], line: float) -> Payout | None:
+    """Take the highest payout of each side. The two sides may come from different books."""
+    pairs = _pairs_at_line(quotes, line)
+    if not pairs:
+        return None
+    return Payout(
+        over=max(over for over, _ in pairs),
+        under=max(under for _, under in pairs),
+    )
+
+
+def _pairs_at_line(quotes: Sequence[VendorQuote], line: float) -> list[tuple[float, float]]:
+    return [
         (_unit_profit(quote.over_odds), _unit_profit(quote.under_odds))
         for quote in quotes
         if float(quote.line) == line
         and quote.over_odds is not None
         and quote.under_odds is not None
     ]
-    if not pairs:
-        return None
-    return _Payout(
-        over=fmean(over for over, _ in pairs),
-        under=fmean(under for _, under in pairs),
-    )
 
 
 def _unit_profit(american: int) -> float:

@@ -100,7 +100,7 @@ def record_missed(s3: Any, bucket: str, point: DuePoint, now: datetime) -> bool:
     older than 8 minutes, are overwritten so a late or stranded point is not
     started on a later tick. ``completed``, fresh ``claimed``, fresh
     ``running``, ``missed``, and ``superseded`` are left in place. Returns
-    True when the object is missed afterwards.
+    True only when this call wrote ``missed``, so each lost point counts once.
     """
     if now >= point.tip_utc:
         return False
@@ -114,8 +114,6 @@ def record_missed(s3: Any, bucket: str, point: DuePoint, now: datetime) -> bool:
     else:
         return True
     existing = _read(s3, bucket, key)
-    if existing.status == "missed":
-        return True
     if not _should_overwrite_with_missed(existing, now):
         return False
     try:

@@ -9,13 +9,14 @@ from typing import Any
 
 from dispatcher.claims import claim_for_run, mark_failed, record_missed
 from dispatcher.fargate import run_snapshot_batch
+from dispatcher.metrics import report_missed_points
 from dispatcher.plan import DuePlan, DuePoint, plan_due
 from dispatcher.schedule_doc import parse_schedule
 
 
 @dataclass(frozen=True)
 class DispatchResult:
-    """What one tick claimed, what it recorded as missed, and whether a task started."""
+    """What one tick claimed, what it newly recorded as missed, and whether a task started."""
 
     ran_task: bool
     claimed: tuple[DuePoint, ...]
@@ -39,6 +40,7 @@ def dispatch(
     """Claim the latest due point per game and start one task for the winners.
 
     Earlier due points are stored as ``missed`` and are not part of the batch.
+    They are reported before the task starts, so a failed start cannot hide them.
     When no point was newly claimed, ``RunTask`` is not called. When ``RunTask``
     raises, or the response places no task, each claim won in this tick is
     marked ``failed`` and the original error propagates. A failure while
@@ -46,6 +48,8 @@ def dispatch(
     """
     plan = plan_due(parse_schedule(schedule), now)
     missed = _record_missed(s3, bucket, plan, now)
+    if missed:
+        report_missed_points(missed, now)
     acquired = []
     for point in plan.run:
         won = claim_for_run(s3, bucket, point, now)

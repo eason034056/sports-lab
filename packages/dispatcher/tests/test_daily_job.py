@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -143,13 +142,14 @@ def _env(**overrides: str) -> dict[str, str]:
         "SCHEDULE_BUCKET": "raw-bucket",
         "PUBLIC_DATA_BUCKET": "public-bucket",
         "MODELS_BUCKET": "models-bucket",
+        "SITE_URL": "https://site.test",
     }
     env.update(overrides)
     return env
 
 
-def test_happy_path_runs_all_four_stages(capsys: object) -> None:
-    """Schedule, yesterday boxes, settlement, and public publish run in order."""
+def test_happy_path_runs_every_stage(capsys: object) -> None:
+    """Schedule, yesterday boxes, settlement, publish, and the site check run in order."""
     from dispatcher.daily_job import run_from_environment
 
     calls: list[str] = []
@@ -170,6 +170,10 @@ def test_happy_path_runs_all_four_stages(capsys: object) -> None:
         calls.append("publish")
         return 12
 
+    def verify(site_url: str) -> bool:
+        calls.append(f"verify {site_url}")
+        return True
+
     conn = FakeConn(live_models=1, predictions=[{"game_id": 1}])
     code = run_from_environment(
         _env(),
@@ -181,9 +185,10 @@ def test_happy_path_runs_all_four_stages(capsys: object) -> None:
         ingest_boxes=ingest_boxes,
         settle=settle,
         publish=publish,
+        verify=verify,
     )
     assert code == 0
-    assert calls == ["schedule", "boxes", "settle", "publish"]
+    assert calls == ["schedule", "boxes", "settle", "publish", "verify https://site.test"]
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     text = captured.out + captured.err
     assert "schedule" in text.lower()
@@ -304,6 +309,7 @@ def test_zero_ungraded_predictions_is_a_safe_noop() -> None:
         ingest_boxes=ingest_boxes,
         settle=settle,
         publish=publish,
+        verify=lambda site_url: True,
     )
     assert code == 0
     assert "settle" in calls
@@ -361,131 +367,36 @@ def test_yesterday_is_the_eastern_calendar_date() -> None:
     assert yesterday_et(late).isoformat() == "2026-01-14"
 
 
-PREDICTION_FILES: dict[str, bytes] = {
-    "data/v1/public/latest/slate.json": b'{"slate":"latest","date_et":"2026-01-16"}\n',
-    "data/v1/public/latest/games/7001/12h.json": b'{"game":"latest"}\n',
-    "data/v1/public/slates/2026-01-16.json": b'{"slate":"day"}\n',
-    "data/v1/public/games/7001/12h.json": b'{"game":"immutable"}\n',
-    "data/v1/public/games/7001/12h/v1.json": b'{"game":"versioned"}\n',
-    "data/v1/public/gate.json": b'{"gate":1}\n',
-    "manifest.json": b'{"version":"v1"}\n',
-    "v/v1/public/games/7001/12h.json": b'{"game":"versioned"}\n',
-}
+def test_the_daily_job_uploads_only_game_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Predictions belong to the pre-game task, so the two jobs never share a file."""
+    from dispatcher.daily_job import run_from_environment
 
-
-def _write_prediction_tree(output_dir: Path) -> None:
-    for relative, body in PREDICTION_FILES.items():
-        path = output_dir / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
-
-
-def _stub_publish_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_publish_predictions(
-        conn: Any,
-        output_dir: Path,
-        *,
-        now: datetime,
-        version: str | None = None,
-    ) -> None:
-        del conn, now, version
-        _write_prediction_tree(Path(output_dir))
-
-    monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
     monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
-
-
-def test_publish_public_uploads_cloudfront_gamelog_and_prediction_keys(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Team logs land on the CloudFront path the site fetches. Top-level gamelog/ is unused."""
-    from dispatcher.daily_job import _publish_public
-
-    _stub_publish_inputs(monkeypatch)
     s3 = FakeS3()
-    uploaded = _publish_public(
-        FakeConn(),
-        now=NOW,
+    code = run_from_environment(
+        _env(),
+        conn=FakeConn(live_models=1),
+        client=FakeClient(),
         s3=s3,
-        bucket="public-bucket",
-        models_bucket="models-bucket",
+        now=NOW,
+        sync_schedule=lambda conn, client, **kwargs: 1,
+        ingest_boxes=lambda conn, client, **kwargs: {"inserted": 0},
+        settle=lambda conn, **kwargs: 0,
+        verify=lambda site_url: True,
     )
-    expected = set(PREDICTION_FILES) | {
+    assert code == 0
+    assert {str(call["Key"]) for call in s3.puts} == {
         f"data/v1/public/latest/gamelog/{team}.json" for team in NBA_TEAMS
     }
-    keys = {str(call["Key"]) for call in s3.puts}
-    assert keys == expected
-    assert uploaded == len(expected)
-    assert all(not key.startswith("gamelog/") for key in keys)
-    assert "gamelog/manifest.json" not in keys
-    assert "data/v1/public/gamelog/manifest.json" not in keys
     for team in NBA_TEAMS:
         key = f"data/v1/public/latest/gamelog/{team}.json"
         call = next(item for item in s3.puts if item["Key"] == key)
-        assert call["Bucket"] == "public-bucket"
+        assert call["Bucket"] == _env()["PUBLIC_DATA_BUCKET"]
         assert call["ContentType"] == "application/json"
         assert call["CacheControl"] == LATEST_GAMELOG_CACHE_CONTROL
         assert call["CacheControl"] != TEAM_CACHE_CONTROL
         assert isinstance(call["Body"], bytes)
         assert b'"team": "' + team.encode("ascii") + b'"' in call["Body"]
-
-
-def test_upload_tree_does_not_overwrite_immutable_game_objects(tmp_path: Path) -> None:
-    """A re-run leaves existing data/v1/public/games objects unchanged."""
-    from dispatcher.daily_job import _upload_tree
-
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    _write_prediction_tree(first)
-    _write_prediction_tree(second)
-    (second / "data/v1/public/games/7001/12h.json").write_bytes(b'{"game":"changed"}\n')
-    (second / "data/v1/public/games/7001/12h/v1.json").write_bytes(b'{"game":"changed-v"}\n')
-    (second / "data/v1/public/latest/slate.json").write_bytes(b'{"slate":"updated"}\n')
-    (second / "data/v1/public/slates/2026-01-16.json").write_bytes(b'{"slate":"updated"}\n')
-    (second / "data/v1/public/gate.json").write_bytes(b'{"gate":2}\n')
-
-    s3 = FakeS3()
-    first_count = _upload_tree(s3, "public-bucket", first)
-    assert first_count == len(PREDICTION_FILES)
-    game_puts = [call for call in s3.puts if str(call["Key"]).startswith("data/v1/public/games/")]
-    assert game_puts
-    assert all(call.get("IfNoneMatch") == "*" for call in game_puts)
-    mutable_keys = {
-        "data/v1/public/latest/slate.json",
-        "data/v1/public/latest/games/7001/12h.json",
-        "data/v1/public/slates/2026-01-16.json",
-        "data/v1/public/gate.json",
-    }
-    for call in s3.puts:
-        if str(call["Key"]) in mutable_keys:
-            assert "IfNoneMatch" not in call
-
-    s3.puts.clear()
-    second_count = _upload_tree(s3, "public-bucket", second)
-    skipped = {
-        "data/v1/public/games/7001/12h.json",
-        "data/v1/public/games/7001/12h/v1.json",
-    }
-    assert second_count == len(PREDICTION_FILES) - len(skipped)
-    assert s3.objects["data/v1/public/games/7001/12h.json"] == b'{"game":"immutable"}\n'
-    assert s3.objects["data/v1/public/games/7001/12h/v1.json"] == b'{"game":"versioned"}\n'
-    assert s3.objects["data/v1/public/latest/slate.json"] == b'{"slate":"updated"}\n'
-    assert s3.objects["data/v1/public/slates/2026-01-16.json"] == b'{"slate":"updated"}\n'
-    assert s3.objects["data/v1/public/gate.json"] == b'{"gate":2}\n'
-    uploaded_keys = {str(call["Key"]) for call in s3.puts}
-    assert skipped.isdisjoint(uploaded_keys)
-    assert mutable_keys <= uploaded_keys
-
-
-def test_upload_tree_reraises_non_precondition_s3_errors(tmp_path: Path) -> None:
-    """AccessDenied and other S3 errors still fail the upload."""
-    from dispatcher.daily_job import _upload_tree
-
-    _write_prediction_tree(tmp_path)
-    s3 = FakeS3(fail_on="data/v1/public/latest/slate.json")
-    with pytest.raises(ClientError) as caught:
-        _upload_tree(s3, "public-bucket", tmp_path)
-    assert caught.value.response["Error"]["Code"] == "AccessDenied"
 
 
 def test_non_precondition_publish_error_fails_the_job() -> None:
@@ -522,3 +433,87 @@ def test_non_precondition_publish_error_fails_the_job() -> None:
         publish=publish,
     )
     assert code != 0
+
+
+def _run_daily(
+    env: dict[str, str] | None = None,
+    *,
+    live_models: int = 1,
+    site_ok: bool = True,
+) -> int:
+    from dispatcher.daily_job import run_from_environment
+
+    return run_from_environment(
+        _env() if env is None else env,
+        conn=FakeConn(live_models=live_models),
+        client=FakeClient(),
+        s3=FakeS3(),
+        now=NOW,
+        sync_schedule=lambda conn, client, **kwargs: 1,
+        ingest_boxes=lambda conn, client, **kwargs: {"inserted": 1},
+        settle=lambda conn, **kwargs: 0,
+        publish=lambda conn, **kwargs: 30,
+        verify=lambda site_url: site_ok,
+    )
+
+
+def test_a_finished_run_ends_with_the_line_the_alarm_counts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dispatcher.daily_job import DAILY_OK
+
+    assert _run_daily() == 0
+    assert capsys.readouterr().out.splitlines()[-1] == DAILY_OK
+
+
+def test_a_site_that_disagrees_with_itself_fails_the_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dispatcher.daily_job import DAILY_OK
+
+    assert _run_daily(site_ok=False) == 1
+    assert DAILY_OK not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", ["PUBLIC_DATA_BUCKET", "SITE_URL", "live model"])
+def test_a_run_that_skipped_a_stage_does_not_report_success(
+    missing: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The silence alarm is what tells us that a run keeps skipping work."""
+    from dispatcher.daily_job import DAILY_OK
+
+    env = _env()
+    env.pop(missing, None)
+    assert _run_daily(env, live_models=0 if missing == "live model" else 1) == 0
+    output = capsys.readouterr().out
+    assert "skipped" in output
+    assert DAILY_OK not in output
+
+
+def _verify(results: list[int]) -> tuple[bool, list[Any]]:
+    from dispatcher.daily_job import verify_site
+
+    steps: list[Any] = []
+
+    def check(argv: list[str]) -> int:
+        steps.append(argv)
+        return results.pop(0)
+
+    return verify_site("https://site.test", check=check, sleep=steps.append), steps
+
+
+def test_the_site_check_waits_until_the_cache_has_expired() -> None:
+    passed, (waited, argv) = _verify([0])
+    assert passed is True
+    assert argv == ["--base-url", "https://site.test"]
+    assert waited > int(LATEST_GAMELOG_CACHE_CONTROL.partition("max-age=")[2])
+
+
+def test_a_mismatch_has_to_be_seen_twice() -> None:
+    """A pre-game task can replace the home page while the check is reading it."""
+    passed, steps = _verify([1, 0])
+    assert passed is True
+    assert len(steps) == 4
+    passed, _steps = _verify([1, 1])
+    assert passed is False

@@ -27,7 +27,7 @@ def test_runbook_covers_triage_rollback_and_reruns() -> None:
         "--start-date",
         "--end-date",
         "python -m odds_history import",
-        "do not yet emit",
+        "daily ok",
         "SportsLab/Pipelines",
     ):
         assert needle in text
@@ -52,7 +52,7 @@ def test_pre_launch_checklist_covers_required_gates() -> None:
         "2026-12-11",
         "2026-12-12",
         "cutoff",
-        "do not yet emit",
+        "daily ok",
         "SportsLab/Pipelines",
     ):
         assert needle in text

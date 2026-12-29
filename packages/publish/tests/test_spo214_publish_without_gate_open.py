@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from publish.publish import publish_predictions
 from publish.query import load_active_predictions
 from publish_db import admin_url, conn, migrated_database
-from publish_seed import GAME_ID, NOW, seed_active_slate, seed_gate
+from publish_seed import DATE_ET, GAME_ID, NOW, seed_active_slate, seed_gate
 from test_publish_predictions import _public, _read
 
 _FIXTURES = (admin_url, conn, migrated_database)
@@ -17,7 +18,7 @@ _FIXTURES = (admin_url, conn, migrated_database)
 def test_active_prediction_query_has_no_gate_open(conn: object) -> None:
     """The publisher reads active rows without a per-prediction gate flag."""
     seed_active_slate(conn)
-    rows = load_active_predictions(conn)
+    rows = load_active_predictions(conn, [date.fromisoformat(DATE_ET)])
     assert rows
     for row in rows:
         assert "gate_open" not in row
@@ -28,7 +29,7 @@ def test_published_props_omit_gate_open_and_keep_every_row(conn: object, tmp_pat
     """Every stored market and snapshot still publishes. gate.json stays separate."""
     seed_active_slate(conn)
     seed_gate(conn, decided_at=NOW, passed={("pts", "12h")})
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     assert slate["props"]
     assert all("gate_open" not in prop for prop in slate["props"])

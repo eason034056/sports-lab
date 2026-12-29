@@ -133,25 +133,113 @@ def test_dispatcher_schedule_failed_invocations_alarm() -> None:
         assert alarm_actions_include_topic(alarm, topic_id)
 
 
-def test_cli_pipeline_failure_alarms_use_custom_metrics() -> None:
-    """Daily ingest, prediction publish, and weekly retrain each have a failure alarm."""
+def _alarm(res: dict[str, Any], metric_name: str) -> dict[str, Any]:
+    """Return the properties of the one alarm that reads ``metric_name``."""
+    found = [
+        alarm["Properties"]
+        for alarm in of_type(res, "AWS::CloudWatch::Alarm").values()
+        if metric_name in _metric_names(alarm)
+    ]
+    assert len(found) == 1
+    assert alarm_actions_include_topic({"Properties": found[0]}, alert_topic_id(res))
+    return found[0]
+
+
+def _metric_names(alarm: dict[str, Any]) -> set[str]:
+    props = alarm["Properties"]
+    queries = [query.get("MetricStat", {}).get("Metric", {}) for query in props.get("Metrics", [])]
+    return {metric["MetricName"] for metric in [props, *queries] if "MetricName" in metric}
+
+
+def _daily_filter(res: dict[str, Any]) -> dict[str, Any]:
+    filters = list(of_type(res, "AWS::Logs::MetricFilter").values())
+    assert len(filters) == 1
+    return filters[0]["Properties"]
+
+
+def test_every_custom_metric_alarm_has_something_that_sends_the_metric() -> None:
+    """An alarm on a metric nobody sends stays OK forever and hides the failure."""
+    from dispatcher.metrics import MISSED_POINTS, NAMESPACE
+
     res = resources(synthesize())
-    topic_id = alert_topic_id(res)
-    expected = {
-        "DailyIngestFailures",
-        "PredictionPublishFailures",
-        "WeeklyRetrainFailures",
-        "SnapshotRecorderFailures",
-    }
-    found: set[str] = set()
+    alarmed = set()
     for alarm in of_type(res, "AWS::CloudWatch::Alarm").values():
-        props = alarm["Properties"]
-        if props.get("Namespace") != PIPELINE_NAMESPACE:
-            continue
-        found.add(props["MetricName"])
-        assert alarm_actions_include_topic(alarm, topic_id)
-        assert props.get("TreatMissingData") == "notBreaching"
-    assert expected <= found
+        if PIPELINE_NAMESPACE in json.dumps(alarm):
+            alarmed |= _metric_names(alarm)
+    counted = _daily_filter(res)["MetricTransformations"][0]
+    assert NAMESPACE == counted["MetricNamespace"] == PIPELINE_NAMESPACE
+    assert alarmed == {MISSED_POINTS, counted["MetricName"]}
+
+
+def test_the_daily_success_line_is_what_the_filter_counts() -> None:
+    from dispatcher.daily_job import DAILY_OK
+
+    res = resources(synthesize())
+    counted = _daily_filter(res)
+    log_group = res[ref_id(counted["LogGroupName"])]["Properties"]
+    assert log_group["LogGroupName"] == "/ecs/sports-lab-snapshot"
+    assert counted["FilterPattern"] == f'"{DAILY_OK}"'
+    assert counted["MetricTransformations"][0]["MetricValue"] == "1"
+
+
+def test_one_skipped_daily_run_alarms_and_a_normal_day_does_not() -> None:
+    """The window is longer than the longest normal gap and shorter than a gap with one run lost."""
+    res = resources(synthesize())
+    alarm = _alarm(res, "DailyJobSucceeded")
+    window = alarm["EvaluationPeriods"]
+    periods = {query["MetricStat"]["Period"] for query in alarm["Metrics"] if "MetricStat" in query}
+    assert periods == {3600}
+    crons = [
+        rule["Properties"].get("ScheduleExpression", "")
+        for rule in of_type(res, "AWS::Events::Rule").values()
+    ]
+    first, second = next(
+        [int(hour) for hour in cron.split()[1].split(",")] for cron in crons if "6,13" in cron
+    )
+    longest_normal_gap = max(second - first, 24 - (second - first))
+    assert longest_normal_gap + 1 < window < 24
+    assert alarm.get("DatapointsToAlarm", window) == window
+
+
+def test_silence_counts_as_a_failure() -> None:
+    """No data means nobody ran, so both silence alarms treat it as breaching."""
+    res = resources(synthesize())
+    daily = _alarm(res, "DailyJobSucceeded")
+    assert any("FILL" in query.get("Expression", "") for query in daily["Metrics"])
+    dispatcher = _alarm(res, "Invocations")
+    assert dispatcher["Namespace"] == "AWS/Lambda"
+    assert dispatcher["Statistic"] == "Sum"
+    assert dispatcher["Period"] * dispatcher["EvaluationPeriods"] == 15 * 60
+    for alarm in (daily, dispatcher):
+        assert alarm["ComparisonOperator"] == "LessThanThreshold"
+        assert alarm["Threshold"] == 1
+        assert alarm["TreatMissingData"] == "breaching"
+
+
+def test_a_missed_snapshot_point_alarms() -> None:
+    alarm = _alarm(resources(synthesize()), "MissedPoints")
+    assert "Dimensions" not in alarm
+    assert alarm["Statistic"] == "Sum"
+    assert alarm["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
+    assert alarm["Threshold"] == 1
+    assert alarm["TreatMissingData"] == "notBreaching"
+
+
+def test_the_task_knows_the_public_site_it_has_to_check() -> None:
+    res = resources(synthesize())
+    [task] = [
+        task
+        for task in of_type(res, "AWS::ECS::TaskDefinition").values()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
+    environment = {
+        item["Name"]: item["Value"]
+        for item in task["Properties"]["ContainerDefinitions"][0]["Environment"]
+    }
+    scheme, domain = environment["SITE_URL"]["Fn::Join"][1]
+    assert scheme == "https://"
+    assert res[ref_id(domain)]["Type"] == "AWS::CloudFront::Distribution"
+    assert domain["Fn::GetAtt"][1] == "DomainName"
 
 
 def test_snapshot_recorder_stop_rule_publishes_to_the_alert_topic() -> None:

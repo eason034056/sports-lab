@@ -130,8 +130,11 @@ def test_dockerfile_matches_the_fargate_snapshot_task() -> None:
     docker = _read(DOCKERFILE)
     template = _synthesize()
     res = _resources(template)
-    task = next(iter(_of_type(res, "AWS::ECS::TaskDefinition").values()))["Properties"]
-    assert task["Family"] == "sports-lab-snapshot"
+    [task] = [
+        task["Properties"]
+        for task in _of_type(res, "AWS::ECS::TaskDefinition").values()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
     assert task["RuntimePlatform"]["CpuArchitecture"] == "ARM64"
     container = task["ContainerDefinitions"][0]
     assert container["Name"] == "snapshot"
@@ -142,7 +145,11 @@ def test_dockerfile_matches_the_fargate_snapshot_task() -> None:
     assert "SCHEDULE_BUCKET" in env
     image = json.dumps(container["Image"])
     assert ":latest" in image
-    repo = next(iter(_of_type(res, "AWS::ECR::Repository").values()))
+    [repo] = [
+        repo
+        for logical_id, repo in _of_type(res, "AWS::ECR::Repository").items()
+        if logical_id.startswith("PipelineRepository")
+    ]
     tags = {item["Key"]: item["Value"] for item in repo["Properties"].get("Tags", [])}
     assert tags.get("platform") == "linux/arm64"
     assert 'CMD ["python", "-m", "dispatcher.snapshot_task"]' in docker

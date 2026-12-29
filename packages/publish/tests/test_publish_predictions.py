@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -33,6 +33,7 @@ from publish_seed import (
     insert_median,
     insert_quote,
     seed_active_slate,
+    seed_gate,
 )
 
 # Imported fixtures stay in this module so pytest registers them here.
@@ -51,7 +52,7 @@ def _public(root: Path, *parts: str) -> Path:
 
 def test_query_returns_active_rows_and_ignores_superseded(conn: object) -> None:
     seed_active_slate(conn)
-    rows = load_active_predictions(conn)
+    rows = load_active_predictions(conn, [date.fromisoformat(DATE_ET)])
     assert rows
     assert all(row["status"] == "active" for row in rows)
     assert all(row["tip_utc"] == TIP for row in rows)
@@ -61,7 +62,7 @@ def test_query_returns_active_rows_and_ignores_superseded(conn: object) -> None:
 
 def test_null_line_and_edge_stay_null_in_json(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     waiting = [prop for prop in slate["props"] if prop["market"] == "fg3m"]
     posted = [prop for prop in slate["props"] if prop["market"] == "pts"]
@@ -77,7 +78,7 @@ def test_null_line_and_edge_stay_null_in_json(conn: object, tmp_path: Path) -> N
 
 def test_every_stored_row_still_publishes(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     assert slate["props"]
     combos = {(prop["market"], prop["snapshot_point"]) for prop in slate["props"]}
@@ -92,7 +93,7 @@ def test_every_stored_row_still_publishes(conn: object, tmp_path: Path) -> None:
 
 def test_form_block_uses_the_same_as_of_and_median_line(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
     assert "form" in game
     pts = next(item for item in game["form"] if item["market"] == "pts")
@@ -118,7 +119,7 @@ def test_props_carry_the_push_count_and_the_spread(conn: object, tmp_path: Path)
          WHERE market = 'pts' AND status = 'active'
         """
     )
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     in_game = next(item for item in game["props"] if item["market"] == "pts")
@@ -143,14 +144,14 @@ def test_a_steady_player_publishes_the_floor_of_their_own_prediction(conn: objec
 def test_form_rows_stay_free_of_the_spread(conn: object, tmp_path: Path) -> None:
     """The site's form schema is strict and has no ``std_10`` key."""
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
     assert all("std_10" not in row for row in game["form"])
 
 
 def test_public_paths_and_reserved_pro_path(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     latest = _public(tmp_path, "latest", "slate.json")
     dated = _public(tmp_path, "slates", f"{DATE_ET}.json")
     game = _public(tmp_path, "games", str(GAME_ID), "6h.json")
@@ -162,15 +163,36 @@ def test_public_paths_and_reserved_pro_path(conn: object, tmp_path: Path) -> Non
     pro = tmp_path / "data" / "v1" / "pro"
     assert pro.is_dir()
     assert list(pro.rglob("*.json")) == []
-    versioned = tmp_path / "v" / "v1" / "public" / "latest" / "slate.json"
-    assert versioned.is_file()
-    manifest = _read(tmp_path / "manifest.json")
-    assert manifest["version"] == "v1"
+
+
+def test_publish_writes_only_the_files_a_reader_can_request(conn: object, tmp_path: Path) -> None:
+    seed_active_slate(conn)
+    seed_gate(conn, decided_at=NOW, passed=set())
+    publish_predictions(conn, tmp_path, now=NOW)
+    written = {
+        path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()
+    }
+    points = {f"{GAME_ID}/{point}.json" for point in SNAPSHOT_POINTS}
+    assert written == {
+        "data/v1/public/gate.json",
+        "data/v1/public/latest/slate.json",
+        f"data/v1/public/slates/{DATE_ET}.json",
+        *(f"data/v1/public/games/{name}" for name in points),
+        *(f"data/v1/public/latest/games/{name}" for name in points),
+    }
+
+
+def test_a_second_publish_adds_no_files(conn: object, tmp_path: Path) -> None:
+    seed_active_slate(conn)
+    publish_predictions(conn, tmp_path, now=NOW)
+    before = {path for path in tmp_path.rglob("*") if path.is_file()}
+    publish_predictions(conn, tmp_path, now=NOW + timedelta(minutes=5))
+    assert {path for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
 def test_schema_accepts_published_files_and_rejects_p_over(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     game = _read(_public(tmp_path, "games", str(GAME_ID), "12h.json"))
     validate_slate(slate)
@@ -187,7 +209,7 @@ def test_schema_accepts_published_files_and_rejects_p_over(conn: object, tmp_pat
 
 def test_failed_daily_check_does_not_overwrite_latest(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     latest = _public(tmp_path, "latest", "slate.json")
     before = latest.read_text(encoding="utf-8")
     conn.execute(  # type: ignore[attr-defined]
@@ -203,17 +225,8 @@ def test_failed_daily_check_does_not_overwrite_latest(conn: object, tmp_path: Pa
         {"tip": TIP + timedelta(days=1), "stamp": NOW},
     )
     with pytest.raises(DataCheckError):
-        publish_predictions(conn, tmp_path, now=NOW, version="v2")
+        publish_predictions(conn, tmp_path, now=NOW)
     assert latest.read_text(encoding="utf-8") == before
-    assert _read(tmp_path / "manifest.json")["version"] == "v1"
-    assert not (tmp_path / "v" / "v2").exists()
-
-
-def test_refuses_to_overwrite_the_live_version(conn: object, tmp_path: Path) -> None:
-    seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
-    with pytest.raises(Exception, match="active version"):
-        publish_predictions(conn, tmp_path, now=NOW, version="v1")
 
 
 def test_build_publication_omits_superseded_and_keeps_nulls(conn: object) -> None:
@@ -236,7 +249,7 @@ def test_latest_cache_control_is_sixty_seconds() -> None:
 def test_output_inside_the_repository_is_refused(conn: object) -> None:
     seed_active_slate(conn)
     with pytest.raises(Exception, match="git repository"):
-        publish_predictions(conn, REPO_ROOT / "packages" / "publish", now=NOW, version="v1")
+        publish_predictions(conn, REPO_ROOT / "packages" / "publish", now=NOW)
 
 
 def test_invented_line_is_not_written_when_median_is_missing(conn: object) -> None:
@@ -249,7 +262,7 @@ def test_invented_line_is_not_written_when_median_is_missing(conn: object) -> No
            AND status = 'active'
         """
     )
-    rows = load_active_predictions(conn)
+    rows = load_active_predictions(conn, [date.fromisoformat(DATE_ET)])
     stl = next(row for row in rows if row["market"] == "stl" and row["snapshot_point"] == "1h")
     assert stl["line"] is None
     assert stl["edge"] is None
@@ -267,7 +280,7 @@ def test_live_observation_quote_is_published_in_books(conn: object, tmp_path: Pa
     late = as_of(TIP, "6h") + timedelta(minutes=5)
     insert_live_observation(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=late)
     insert_live_observation(conn, market="pts", point="3h", line=Decimal("24.5"), stamp=late)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
     pts = next(prop for prop in game["props"] if prop["market"] == "pts")
     assert pts["line"] == 25.5
@@ -288,7 +301,7 @@ def test_late_quote_after_scheduled_as_of_is_published_in_books(
     late = as_of(TIP, "6h") + timedelta(minutes=5)
     insert_quote(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=late)
     insert_quote(conn, market="pts", point="3h", line=Decimal("24.5"), stamp=late)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "games", str(GAME_ID), "6h.json"))
     pts = next(prop for prop in game["props"] if prop["market"] == "pts")
     assert pts["line"] == 25.5
@@ -309,7 +322,7 @@ def test_quote_after_stored_line_does_not_enter_books(conn: object, tmp_path: Pa
     insert_median(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=stored_at)
     insert_quote(conn, market="pts", point="6h", line=Decimal("25.5"), stamp=stored_at)
     insert_quote(conn, market="pts", point="6h", line=Decimal("26.5"), stamp=later)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
     pts = next(prop for prop in game["props"] if prop["market"] == "pts")
     assert pts["line"] == 25.5
@@ -343,7 +356,7 @@ def test_books_pick_the_main_rung_not_a_later_alternate(conn: object, tmp_path: 
         over_odds=-200,
         under_odds=150,
     )
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     game = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
     pts = next(prop for prop in game["props"] if prop["market"] == "pts")
     assert pts["line"] == 25.5
@@ -358,7 +371,7 @@ def test_later_line_fill_does_not_rewrite_an_immutable_game_url(
     conn: object, tmp_path: Path
 ) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     immutable = _public(tmp_path, "games", str(GAME_ID), "6h.json")
     before = immutable.read_text(encoding="utf-8")
     first = json.loads(before)
@@ -372,7 +385,7 @@ def test_later_line_fill_does_not_rewrite_an_immutable_game_url(
            AND status = 'active'
         """
     )
-    publish_predictions(conn, tmp_path, now=NOW, version="v2")
+    publish_predictions(conn, tmp_path, now=NOW)
     assert immutable.read_text(encoding="utf-8") == before
     current = _read(_public(tmp_path, "latest", "games", str(GAME_ID), "6h.json"))
     filled = next(prop for prop in current["props"] if prop["market"] == "fg3m")
@@ -388,7 +401,7 @@ def test_later_line_fill_does_not_rewrite_an_immutable_game_url(
 
 def test_slate_as_of_is_the_newest_active_snapshot_instant(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     assert slate["as_of"] == as_of(TIP, "1h").isoformat()
     assert slate["as_of"] != as_of(TIP, "12h").isoformat()

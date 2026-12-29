@@ -55,7 +55,7 @@ from constructs import Construct
 
 REGION = "us-east-1"
 STACK_NAME = "SportsLabProd"
-GITHUB_REPOSITORY_SUBJECT = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
+GITHUB_REPOSITORY = "repo:eason034056@129682160/sports-lab@1492295245"
 OIDC_PROVIDER_URL = "https://token.actions.githubusercontent.com"
 # Public GitHub OIDC certificate thumbprints published by AWS. Not credentials.
 GITHUB_OIDC_THUMBPRINTS = [
@@ -89,24 +89,11 @@ function handler(event) {
 CDK_QUALIFIER = "hnb659fds"
 ALERT_TOPIC_NAME = "sports-lab-alerts"
 PIPELINE_METRIC_NAMESPACE = "SportsLab/Pipelines"
-PIPELINE_FAILURE_METRICS = (
-    ("DailyIngestFailureAlarm", "DailyIngestFailures", "Daily ingest reported a failure."),
-    (
-        "SnapshotRecorderFailureAlarm",
-        "SnapshotRecorderFailures",
-        "Snapshot recorder reported a failure.",
-    ),
-    (
-        "PredictionPublishFailureAlarm",
-        "PredictionPublishFailures",
-        "Prediction publish reported a failure.",
-    ),
-    (
-        "WeeklyRetrainFailureAlarm",
-        "WeeklyRetrainFailures",
-        "Weekly retrain reported a failure.",
-    ),
-)
+DAILY_SILENCE_HOURS = 19
+"""The daily job runs at 06:45 and 13:45 UTC, so 17 hours without one is normal.
+
+Two more hours cover a slow run. One skipped run leaves a 24 hour gap.
+"""
 
 
 def alert_email(scope: Construct) -> str:
@@ -115,6 +102,49 @@ def alert_email(scope: Construct) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return DEFAULT_ALERT_EMAIL
+
+
+def _allow_image_push(role: iam.Role, repository: ecr.Repository) -> None:
+    """Let ``role`` push images to ``repository`` and to no other repository."""
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid="EcrAuthToken",
+            actions=["ecr:GetAuthorizationToken"],
+            resources=["*"],
+        )
+    )
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid="EcrPush",
+            actions=[
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:CompleteLayerUpload",
+                "ecr:DescribeImages",
+                "ecr:DescribeRepositories",
+                "ecr:GetDownloadUrlForLayer",
+                "ecr:InitiateLayerUpload",
+                "ecr:ListImages",
+                "ecr:PutImage",
+                "ecr:UploadLayerPart",
+            ],
+            resources=[repository.repository_arn],
+        )
+    )
+
+
+def _allow_database_login(role: iam.Role, database: rds.DatabaseInstance) -> None:
+    """Let ``role`` read the database user and password."""
+    # database.secret is the attachment. The secret resource is the child
+    # that holds sports-lab/rds/credentials.
+    secret = database.node.find_child("Secret")
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid="ReadDatabaseSecret",
+            actions=["secretsmanager:GetSecretValue"],
+            resources=[secret.secret_arn],
+        )
+    )
 
 
 def _cache_policy(
@@ -181,17 +211,21 @@ class SportsLabStack(Stack):
         database = self._database(vpc, database_sg)
         buckets = self._buckets()
         distribution = self._distribution(buckets["site"], buckets["public-data"])
-        repository = self._repository()
+        repository = self._repository("PipelineRepository", removal_policy=RemovalPolicy.RETAIN)
         bdl_secret = self._bdl_secret()
         alert_topic = self._alert_topic(email)
-        dispatcher, dispatch_rule, daily_rule, cluster = self._snapshot_dispatcher(
-            vpc, fargate_sg, buckets, repository, database, bdl_secret
+        dispatcher, dispatch_rule, daily_rule, cluster, snapshot_logs = self._snapshot_dispatcher(
+            vpc, fargate_sg, buckets, repository, database, bdl_secret, distribution
         )
-        self._pipeline_alerts(alert_topic, dispatcher, dispatch_rule, daily_rule, cluster)
+        self._pipeline_alerts(
+            alert_topic, dispatcher, dispatch_rule, daily_rule, cluster, snapshot_logs
+        )
         self._secrets_and_parameters(
             buckets, repository, distribution, email, bdl_secret, alert_topic
         )
-        deploy_role = self._github_deploy_role(buckets, repository, distribution)
+        oidc_provider_arn = self._oidc_provider_arn()
+        deploy_role = self._github_deploy_role(oidc_provider_arn, buckets, repository, distribution)
+        self._training(oidc_provider_arn, buckets["models"], database, snapshot_logs)
         self._budget(email)
         self._outputs(
             deploy_role,
@@ -368,13 +402,12 @@ class SportsLabStack(Stack):
             },
         )
 
-    def _repository(self) -> ecr.Repository:
-        """Create the arm64 pipeline repository and expire untagged and excess images."""
+    def _repository(self, construct_id: str, **kwargs: object) -> ecr.Repository:
+        """Create an arm64 image repository and expire untagged and excess images."""
         repository = ecr.Repository(
             self,
-            "PipelineRepository",
+            construct_id,
             image_scan_on_push=True,
-            removal_policy=RemovalPolicy.RETAIN,
             lifecycle_rules=[
                 ecr.LifecycleRule(
                     description="Expire untagged images",
@@ -388,6 +421,7 @@ class SportsLabStack(Stack):
                     rule_priority=2,
                 ),
             ],
+            **kwargs,
         )
         Tags.of(repository).add("platform", "linux/arm64")
         return repository
@@ -460,27 +494,41 @@ class SportsLabStack(Stack):
         provider.apply_removal_policy(RemovalPolicy.RETAIN)
         return provider.attr_arn
 
+    def _github_role(
+        self, name: str, *, branch: str, description: str, oidc_provider_arn: str
+    ) -> iam.Role:
+        """Create a role that only GitHub Actions runs on ``branch`` can assume."""
+        return iam.Role(
+            self,
+            name,
+            role_name=name,
+            description=description,
+            assumed_by=iam.WebIdentityPrincipal(
+                oidc_provider_arn,
+                conditions={
+                    "StringEquals": {
+                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                        "token.actions.githubusercontent.com:sub": (
+                            f"{GITHUB_REPOSITORY}:ref:refs/heads/{branch}"
+                        ),
+                    }
+                },
+            ),
+        )
+
     def _github_deploy_role(
         self,
+        oidc_provider_arn: str,
         buckets: dict[str, s3.Bucket],
         repository: ecr.Repository,
         distribution: cloudfront.Distribution,
     ) -> iam.Role:
         """Trust GitHub Actions on master and grant only deploy, push, and invalidation rights."""
-        role = iam.Role(
-            self,
+        role = self._github_role(
             "GitHubDeployRole",
-            role_name="GitHubDeployRole",
+            branch="master",
             description="Deploy sports-lab from GitHub Actions on the master branch.",
-            assumed_by=iam.WebIdentityPrincipal(
-                self._oidc_provider_arn(),
-                conditions={
-                    "StringEquals": {
-                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                        "token.actions.githubusercontent.com:sub": GITHUB_REPOSITORY_SUBJECT,
-                    }
-                },
-            ),
+            oidc_provider_arn=oidc_provider_arn,
         )
         account = Aws.ACCOUNT_ID
         bootstrap_roles = [
@@ -499,31 +547,7 @@ class SportsLabStack(Stack):
                 resources=bootstrap_roles,
             )
         )
-        role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrAuthToken",
-                actions=["ecr:GetAuthorizationToken"],
-                resources=["*"],
-            )
-        )
-        role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrPush",
-                actions=[
-                    "ecr:BatchCheckLayerAvailability",
-                    "ecr:BatchGetImage",
-                    "ecr:CompleteLayerUpload",
-                    "ecr:DescribeImages",
-                    "ecr:DescribeRepositories",
-                    "ecr:GetDownloadUrlForLayer",
-                    "ecr:InitiateLayerUpload",
-                    "ecr:ListImages",
-                    "ecr:PutImage",
-                    "ecr:UploadLayerPart",
-                ],
-                resources=[repository.repository_arn],
-            )
-        )
+        _allow_image_push(role, repository)
         object_arns = [bucket.arn_for_objects("*") for bucket in buckets.values()]
         bucket_arns = [bucket.bucket_arn for bucket in buckets.values()]
         role.add_to_policy(
@@ -632,6 +656,36 @@ class SportsLabStack(Stack):
         for name, value in outputs:
             CfnOutput(self, name, value=value, export_name=f"SportsLabProd-{name}")
 
+    def _execution_role(
+        self, construct_id: str, *, description: str, repository: ecr.Repository
+    ) -> iam.Role:
+        """Create the role ECS uses to pull one repository's images for a task."""
+        role = iam.Role(
+            self,
+            construct_id,
+            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+            description=description,
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrAuthToken",
+                actions=["ecr:GetAuthorizationToken"],
+                resources=["*"],
+            )
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrPull",
+                actions=[
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                ],
+                resources=[repository.repository_arn],
+            )
+        )
+        return role
+
     def _snapshot_dispatcher(
         self,
         vpc: ec2.Vpc,
@@ -640,7 +694,8 @@ class SportsLabStack(Stack):
         repository: ecr.Repository,
         database: rds.DatabaseInstance,
         bdl_secret: secretsmanager.CfnSecret,
-    ) -> tuple[lambda_.Function, events.Rule, events.Rule, ecs.Cluster]:
+        distribution: cloudfront.Distribution,
+    ) -> tuple[lambda_.Function, events.Rule, events.Rule, ecs.Cluster, logs.LogGroup]:
         """Schedule a VPC-free Lambda every 5 minutes and give it one Fargate task to start.
 
         The function has no VPC, so it does not need a NAT gateway to read S3
@@ -656,29 +711,10 @@ class SportsLabStack(Stack):
             container_insights_v2=ecs.ContainerInsights.DISABLED,
             enable_fargate_capacity_providers=False,
         )
-        execution_role = iam.Role(
-            self,
+        execution_role = self._execution_role(
             "SnapshotExecutionRole",
-            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
             description="Pull the snapshot image for a Fargate task.",
-        )
-        execution_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrAuthToken",
-                actions=["ecr:GetAuthorizationToken"],
-                resources=["*"],
-            )
-        )
-        execution_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrPull",
-                actions=[
-                    "ecr:BatchCheckLayerAvailability",
-                    "ecr:BatchGetImage",
-                    "ecr:GetDownloadUrlForLayer",
-                ],
-                resources=[repository.repository_arn],
-            )
+            repository=repository,
         )
         task_role = iam.Role(
             self,
@@ -754,16 +790,7 @@ class SportsLabStack(Stack):
                 },
             )
         )
-        # database.secret is the attachment. The secret resource is the child
-        # that holds sports-lab/rds/credentials.
-        database_secret = database.node.find_child("Secret")
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="ReadDatabaseSecret",
-                actions=["secretsmanager:GetSecretValue"],
-                resources=[database_secret.secret_arn],
-            )
-        )
+        _allow_database_login(task_role, database)
         task_role.add_to_policy(
             iam.PolicyStatement(
                 sid="ReadBdlApiKey",
@@ -777,15 +804,6 @@ class SportsLabStack(Stack):
             iam.PolicyStatement(
                 sid="ReadModelObjects",
                 actions=["s3:GetObject"],
-                resources=[models.arn_for_objects("*")],
-            )
-        )
-        # Manual Fargate training uploads versioned bundles. Promotion stays
-        # a CLI flag on that task; this grant does not add a schedule.
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="WriteModelObjects",
-                actions=["s3:PutObject"],
                 resources=[models.arn_for_objects("*")],
             )
         )
@@ -845,6 +863,8 @@ class SportsLabStack(Stack):
                 "SCHEDULE_BUCKET": raw.bucket_name,
                 "MODELS_BUCKET": models.bucket_name,
                 "PUBLIC_DATA_BUCKET": public_data.bucket_name,
+                "SERVES_LIVE_MODELS": "true",
+                "SITE_URL": f"https://{distribution.distribution_domain_name}",
             },
         )
         dispatcher_role = iam.Role(
@@ -919,6 +939,7 @@ class SportsLabStack(Stack):
                     "**/daily_job.py",
                     "**/pregame.py",
                     "**/train_job.py",
+                    "**/measure_edge.py",
                     "**/__pycache__/**",
                     "**/*.pyc",
                 ],
@@ -972,7 +993,90 @@ class SportsLabStack(Stack):
             value=function.function_name,
             export_name="SportsLabProd-SnapshotDispatcherFunctionName",
         )
-        return function, rule, daily_rule, cluster
+        return function, rule, daily_rule, cluster, snapshot_logs
+
+    def _training(
+        self,
+        oidc_provider_arn: str,
+        models: s3.Bucket,
+        database: rds.DatabaseInstance,
+        log_group: logs.LogGroup,
+    ) -> None:
+        """Give training its own image, task and role, apart from what serves the site.
+
+        The image comes from ``dev``, so it can hold code that is not released.
+        A person starts the task. No schedule and no Lambda can.
+        """
+        repository = self._repository(
+            "TrainRepository",
+            repository_name="sports-lab-train",
+            removal_policy=RemovalPolicy.DESTROY,
+            empty_on_delete=True,
+        )
+        image_role = self._github_role(
+            "GitHubTrainImageRole",
+            branch="dev",
+            description="Push the training image from GitHub Actions on the dev branch.",
+            oidc_provider_arn=oidc_provider_arn,
+        )
+        _allow_image_push(image_role, repository)
+        task_role = iam.Role(
+            self,
+            "TrainTaskRole",
+            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+            description="Read the database and add model files. Cannot replace a model file.",
+        )
+        _allow_database_login(task_role, database)
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadModelObjects",
+                actions=["s3:GetObject"],
+                resources=[models.arn_for_objects("*")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="AddModelObjects",
+                actions=["s3:PutObject"],
+                resources=[models.arn_for_objects("*")],
+                conditions={"Null": {"s3:if-none-match": "false"}},
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ListModelsBucket",
+                actions=["s3:ListBucket"],
+                resources=[models.bucket_arn],
+            )
+        )
+        task_definition = ecs.FargateTaskDefinition(
+            self,
+            "TrainTaskDefinition",
+            family="sports-lab-train",
+            cpu=2048,
+            memory_limit_mib=16384,
+            execution_role=self._execution_role(
+                "TrainExecutionRole",
+                description="Pull the training image for a Fargate task.",
+                repository=repository,
+            ),
+            task_role=task_role,
+            runtime_platform=ecs.RuntimePlatform(
+                cpu_architecture=ecs.CpuArchitecture.ARM64,
+                operating_system_family=ecs.OperatingSystemFamily.LINUX,
+            ),
+        )
+        task_definition.add_container(
+            "train",
+            container_name="train",
+            image=ecs.ContainerImage.from_ecr_repository(repository, "latest"),
+            command=["python", "-m", "dispatcher.train_job", "--help"],
+            logging=ecs.LogDrivers.aws_logs(stream_prefix="train", log_group=log_group),
+            environment={
+                "MODELS_BUCKET": models.bucket_name,
+                "RDS_SECRET_ID": "sports-lab/rds/credentials",
+            },
+        )
 
     def _alert_topic(self, email: str) -> sns.Topic:
         """Create the pipeline alert topic and subscribe the alert email address."""
@@ -1003,8 +1107,9 @@ class SportsLabStack(Stack):
         dispatch_rule: events.Rule,
         daily_rule: events.Rule,
         cluster: ecs.Cluster,
+        snapshot_logs: logs.LogGroup,
     ) -> None:
-        """Alarm on dispatcher, schedule, recorder, and CLI pipeline failures."""
+        """Alarm on failures, and on work that should have happened and did not."""
         action = cloudwatch_actions.SnsAction(topic)
         self._alarm(
             "DispatcherErrorAlarm",
@@ -1042,18 +1147,46 @@ class SportsLabStack(Stack):
             "EventBridge failed to invoke the daily morning pipeline.",
             action,
         )
-        for construct_id, metric_name, description in PIPELINE_FAILURE_METRICS:
-            self._alarm(
-                construct_id,
-                cloudwatch.Metric(
-                    namespace=PIPELINE_METRIC_NAMESPACE,
-                    metric_name=metric_name,
-                    statistic="Sum",
-                    period=Duration.hours(1),
-                ),
-                description,
-                action,
-            )
+        self._alarm(
+            "MissedPointsAlarm",
+            cloudwatch.Metric(
+                namespace=PIPELINE_METRIC_NAMESPACE,
+                metric_name="MissedPoints",
+                statistic="Sum",
+                period=Duration.minutes(5),
+            ),
+            "A snapshot point was skipped. Its odds and predictions are lost.",
+            action,
+        )
+        self._silence_alarm(
+            "DispatcherSilenceAlarm",
+            dispatcher.metric_invocations(period=Duration.minutes(5), statistic="Sum"),
+            3,
+            "The snapshot dispatcher has not run for 15 minutes.",
+            action,
+        )
+        daily_success = logs.MetricFilter(
+            self,
+            "DailyJobSucceededFilter",
+            log_group=snapshot_logs,
+            filter_pattern=logs.FilterPattern.literal('"daily ok"'),
+            metric_namespace=PIPELINE_METRIC_NAMESPACE,
+            metric_name="DailyJobSucceeded",
+            metric_value="1",
+        )
+        hourly_successes = daily_success.metric(statistic="Sum", period=Duration.hours(1))
+        self._silence_alarm(
+            "DailyJobSilenceAlarm",
+            cloudwatch.MathExpression(
+                expression="FILL(successes, 0)",
+                using_metrics={"successes": hourly_successes},
+                period=Duration.hours(1),
+                label="Daily jobs that finished",
+            ),
+            DAILY_SILENCE_HOURS,
+            f"No daily job has finished for {DAILY_SILENCE_HOURS} hours.",
+            action,
+        )
         failure_rule = events.Rule(
             self,
             "SnapshotTaskFailure",
@@ -1090,6 +1223,27 @@ class SportsLabStack(Stack):
         )
         alarm.add_alarm_action(action)
         return alarm
+
+    def _silence_alarm(
+        self,
+        construct_id: str,
+        metric: cloudwatch.IMetric,
+        periods: int,
+        description: str,
+        action: cloudwatch_actions.SnsAction,
+    ) -> None:
+        """Create one alarm that emails after ``periods`` in a row with nothing, or no data."""
+        alarm = cloudwatch.Alarm(
+            self,
+            construct_id,
+            metric=metric,
+            threshold=1,
+            evaluation_periods=periods,
+            comparison_operator=cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.BREACHING,
+            alarm_description=description,
+        )
+        alarm.add_alarm_action(action)
 
 
 def create_app(context: dict[str, str] | None = None) -> App:

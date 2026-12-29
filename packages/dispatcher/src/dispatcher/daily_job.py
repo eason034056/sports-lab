@@ -1,22 +1,24 @@
-"""Daily Fargate job: schedule, yesterday boxes, settle, publish.
+"""Daily Fargate job: schedule, yesterday boxes, settle, publish game logs, check the site.
 
 Run ``python -m dispatcher.daily_job``. It runs twice a day: once after the
 last game ends, and again later for games that ran long and for stat
-corrections. A second run with nothing new changes no box score. The job
-reuses the snapshot task database helper and the ingest BallDontLie key
+corrections. A second run with nothing new changes no box score. The
+pre-game task publishes the predictions, so the two never write the same
+file. The job reuses the snapshot task database helper and the ingest BallDontLie key
 helper. A missing public bucket or a missing live model skips publish and
 still exits 0 after the schedule and box-score stages succeed. Database, API,
-and ingest failures exit non-zero so the ECS task-failure alert can fire.
+and ingest failures exit non-zero so the ECS task-failure alert can fire, and
+so does a public site whose files disagree. Only a run that finished every
+stage prints ``DAILY_OK``. An alarm counts that line.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -25,11 +27,15 @@ from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
 from ingest.pipeline import run_schedule
 from ingest.schedule import S3SchedulePublisher, ingest_schedule
+from publish.invariants import verify_main
 
 from dispatcher.snapshot_task import connect
 
 ET = ZoneInfo("America/New_York")
 BDL_API_KEY_SECRET = "sports-lab/bdl-api-key"
+DAILY_OK = "daily ok"
+CACHE_WAIT_SECONDS = 75
+VERIFY_ATTEMPTS = 2
 MARKET_COMPONENTS: dict[str, tuple[str, ...]] = {
     "pts": ("pts",),
     "reb": ("reb",),
@@ -140,8 +146,9 @@ def run_from_environment(
     ingest_boxes: Callable[..., Any] | None = None,
     settle: Callable[..., Any] | None = None,
     publish: Callable[..., Any] | None = None,
+    verify: Callable[[str], bool] | None = None,
 ) -> int:
-    """Run the four morning stages. Return 0 on success and 1 on failure."""
+    """Run the five stages. Return 0 on success and 1 on failure."""
     clock = now if now is not None else datetime.now(UTC)
     opened_conn = None
     opened_client = None
@@ -164,7 +171,8 @@ def run_from_environment(
         schedule_fn = sync_schedule or _sync_schedule
         boxes_fn = ingest_boxes or _ingest_yesterday_boxes
         settle_fn = settle or settle_yesterday_predictions
-        publish_fn = publish or _publish_public
+        publish_fn = publish or publish_game_logs
+        verify_fn = verify or verify_site
 
         games = schedule_fn(conn, client, now=clock, s3=s3, bucket=bucket)
         print(f"schedule games={games}")
@@ -189,14 +197,16 @@ def run_from_environment(
         if live == 0:
             print("publish skipped: no live model version")
             return 0
-        uploaded = publish_fn(
-            conn,
-            now=clock,
-            s3=s3,
-            bucket=public_bucket,
-            models_bucket=env.get("MODELS_BUCKET", "").strip(),
-        )
+        uploaded = publish_fn(conn, now=clock, s3=s3, bucket=public_bucket)
         print(f"publish uploaded={uploaded}")
+        site_url = env.get("SITE_URL", "").strip()
+        if not site_url:
+            print("verify skipped: SITE_URL is unset")
+            return 0
+        if not verify_fn(site_url):
+            print(f"site check failed {VERIFY_ATTEMPTS} times: {site_url}", file=sys.stderr)
+            return 1
+        print(DAILY_OK)
         return 0
     except (BdlError, MissingApiKey, RuntimeError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -217,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="dispatcher.daily_job",
-        description="Sync the NBA schedule, ingest yesterday's box scores, settle, and publish.",
+        description="Sync the schedule, ingest yesterday's box scores, settle, publish, and check.",
     )
     parser.parse_args(argv)
     return run_from_environment(os.environ)
@@ -262,15 +272,8 @@ def _ingest_yesterday_boxes(conn: Any, client: Any, *, now: datetime) -> Any:
     return diff
 
 
-def _publish_public(
-    conn: Any,
-    *,
-    now: datetime,
-    s3: Any,
-    bucket: str,
-    models_bucket: str,
-) -> int:
-    """Build prediction JSON and team game logs, then upload them.
+def publish_game_logs(conn: Any, *, now: datetime, s3: Any, bucket: str) -> int:
+    """Upload the thirty team game logs and return how many files were put.
 
     Box scores load through ``yesterday_et(now)``, as known at ``now``. Team
     files upload under the dateless ``latest/gamelog`` pointer.
@@ -287,22 +290,8 @@ def _publish_public(
     from gamelog.query import load_log_rows
     from gamelog.schema import validate_publication
     from gamelog.teams import NBA_TEAMS
-    from publish.publish import publish_predictions
 
-    if models_bucket:
-        print(f"publish models_bucket={models_bucket}")
-    uploaded = 0
     through = yesterday_et(now)
-    with tempfile.TemporaryDirectory(prefix="sports-lab-publish-") as raw:
-        output_dir = Path(raw)
-        try:
-            publish_predictions(conn, output_dir, now=now)
-        except ValueError as exc:
-            if "no active prediction" not in str(exc):
-                raise
-            print(f"publish predictions skipped: {exc}")
-        else:
-            uploaded += _upload_tree(s3, bucket, output_dir)
     rows = load_log_rows(conn, parse_through(through.isoformat()), as_of=now)
     logs = build_team_log(rows, through)
     documents = documents_from(logs)
@@ -317,56 +306,27 @@ def _publish_public(
             ContentType="application/json",
             CacheControl=LATEST_CACHE_CONTROL,
         )
-        uploaded += 1
     print(f"publish gamelog through={through.isoformat()} version={version} teams={len(documents)}")
-    return uploaded
+    return len(NBA_TEAMS)
 
 
-_IMMUTABLE_GAMES_PREFIX = "data/v1/public/games/"
+def verify_site(
+    site_url: str,
+    *,
+    check: Callable[[list[str]], int] = verify_main,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Check the files users download. A mismatch has to show up twice.
 
-
-def _upload_tree(s3: Any, bucket: str, root: Path) -> int:
-    """Put every published file at the same relative key, including ``data/v1``.
-
-    Objects under ``data/v1/public/games/`` are write-once. CloudFront caches
-    that prefix as immutable, so a later run must not replace bytes already
-    stored at those keys. ``IfNoneMatch='*'`` makes S3 reject the overwrite;
-    ``PreconditionFailed`` is a safe skip. Mutable keys still update in place.
+    CloudFront keeps a file for 60 seconds, so each attempt waits longer than
+    that. The second attempt covers a pre-game task that replaced the home
+    page during the first.
     """
-    uploaded = 0
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        key = path.relative_to(root).as_posix()
-        put_kwargs: dict[str, Any] = {
-            "Bucket": bucket,
-            "Key": key,
-            "Body": path.read_bytes(),
-            "ContentType": "application/json",
-        }
-        immutable = key.startswith(_IMMUTABLE_GAMES_PREFIX)
-        if immutable:
-            put_kwargs["IfNoneMatch"] = "*"
-        try:
-            s3.put_object(**put_kwargs)
-        except Exception as exc:
-            if immutable and _is_precondition_failed(exc):
-                continue
-            raise
-        uploaded += 1
-    return uploaded
-
-
-def _is_precondition_failed(exc: BaseException) -> bool:
-    """True when S3 refused a write-once put because the key already exists."""
-    response = getattr(exc, "response", None)
-    if not isinstance(response, Mapping):
-        return False
-    error = response.get("Error")
-    if isinstance(error, Mapping) and error.get("Code") == "PreconditionFailed":
-        return True
-    metadata = response.get("ResponseMetadata")
-    return isinstance(metadata, Mapping) and metadata.get("HTTPStatusCode") == 412
+    for _attempt in range(VERIFY_ATTEMPTS):
+        sleep(CACHE_WAIT_SECONDS)
+        if check(["--base-url", site_url]) == 0:
+            return True
+    return False
 
 
 def _actual_for_market(row: Mapping[str, Any], market: str) -> float | None:
