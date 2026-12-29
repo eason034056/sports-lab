@@ -28,11 +28,25 @@ SMALL = {
 }
 
 
+class _S3Error(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(status)
+        self.response = {"ResponseMetadata": {"HTTPStatusCode": status}}
+
+
 class _FakeS3:
+    """Refuse what the training role is refused: a put without ``If-None-Match``."""
+
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], bytes] = {}
 
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes) -> None:
+    def put_object(
+        self, *, Bucket: str, Key: str, Body: bytes, IfNoneMatch: str | None = None
+    ) -> None:
+        if IfNoneMatch != "*":
+            raise _S3Error(403)
+        if (Bucket, Key) in self.objects:
+            raise _S3Error(412)
         self.objects[(Bucket, Key)] = Body
 
     def get_object(self, *, Bucket: str, Key: str) -> dict[str, BytesIO]:
@@ -153,6 +167,62 @@ def test_s3_store_round_trips_with_an_injected_client(tmp_path: Path) -> None:
     loaded = load_model(store, uri)
     _assert_parity(model, loaded, rows)
     assert client.objects
+
+
+def test_a_saved_model_is_never_replaced_by_another_one() -> None:
+    client = _FakeS3()
+    store = S3ArtifactStore(client, "sports-lab-models")
+    rows = signal_rows()
+    first = _fit(
+        rows,
+        family="lightgbm",
+        variant=VariantSpec("pooled", "mean", "direct", False),
+        market="pts",
+    )
+    uri = save_model(first, store, "run/pts/holdout")
+    stored = dict(client.objects)
+
+    other = _fit(
+        rows,
+        family="lightgbm",
+        variant=VariantSpec("pooled", "median", "direct", False),
+        market="pts",
+    )
+    with pytest.raises(FileExistsError, match="run/pts/holdout.*new experiment id"):
+        save_model(other, store, "run/pts/holdout")
+
+    assert {key: client.objects[key] for key in stored} == stored
+    _assert_parity(first, load_model(store, uri), rows)
+
+
+def test_saving_the_same_model_again_finishes_an_interrupted_upload() -> None:
+    client = _FakeS3()
+    store = S3ArtifactStore(client, "sports-lab-models")
+    rows = signal_rows()
+    model = _fit(
+        rows,
+        family="lightgbm",
+        variant=VariantSpec("pooled", "mean", "direct", False),
+        market="pts",
+    )
+    uri = save_model(model, store, "run/pts/holdout")
+    del client.objects[("sports-lab-models", "run/pts/holdout/manifest.json")]
+
+    assert save_model(model, store, "run/pts/holdout") == uri
+
+    _assert_parity(model, load_model(store, uri), rows)
+
+
+def test_an_upload_error_that_is_not_a_taken_key_is_raised() -> None:
+    client = _FakeS3()
+    store = S3ArtifactStore(client, "sports-lab-models")
+
+    def refuse(**_kwargs: object) -> None:
+        raise _S3Error(403)
+
+    client.put_object = refuse  # type: ignore[method-assign]
+    with pytest.raises(_S3Error):
+        store.write_files("run", {"manifest.json": b"{}"})
 
 
 def test_sources_do_not_name_pickle_or_joblib() -> None:
