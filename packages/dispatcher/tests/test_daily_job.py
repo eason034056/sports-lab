@@ -387,7 +387,7 @@ def _stub_publish_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
         del conn, now
         _write_prediction_tree(Path(output_dir))
 
-    monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
+    monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
     monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
 
 
@@ -424,59 +424,6 @@ def test_publish_public_uploads_cloudfront_gamelog_and_prediction_keys(
         assert call["CacheControl"] != TEAM_CACHE_CONTROL
         assert isinstance(call["Body"], bytes)
         assert b'"team": "' + team.encode("ascii") + b'"' in call["Body"]
-
-
-def test_upload_tree_does_not_overwrite_immutable_game_objects(tmp_path: Path) -> None:
-    """A re-run leaves existing data/v1/public/games objects unchanged."""
-    from dispatcher.daily_job import _upload_tree
-
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    _write_prediction_tree(first)
-    _write_prediction_tree(second)
-    (second / "data/v1/public/games/7001/12h.json").write_bytes(b'{"game":"changed"}\n')
-    (second / "data/v1/public/latest/slate.json").write_bytes(b'{"slate":"updated"}\n')
-    (second / "data/v1/public/slates/2026-01-16.json").write_bytes(b'{"slate":"updated"}\n')
-    (second / "data/v1/public/gate.json").write_bytes(b'{"gate":2}\n')
-
-    s3 = FakeS3()
-    first_count = _upload_tree(s3, "public-bucket", first)
-    assert first_count == len(PREDICTION_FILES)
-    game_puts = [call for call in s3.puts if str(call["Key"]).startswith("data/v1/public/games/")]
-    assert game_puts
-    assert all(call.get("IfNoneMatch") == "*" for call in game_puts)
-    mutable_keys = {
-        "data/v1/public/latest/slate.json",
-        "data/v1/public/latest/games/7001/12h.json",
-        "data/v1/public/slates/2026-01-16.json",
-        "data/v1/public/gate.json",
-    }
-    for call in s3.puts:
-        if str(call["Key"]) in mutable_keys:
-            assert "IfNoneMatch" not in call
-
-    s3.puts.clear()
-    second_count = _upload_tree(s3, "public-bucket", second)
-    skipped = {"data/v1/public/games/7001/12h.json"}
-    assert second_count == len(PREDICTION_FILES) - len(skipped)
-    assert s3.objects["data/v1/public/games/7001/12h.json"] == b'{"game":"immutable"}\n'
-    assert s3.objects["data/v1/public/latest/slate.json"] == b'{"slate":"updated"}\n'
-    assert s3.objects["data/v1/public/slates/2026-01-16.json"] == b'{"slate":"updated"}\n'
-    assert s3.objects["data/v1/public/gate.json"] == b'{"gate":2}\n'
-    uploaded_keys = {str(call["Key"]) for call in s3.puts}
-    assert skipped.isdisjoint(uploaded_keys)
-    assert mutable_keys <= uploaded_keys
-
-
-def test_upload_tree_reraises_non_precondition_s3_errors(tmp_path: Path) -> None:
-    """AccessDenied and other S3 errors still fail the upload."""
-    from dispatcher.daily_job import _upload_tree
-
-    _write_prediction_tree(tmp_path)
-    s3 = FakeS3(fail_on="data/v1/public/latest/slate.json")
-    with pytest.raises(ClientError) as caught:
-        _upload_tree(s3, "public-bucket", tmp_path)
-    assert caught.value.response["Error"]["Code"] == "AccessDenied"
 
 
 def test_non_precondition_publish_error_fails_the_job() -> None:

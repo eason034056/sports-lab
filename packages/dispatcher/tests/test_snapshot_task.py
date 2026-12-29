@@ -307,7 +307,7 @@ def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(body)
 
-    monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
+    monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
     monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
 
 

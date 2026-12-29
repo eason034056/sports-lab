@@ -54,7 +54,7 @@ def _stub_published_slate(
         loaded_through.append(through)
         return []
 
-    monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
+    monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
     monkeypatch.setattr("gamelog.query.load_log_rows", fake_load_log_rows)
 
 
@@ -134,7 +134,7 @@ def test_skipped_predictions_still_publish_dateless_gamelogs(
         loaded_through.append(through)
         return []
 
-    monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
+    monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
     monkeypatch.setattr("gamelog.query.load_log_rows", fake_load_log_rows)
     s3 = FakeS3()
     _publish(s3)
