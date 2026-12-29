@@ -33,6 +33,7 @@ from publish_seed import (
     insert_median,
     insert_quote,
     seed_active_slate,
+    seed_gate,
 )
 
 # Imported fixtures stay in this module so pytest registers them here.
@@ -166,6 +167,31 @@ def test_public_paths_and_reserved_pro_path(conn: object, tmp_path: Path) -> Non
     assert versioned.is_file()
     manifest = _read(tmp_path / "manifest.json")
     assert manifest["version"] == "v1"
+
+
+def test_publish_writes_only_the_files_a_reader_can_request(conn: object, tmp_path: Path) -> None:
+    seed_active_slate(conn)
+    seed_gate(conn, decided_at=NOW, passed=set())
+    publish_predictions(conn, tmp_path, now=NOW)
+    written = {
+        path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()
+    }
+    points = {f"{GAME_ID}/{point}.json" for point in SNAPSHOT_POINTS}
+    assert written == {
+        "data/v1/public/gate.json",
+        "data/v1/public/latest/slate.json",
+        f"data/v1/public/slates/{DATE_ET}.json",
+        *(f"data/v1/public/games/{name}" for name in points),
+        *(f"data/v1/public/latest/games/{name}" for name in points),
+    }
+
+
+def test_a_second_publish_adds_no_files(conn: object, tmp_path: Path) -> None:
+    seed_active_slate(conn)
+    publish_predictions(conn, tmp_path, now=NOW)
+    before = {path for path in tmp_path.rglob("*") if path.is_file()}
+    publish_predictions(conn, tmp_path, now=NOW + timedelta(minutes=5))
+    assert {path for path in tmp_path.rglob("*") if path.is_file()} == before
 
 
 def test_schema_accepts_published_files_and_rejects_p_over(conn: object, tmp_path: Path) -> None:
