@@ -28,7 +28,7 @@ def test_published_props_omit_gate_open_and_keep_every_row(conn: object, tmp_pat
     """Every stored market and snapshot still publishes. gate.json stays separate."""
     seed_active_slate(conn)
     seed_gate(conn, decided_at=NOW, passed={("pts", "12h")})
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     slate = _read(_public(tmp_path, "latest", "slate.json"))
     assert slate["props"]
     assert all("gate_open" not in prop for prop in slate["props"])

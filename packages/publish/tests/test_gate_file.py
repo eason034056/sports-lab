@@ -32,7 +32,7 @@ def _cells(document: dict) -> dict[tuple[str, str], dict]:
 def test_gate_file_lists_every_stored_decision(conn: object, tmp_path: Path) -> None:
     seed_active_slate(conn)
     seed_gate(conn, decided_at=EXAM, passed={("pts", "12h"), ("reb", "1h")})
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     document = json.loads(_gate_path(tmp_path).read_text(encoding="utf-8"))
     assert document["sample"] is False
     assert document["as_of"] == EXAM.isoformat()
@@ -52,7 +52,7 @@ def test_the_newest_decision_wins_for_each_cell(conn: object, tmp_path: Path) ->
     seed_active_slate(conn)
     seed_gate(conn, decided_at=EXAM, passed=set())
     insert_gate_row(conn, market="ast", point="3h", decided_at=LATER, passed=True)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     document = json.loads(_gate_path(tmp_path).read_text(encoding="utf-8"))
     assert _cells(document)[("ast", "3h")]["passed"] is True
     assert document["as_of"] == LATER.isoformat()
@@ -64,7 +64,7 @@ def test_an_empty_cell_keeps_a_null_hit_rate(conn: object, tmp_path: Path) -> No
     insert_gate_row(
         conn, market="blk", point="6h", decided_at=LATER, passed=False, n=0, hit_rate=None
     )
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     document = json.loads(_gate_path(tmp_path).read_text(encoding="utf-8"))
     assert _cells(document)[("blk", "6h")]["hit_rate"] is None
 
@@ -76,7 +76,7 @@ def test_no_gate_file_until_all_forty_cells_are_decided(
     seed_active_slate(conn)
     for market, point in ALL_CELLS[:stored]:
         insert_gate_row(conn, market=market, point=point, decided_at=EXAM, passed=True)
-    publish_predictions(conn, tmp_path, now=NOW, version="v1")
+    publish_predictions(conn, tmp_path, now=NOW)
     assert not _gate_path(tmp_path).exists()
     assert (tmp_path / "data" / "v1" / "public" / "latest" / "slate.json").is_file()
 

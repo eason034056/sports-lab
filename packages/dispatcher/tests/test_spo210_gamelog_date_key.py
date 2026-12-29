@@ -28,7 +28,6 @@ def _write_slate_tree(output_dir: Path, date_et: str) -> None:
     files = {
         "data/v1/public/latest/slate.json": slate,
         f"data/v1/public/slates/{date_et}.json": slate,
-        "manifest.json": b'{"version":"v1"}\n',
     }
     for relative, body in files.items():
         path = output_dir / relative
@@ -46,9 +45,8 @@ def _stub_published_slate(
         output_dir: Path,
         *,
         now: datetime,
-        version: str | None = None,
     ) -> None:
-        del conn, now, version
+        del conn, now
         _write_slate_tree(Path(output_dir), date_et)
 
     def fake_load_log_rows(conn: Any, through: date, *, as_of: datetime) -> list[Any]:
@@ -127,9 +125,8 @@ def test_skipped_predictions_still_publish_dateless_gamelogs(
         output_dir: Path,
         *,
         now: datetime,
-        version: str | None = None,
     ) -> None:
-        del conn, output_dir, now, version
+        del conn, output_dir, now
         raise ValueError("no active prediction rows to publish")
 
     def fake_load_log_rows(conn: Any, through: date, *, as_of: datetime) -> list[Any]:

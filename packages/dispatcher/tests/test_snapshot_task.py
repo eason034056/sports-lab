@@ -43,10 +43,7 @@ PREDICTION_FILES: dict[str, bytes] = {
     "data/v1/public/latest/games/7001/12h.json": b'{"game":"latest"}\n',
     "data/v1/public/slates/2026-01-15.json": b'{"slate":"day"}\n',
     "data/v1/public/games/7001/12h.json": b'{"game":"immutable"}\n',
-    "data/v1/public/games/7001/12h/v1.json": b'{"game":"versioned"}\n',
     "data/v1/public/gate.json": b'{"gate":1}\n',
-    "manifest.json": b'{"version":"v1"}\n',
-    "v/v1/public/games/7001/12h.json": b'{"game":"versioned"}\n',
 }
 
 
@@ -302,9 +299,8 @@ def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> None:
         output_dir: Path,
         *,
         now: datetime,
-        version: str | None = None,
     ) -> None:
-        del conn, now, version
+        del conn, now
         root = Path(output_dir)
         for relative, body in PREDICTION_FILES.items():
             path = root / relative
