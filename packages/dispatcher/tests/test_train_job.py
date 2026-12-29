@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -11,12 +12,14 @@ from typing import Any
 from urllib.parse import quote_plus, urlsplit, urlunsplit
 
 import pytest
+from backtest.lines import load_lines_from_db
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from db.migrate import upgrade
 from models.artifacts import S3ArtifactStore
 from models.contract import VariantSpec
 from models.model import fit_model, save_model
 from models.registry import get_model_version, list_model_versions, register_model
+from odds_history.median_builder import persist_medians, rebuild_medians
 
 MODELS_BUCKET = "models-bucket"
 PUBLIC_BUCKET = "public-bucket"
@@ -285,6 +288,98 @@ def test_default_run_registers_candidates_and_logs_gates(
         assert stored["s3_uri"].startswith(f"s3://{MODELS_BUCKET}/")
 
 
+def _seed_pts_quotes(conn: object, *, point: str, line: float, over: int, under: int) -> None:
+    """Price ``pts`` at one snapshot for the four games ``_prediction_rows`` scores."""
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO teams (team_id, abbreviation, full_name)
+        VALUES (1, 'BOS', 'Boston Celtics'), (2, 'NYK', 'New York Knicks')
+        ON CONFLICT DO NOTHING
+        """
+    )
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO players (player_id, first_name, last_name, full_name, team_id)
+        VALUES (101, 'Casey', 'North', 'Casey North', 1)
+        ON CONFLICT DO NOTHING
+        """
+    )
+    game_ids = [10_000 + index for index in range(4)]
+    for index, game_id in enumerate(game_ids):
+        tip = datetime(2025, 11, 1, 23, 0, tzinfo=UTC) + timedelta(days=index)
+        clock = tip - timedelta(hours=int(point.removesuffix("h")))
+        conn.execute(  # type: ignore[attr-defined]
+            """
+            INSERT INTO games (
+                game_id, season, season_type, tip_utc, status,
+                home_team_id, away_team_id, available_at
+            ) VALUES (%s, '2025-26', 'regular', %s, 'Final', 1, 2, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (game_id, tip, tip),
+        )
+        conn.execute(  # type: ignore[attr-defined]
+            """
+            INSERT INTO odds_raw (
+                game_id, player_id, market, vendor, line, observed_at,
+                over_odds, under_odds, snapshot_point, market_type, available_at
+            ) VALUES (%s, 101, 'pts', 'DraftKings', %s, %s, %s, %s, %s, 'over_under', %s)
+            """,
+            (game_id, line, clock, over, under, point, clock),
+        )
+    persist_medians(conn, rebuild_medians(conn, game_ids=game_ids))
+
+
+def _returns_line(out: str, market: str, point: str) -> dict[str, str]:
+    prefix = f"returns market={market} snapshot={point} "
+    [line] = [item for item in out.splitlines() if item.startswith(prefix)]
+    return dict(field.split("=") for field in line.removeprefix(prefix).split())
+
+
+def test_training_reports_return_and_clv_at_posted_prices(
+    conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every game ends at 20 and the model says 11: over 10.5 wins, under 11.5 loses."""
+    _install_train_stubs(monkeypatch, passing=False)
+    monkeypatch.setattr("dispatcher.train_job.load_lines_from_db", load_lines_from_db)
+    _seed_pts_quotes(conn, point="12h", line=10.5, over=-200, under=170)
+    _seed_pts_quotes(conn, point="1h", line=11.5, over=-200, under=170)
+
+    code = _run(conn, FakeS3(), ["--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert _returns_line(out, "pts", "12h") == {
+        "bets": "4",
+        "unpriced": "0",
+        "roi": "+0.5000",
+        "roi_ci_low": "none",
+        "favorite_roi": "+0.5000",
+        "clv": "+1.0000",
+        "clv_positive": "1.0000",
+    }
+    last = _returns_line(out, "pts", "1h")
+    assert (last["roi"], last["favorite_roi"]) == ("-1.0000", "+0.5000")
+    assert (last["clv"], last["clv_positive"]) == ("none", "none")
+    assert _returns_line(out, "reb", "12h")["roi"] == "none"
+
+
+def test_a_failed_price_read_exits_nonzero_and_keeps_the_trained_candidates(
+    conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_train_stubs(monkeypatch, passing=False)
+
+    def broken(conn: object, **_kwargs: object) -> object:
+        return conn.execute("SELECT * FROM missing_table")  # type: ignore[attr-defined]
+
+    monkeypatch.setattr("dispatcher.train_job.load_quotes_from_db", broken)
+    code = _run(conn, FakeS3(), ["--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"])
+
+    assert code == 1
+    assert "missing_table" in capsys.readouterr().err
+    assert {row["market"] for row in list_model_versions(conn)} == set(MARKETS)
+
+
 def test_promote_succeeds_when_at_least_one_gate_passes(
     conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -443,6 +538,27 @@ def test_promote_version_corrupt_artifact_refuses(
     assert code != 0
     assert stored is not None
     assert stored["status"] == "candidate"
+
+
+def test_promote_version_refuses_a_model_from_another_feature_version(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The live model stays live, and the message names the version, not a damaged file."""
+    s3 = FakeS3()
+    _seed_registered_bundle(conn, s3, "pts-current")
+    assert _run(conn, s3, ["--promote-version", "pts-current"]) == 0
+    _seed_registered_bundle(conn, s3, "pts-older")
+    key = (MODELS_BUCKET, "pts-older/bundle/manifest.json")
+    s3.objects[key] = json.dumps({**json.loads(s3.objects[key]), "feature_version": 1}).encode()
+    capsys.readouterr()
+
+    code = _run(conn, s3, ["--promote-version", "pts-older"])
+
+    assert code == 1
+    assert [row["version"] for row in list_model_versions(conn, status="live")] == ["pts-current"]
+    message = capsys.readouterr().err
+    assert "pts-older was trained on feature version 1" in message
+    assert "corrupt" not in message
 
 
 def test_missing_models_bucket_exits_nonzero(

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from backtest.lines import load_quotes_from_db
 from dispatcher.claims import claim_key
 from dispatcher.live_lines import SnapshotJob, record_snapshot
 from dispatcher.snapshot_task import run_claimed_snapshots
@@ -93,6 +94,27 @@ class _Props:
         if isinstance(value, Exception):
             raise value
         return value
+
+
+def test_recorded_quotes_can_be_loaded_for_the_backtest_after_a_rerun(conn: object) -> None:
+    """The recorder stamps quotes and medians alike, which is how the backtest joins them."""
+    _seed(conn)
+    record_snapshot(conn, _job(), _board(), now=NOW)
+    moved = _prop(
+        vendor="draftkings",
+        prop_type="points",
+        line_value="26.5",
+        over_odds=-125,
+        under_odds=105,
+    )
+    record_snapshot(conn, _job(), [moved], now=NOW + timedelta(minutes=2))
+
+    loaded = load_quotes_from_db(conn, market="pts", snapshot_point="12h", game_ids=[7001])
+
+    [quotes] = loaded.values()
+    assert [(row.vendor, row.line, row.over_odds, row.under_odds) for row in quotes] == [
+        ("DraftKings", Decimal("26.5"), -125, 105)
+    ]
 
 
 def test_record_stores_over_under_and_the_push_median(conn: object) -> None:

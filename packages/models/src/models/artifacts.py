@@ -2,7 +2,9 @@
 
 A bundle is a ``manifest.json`` plus one native text file per submodel.
 The manifest records a SHA-256 checksum for every model file. Loading
-recomputes those checksums and rejects a file that does not match.
+recomputes those checksums and rejects a file that does not match. It also
+rejects a model trained on another ``FEATURE_VERSION``: the column names can
+be the same while the values mean something else.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
+
+from features.contract import FEATURE_VERSION
 
 _REQUIRED = (
     "schema_version",
@@ -29,9 +33,17 @@ _REQUIRED = (
     "checksums",
 )
 
+# Bundles saved before manifests had ``feature_version`` are version 1, except
+# the ones trained on these commits.
+_UNSTAMPED_VERSIONS = {"02e5774da9cd6f4e9c1e345bb46bc5d47861b460": 2}
+
 
 class ArtifactIntegrityError(ValueError):
     """A bundle manifest or model-file checksum does not match."""
+
+
+class FeatureVersionError(ValueError):
+    """The model was trained on another version of the features."""
 
 
 class LocalArtifactStore:
@@ -131,6 +143,7 @@ def save_bundle(store, key: str, model_files: Mapping[str, bytes], manifest_body
         entries.append(updated)
     manifest = dict(manifest_body)
     manifest["schema_version"] = 1
+    manifest["feature_version"] = FEATURE_VERSION
     manifest["snapshot_models"] = entries
     manifest["checksums"] = checksums
     encoded = json.dumps(manifest, indent=2, sort_keys=True).encode()
@@ -140,7 +153,7 @@ def save_bundle(store, key: str, model_files: Mapping[str, bytes], manifest_body
 
 
 def load_bundle(store, uri: str) -> tuple[dict, dict[str, bytes]]:
-    """Return the manifest and file bytes after checksum and hash checks."""
+    """Return the manifest and file bytes after version, checksum, and hash checks."""
     files = dict(store.read_files(uri))
     try:
         manifest = json.loads(files["manifest.json"])
@@ -151,6 +164,7 @@ def load_bundle(store, uri: str) -> tuple[dict, dict[str, bytes]]:
         raise ArtifactIntegrityError("manifest is missing " + ", ".join(missing))
     if manifest["schema_version"] != 1:
         raise ArtifactIntegrityError("manifest schema_version is not 1")
+    _require_current_features(manifest)
     checksums = manifest["checksums"]
     listed = {entry["path"]: entry["sha256"] for entry in manifest["snapshot_models"]}
     if set(listed) != set(checksums):
@@ -166,6 +180,17 @@ def load_bundle(store, uri: str) -> tuple[dict, dict[str, bytes]]:
     if feature_hash(names) != manifest["feature_hash"]:
         raise ArtifactIntegrityError("feature_hash does not match feature_names")
     return manifest, files
+
+
+def _require_current_features(manifest: Mapping) -> None:
+    trained_on = manifest.get("feature_version")
+    if trained_on is None:
+        trained_on = _UNSTAMPED_VERSIONS.get(manifest["code_sha"], 1)
+    if trained_on != FEATURE_VERSION:
+        raise FeatureVersionError(
+            f"{manifest['version']} was trained on feature version {trained_on}, "
+            f"but this code builds version {FEATURE_VERSION}"
+        )
 
 
 def _inside_git_worktree(path: Path) -> bool:

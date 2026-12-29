@@ -68,7 +68,12 @@ describe("event links", () => {
   it("opens the exact player and market", () => {
     const href = eventHref("100", { market: "stl", player: "Ann O'Neil & Co" });
     const query = readEventQuery(new URL(href, "https://board.local").searchParams);
-    expect(query).toEqual({ gameId: "100", market: "stl", player: "Ann O'Neil & Co" });
+    expect(query).toEqual({ gameId: "100", market: "stl", player: "Ann O'Neil & Co", from: "today" });
+  });
+
+  it("remembers that the reader came from Picks", () => {
+    const href = eventHref("100", { market: "pts", player: "Ann O'Neil" }, "picks");
+    expect(readEventQuery(new URL(href, "https://board.local").searchParams).from).toBe("picks");
   });
 
   it("still links to a whole game", () => {

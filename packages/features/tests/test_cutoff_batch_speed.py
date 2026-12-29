@@ -46,10 +46,28 @@ def _insert_box(
         """
         INSERT INTO player_game_stats (
             game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
-        ) VALUES (%s, %s, %s, true, %s, %s, 4, 3, 1, 1, 0, %s)
+            pts, reb, ast, fg3m, stl, blk, available_at, team_id
+        ) VALUES (%s, %s, %s, true, %s, %s, 4, 3, 1, 1, 0, %s,
+            (SELECT team_id FROM players WHERE player_id = %s))
         """,
-        (game_id, player_id, game_date, minutes, pts, stamp),
+        (game_id, player_id, game_date, minutes, pts, stamp, player_id),
+    )
+
+
+def _insert_median(
+    conn: object, game_id: int, player_id: int, snapshot_point: str, stamp: datetime
+) -> None:
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO odds_median (
+            game_id, player_id, market, snapshot_point, tip_utc, line,
+            book_count, bdl_overlap_book_count, vendors, available_at
+        ) VALUES (
+            %s, %s, 'pts', %s, (SELECT tip_utc FROM games WHERE game_id = %s),
+            19.5, 1, 1, ARRAY['book_a'], %s
+        )
+        """,
+        (game_id, player_id, snapshot_point, game_id, stamp),
     )
 
 
@@ -206,6 +224,37 @@ class _VisitLog(list):
         return item
 
 
+class _CountedRow(dict):
+    """Count how many times a batched build reads one archive row."""
+
+    def __init__(self, row: dict) -> None:
+        super().__init__(row)
+        self.reads = 0
+
+    def __getitem__(self, name):
+        self.reads += 1
+        return super().__getitem__(name)
+
+
+def _median_reads(
+    conn: object, monkeypatch, cutoffs: tuple[tuple[int, datetime, str], ...], game_id: int
+) -> int:
+    """Build the cutoffs and return how often the medians of one game were read."""
+    medians: list[_CountedRow] = []
+    original = _Archive.load
+
+    def wrapped(connection: object) -> _Archive:
+        archive = original(connection)
+        medians.extend(_CountedRow(row) for row in archive.odds)
+        archive.odds = list(medians)
+        return archive
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Archive, "load", wrapped)
+        assert build_roster_features_for_cutoffs(conn, cutoffs, markets=("pts",))
+    return sum(row.reads for row in medians if row.get("game_id") == game_id)
+
+
 def test_batched_features_equal_per_cutoff_builder(conn: object) -> None:
     _seed(conn)
     cutoffs = _cutoffs()
@@ -303,3 +352,39 @@ def test_batched_cutoffs_do_not_rescan_archive_rows_per_cutoff(conn: object, mon
     assert stats.visits <= len(stats) * 2
     assert games.visits < len(games) * len(cutoffs)
     assert stats.visits < len(stats) * len(cutoffs)
+
+
+def test_batched_medians_add_the_same_players_as_the_per_cutoff_builder(conn: object) -> None:
+    _seed(conn)
+    # Player 99 is on neither club and has no box, so only a median adds them.
+    _insert_median(conn, 2, 99, "12h", TIP_A - timedelta(hours=12))
+    _insert_median(conn, 2, 99, "1h", TIP_A - timedelta(hours=1))
+    # Posted before game 2 tips and still needed after it.
+    _insert_median(conn, 3, 99, "12h", TIP_A - timedelta(hours=2))
+    # Posted after the 3h cutoff of game 3.
+    _insert_median(conn, 3, 99, "3h", TIP_B - timedelta(hours=2))
+    _insert_median(conn, 4, 99, "1h", TIP_C - timedelta(hours=1))
+    # Game 50 becomes visible only after its own tip.
+    _insert_median(conn, 50, 99, "12h", VISIBLE)
+    at_tip = (2, TIP_A, "1h")
+    cutoffs = (*_cutoffs(), at_tip)
+    batched = build_roster_features_for_cutoffs(conn, cutoffs, markets=("pts", "reb"))
+    assert _packed(batched) == _packed(_per_cutoff_rows(conn, cutoffs))
+    lined = {(row.game_id, row.as_of) for row in batched if row.player_id == 99}
+    assert lined == {
+        (2, TIP_A - timedelta(hours=12)),
+        (2, TIP_A - timedelta(hours=1)),
+        (3, TIP_B - timedelta(hours=12)),
+        (4, TIP_C - timedelta(hours=1)),
+    }
+
+
+def test_medians_of_a_started_game_are_not_read_again(conn: object, monkeypatch) -> None:
+    _seed(conn)
+    for player_id in (10, 11, 12, 13):
+        _insert_median(conn, 2, player_id, "12h", TIP_A - timedelta(hours=12))
+    cutoffs = _cutoffs()
+    first_after_tip = _median_reads(conn, monkeypatch, cutoffs[:3], game_id=2)
+    three_more = _median_reads(conn, monkeypatch, cutoffs, game_id=2)
+    assert first_after_tip > 0
+    assert three_more == first_after_tip

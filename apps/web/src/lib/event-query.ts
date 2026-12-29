@@ -1,9 +1,17 @@
+import { z } from "zod";
+
 import { marketSchema, type Game, type MarketId, type Slate } from "./schema";
+
+const eventOriginSchema = z.enum(["today", "picks"]);
+
+/** The page a reader opened the game from. */
+export type EventOrigin = z.infer<typeof eventOriginSchema>;
 
 export type EventQuery = {
   gameId: string | null;
   player: string | null;
   market: MarketId | null;
+  from: EventOrigin;
 };
 
 function present(value: string | null): string | null {
@@ -20,6 +28,7 @@ export function readEventQuery(params: URLSearchParams): EventQuery {
     gameId: present(params.get("gameId")) ?? present(params.get("game")),
     player: present(params.get("player")),
     market: market.success ? market.data : null,
+    from: eventOriginSchema.catch("today").parse(params.get("from")),
   };
 }
 

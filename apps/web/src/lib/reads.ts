@@ -1,6 +1,5 @@
-import { formatLean, lineState, type Side } from "./derive";
-import { MARKET_LABELS } from "./domain";
-import type { Prop } from "./schema";
+import { formatLean, latestByGame, lineState, rankByStandardizedEdge, type Side } from "./derive";
+import type { Prop, Slate } from "./schema";
 
 /** A prop where the projection is on one side of a posted line. */
 export type Read = { prop: Prop; side: Side; line: number; edge: number };
@@ -13,15 +12,13 @@ export function toRead(prop: Prop): Read | null {
   return { prop, side: state.lean, line: state.line, edge: state.edge };
 }
 
-export function readText({ side, line }: Read, market: string): string {
-  return `${formatLean(side)} ${line.toFixed(1)} ${market}`;
+/** Every read in each game's newest snapshot, best first. Today and Picks count the same list. */
+export function rankedReads(slate: Slate): Read[] {
+  return rankByStandardizedEdge(latestByGame(slate.props))
+    .map(toRead)
+    .filter((read) => read !== null);
 }
 
-export function propText(prop: Prop): string {
-  const label = MARKET_LABELS[prop.market];
-  const read = toRead(prop);
-  if (read) {
-    return readText(read, label);
-  }
-  return prop.line === null ? `No line yet · ${label}` : `No side at ${prop.line.toFixed(1)} ${label}`;
+export function readText({ side, line }: Read, market: string): string {
+  return `${formatLean(side)} ${line.toFixed(1)} ${market}`;
 }

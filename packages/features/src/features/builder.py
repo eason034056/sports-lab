@@ -28,10 +28,14 @@ is ``0.0``. No feature is null, NaN, or infinite. With a prior game,
 ``rest_days`` is the Eastern calendar-day gap from that game to the target,
 and ``is_b2b`` is ``1.0`` when that gap is at most one day.
 
-``player_game_stats`` has no team column. A player's team is
-``players.team_id``. A box-score row counts toward a team total only when
-that id is the home or away team of the game. ``team_games_played`` counts
-prior visible games in which at least one such row exists.
+A prior game keeps the club from that game: a box-score row counts toward
+the total of ``player_game_stats.team_id``, so a later trade does not change
+it. A row with no club counts toward neither team. ``team_games_played``
+counts prior visible games in which the team has at least one row.
+
+The target game uses ``players.team_id``, the club today, because that game
+is normally upcoming. A caller that builds features for a finished game
+passes ``clubs_by_game`` with the club each player had in it.
 
 Roster candidates for one game at ``as_of`` are the union of three sets.
 A player whose current ``players.team_id`` is the home or away club is
@@ -94,7 +98,8 @@ SELECT pgs.game_id,
        pgs.ast,
        pgs.fg3m,
        pgs.stl,
-       pgs.blk
+       pgs.blk,
+       pgs.team_id
 FROM player_game_stats pgs
 JOIN games g ON g.game_id = pgs.game_id
 WHERE pgs.available_at <= %(as_of)s
@@ -154,6 +159,7 @@ SELECT pgs.game_id,
        pgs.fg3m,
        pgs.stl,
        pgs.blk,
+       pgs.team_id,
        pgs.available_at,
        g.available_at AS game_available_at
 FROM player_game_stats pgs
@@ -339,8 +345,12 @@ def iter_roster_features_for_cutoffs(
     *,
     markets: Sequence[str] | None = None,
     extra_player_ids_by_game: Mapping[int, Sequence[int]] | None = None,
+    clubs_by_game: Mapping[int, Mapping[int, int]] | None = None,
 ) -> Iterator[tuple[RosterFeatureRow, ...]]:
     """Yield one cutoff's roster rows at a time.
+
+    ``clubs_by_game`` maps a target game to the club each player had in it.
+    A player it does not name is placed on the club today.
 
     History tables load once. The caller can drop each batch after it copies
     the rows it needs, so a full historical build does not keep every roster
@@ -358,7 +368,7 @@ def iter_roster_features_for_cutoffs(
         if point is None:
             raise ValueError("snapshot_point is required")
         prepared.append((as_of_utc, int(game_id), point))
-    walk = _RosterWalk(archive)
+    walk = _RosterWalk(archive, clubs_by_game or {})
     for as_of_utc, game_id, point in sorted(prepared, key=lambda item: item[0]):
         history = walk.at(as_of_utc)
         rows = history.roster_rows(game_id, point, chosen, extras.get(game_id, ()))
@@ -506,6 +516,7 @@ class _Box:
         "reb",
         "starter",
         "stl",
+        "team_id",
     )
 
     def __init__(self, row: Mapping[str, Any]) -> None:
@@ -520,6 +531,7 @@ class _Box:
         self.fg3m = _number(row["fg3m"])
         self.stl = _number(row["stl"])
         self.blk = _number(row["blk"])
+        self.team_id = None if row["team_id"] is None else int(row["team_id"])
 
 
 class _Quote:
@@ -569,6 +581,7 @@ class _History:
         quotes: list[_Quote],
         injury_status: str | None,
         injury_rows: list[Mapping[str, Any]],
+        clubs_by_game: Mapping[int, Mapping[int, int]] | None = None,
     ) -> None:
         self.as_of = as_of
         self.games = games
@@ -578,6 +591,7 @@ class _History:
         self.quotes = quotes
         self.injury_status = injury_status
         self.injury_rows = injury_rows
+        self.clubs_by_game = clubs_by_game or {}
         self.games_by_team = _index_games(games)
         self._played_cache: dict[tuple[int, int], list[tuple[_Game, _Box]]] = {}
         self._team_games_cache: dict[tuple[int, int], list[_Game]] = {}
@@ -656,7 +670,7 @@ class _History:
         team_id, opp_id, _is_home = _sides(
             game.home_team_id,
             game.away_team_id,
-            self.player_team.get(quote.player_id),
+            self._club(quote.player_id, game),
         )
         return FeatureRow(
             game_id=game.game_id,
@@ -678,7 +692,7 @@ class _History:
         team_id, opp_id, is_home = _sides(
             game.home_team_id,
             game.away_team_id,
-            self.player_team.get(player_id),
+            self._club(player_id, game),
         )
         played = self._played(player_id, game)
         components = MARKET_COMPONENTS[market]
@@ -738,7 +752,7 @@ class _History:
             team_id, opp_id, _is_home = _sides(
                 game.home_team_id,
                 game.away_team_id,
-                self.player_team.get(player_id),
+                self._club(player_id, game),
             )
             for market in markets:
                 rows.append(
@@ -755,6 +769,10 @@ class _History:
                     )
                 )
         return rows
+
+    def _club(self, player_id: int, target: _Game) -> int | None:
+        known = self.clubs_by_game.get(target.game_id, {})
+        return known.get(player_id, self.player_team.get(player_id))
 
     def _candidate_ids(self, game: _Game, snapshot_point: str) -> set[int]:
         clubs = {game.home_team_id, game.away_team_id}
@@ -818,10 +836,7 @@ class _History:
         return games
 
     def _team_has_row(self, game_id: int, team_id: int) -> bool:
-        return any(
-            self.player_team.get(box.player_id) == team_id
-            for box in self.boxes_by_game.get(game_id, ())
-        )
+        return any(box.team_id == team_id for box in self.boxes_by_game.get(game_id, ()))
 
     def _team_total(
         self,
@@ -835,7 +850,7 @@ class _History:
         total = 0.0
         seen = False
         for box in self.boxes_by_game.get(game_id, ()):
-            if self.player_team.get(box.player_id) != team_id:
+            if box.team_id != team_id:
                 continue
             value = _stat_value(box, components)
             if value is None:
@@ -1067,8 +1082,9 @@ def _index_games(games: Mapping[int, _Game]) -> dict[int, list[_Game]]:
 class _RosterWalk:
     """Advance visible roster history as ``as_of`` moves forward."""
 
-    def __init__(self, archive: _Archive) -> None:
+    def __init__(self, archive: _Archive, clubs_by_game: Mapping[int, Mapping[int, int]]) -> None:
         self.archive = archive
+        self.clubs_by_game = clubs_by_game
         self.player_team = {
             int(row["player_id"]): (None if row["team_id"] is None else int(row["team_id"]))
             for row in archive.players
@@ -1085,7 +1101,7 @@ class _RosterWalk:
         self.games_by_team: dict[int, list[_Game]] = {}
         self.odds_index = 0
         self.pending_odds: list[Mapping[str, Any]] = []
-        self.visible_odds: list[Mapping[str, Any]] = []
+        self.upcoming_odds: list[Mapping[str, Any]] = []
         self.history: _History | None = None
         self.as_of: datetime | None = None
 
@@ -1098,7 +1114,10 @@ class _RosterWalk:
         injury_rows: list[Mapping[str, Any]] = []
         if injury_status == "ok" and report is not None:
             injury_rows = list(self.archive.injury_rows.get(int(report["report_id"]), ()))
-        quotes = _quotes_visible_at(self.visible_odds, self.games, as_of)
+        self.upcoming_odds = [
+            row for row in self.upcoming_odds if self.games[int(row["game_id"])].tip_utc > as_of
+        ]
+        quotes = _latest_quotes(self.upcoming_odds)
         if self.history is None:
             self.history = _History(
                 as_of,
@@ -1109,6 +1128,7 @@ class _RosterWalk:
                 quotes,
                 injury_status,
                 injury_rows,
+                self.clubs_by_game,
             )
             self.history.games_by_team = self.games_by_team
         else:
@@ -1151,7 +1171,7 @@ class _RosterWalk:
                 break
             self.odds_index += 1
             if int(row["game_id"]) in self.games:
-                self.visible_odds.append(row)
+                self.upcoming_odds.append(row)
                 grew = True
             else:
                 self.pending_odds.append(row)
@@ -1168,7 +1188,7 @@ class _RosterWalk:
         kept_odds: list[Mapping[str, Any]] = []
         for row in self.pending_odds:
             if int(row["game_id"]) in self.games:
-                self.visible_odds.append(row)
+                self.upcoming_odds.append(row)
             else:
                 kept_odds.append(row)
         self.pending_odds = kept_odds
@@ -1300,19 +1320,11 @@ def _with_utc(row: Mapping[str, Any], *fields: str) -> dict[str, Any]:
     return copied
 
 
-def _quotes_visible_at(
-    odds_rows: Sequence[Mapping[str, Any]],
-    games: Mapping[int, _Game],
-    as_of: datetime,
-) -> list[_Quote]:
+def _latest_quotes(odds_rows: Sequence[Mapping[str, Any]]) -> list[_Quote]:
     grouped: dict[tuple[int, int, str, str], list[Mapping[str, Any]]] = {}
     for row in odds_rows:
-        game_id = int(row["game_id"])
-        game = games.get(game_id)
-        if game is None or game.tip_utc <= as_of:
-            continue
         key = (
-            game_id,
+            int(row["game_id"]),
             int(row["player_id"]),
             str(row["market"]),
             str(row["snapshot_point"]),

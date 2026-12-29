@@ -35,6 +35,7 @@ export function renderEvent({
           ]}
           initialMarket="pts"
           initialPlayer={null}
+          from="today"
           {...overrides}
         />
       </SiteFrame>

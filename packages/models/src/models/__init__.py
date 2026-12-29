@@ -3,7 +3,12 @@
 Predictions are one finite float per row. The prop line is not a feature.
 """
 
-from models.artifacts import ArtifactIntegrityError, LocalArtifactStore, S3ArtifactStore
+from models.artifacts import (
+    ArtifactIntegrityError,
+    FeatureVersionError,
+    LocalArtifactStore,
+    S3ArtifactStore,
+)
 from models.contract import (
     ALL_VARIANTS,
     BREAK_EVEN_HIT_RATE,
@@ -62,6 +67,7 @@ __all__ = [
     "CandidateSpec",
     "ComparisonReport",
     "EvalPoint",
+    "FeatureVersionError",
     "FoldScore",
     "HoldoutAlreadyEvaluatedError",
     "HoldoutResult",

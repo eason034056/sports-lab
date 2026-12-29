@@ -49,18 +49,31 @@ function manyPicks(count: number): Slate {
   );
 }
 
+describe("what counts as a pick", () => {
+  it("lists only props where we lean over or under", () => {
+    renderBoard(slateWith({ player: "None", line: null }, { player: "Up" }, { player: "Even", prediction: 24.5 }, { player: "Down", prediction: 20 }));
+    expect(players()).toEqual(["Down", "Up"]);
+    expect(screen.getByRole("status").textContent).toBe("2 picks");
+  });
+
+  it("explains an empty list before sportsbooks post lines", () => {
+    renderBoard(slateWith({ line: null }));
+    expect(rows()).toEqual([]);
+    expect(screen.getByText("No picks yet. They appear once sportsbooks post lines.")).toBeTruthy();
+  });
+});
+
 describe("ranking", () => {
-  it("ranks by the edge compared with the usual spread, and puts props without a line last", () => {
+  it("ranks by the edge compared with the usual spread", () => {
     renderBoard(
       slateWith(
-        { player: "No Line", line: null },
         { player: "Big Raw", prediction: 30.5, line: 24.5, std_10: 12 },
         { player: "Small Steady", prediction: 6.5, line: 4.5, std_10: 1 },
         { player: "Middle", prediction: 21.5, line: 24.5, std_10: 3 },
       ),
     );
-    expect(players()).toEqual(["Small Steady", "Middle", "Big Raw", "No Line"]);
-    expect(rows().map((row) => within(row).getByText(/^\d+$/).textContent)).toEqual(["01", "02", "03", "04"]);
+    expect(players()).toEqual(["Small Steady", "Middle", "Big Raw"]);
+    expect(rows().map((row) => within(row).getByText(/^\d+$/).textContent)).toEqual(["01", "02", "03"]);
   });
 
   it("uses each game's newest snapshot and has no snapshot switcher", () => {
@@ -102,24 +115,12 @@ describe("a pick", () => {
     renderBoard(slateWith({ player: "De'Aaron Fox", market: "stl", prediction: 2.2, line: 1.5 }));
     const link = screen.getByRole("link", { name: "De'Aaron Fox, Over 1.5 steals" });
     const params = new URL(link.getAttribute("href") ?? "", "https://board.local").searchParams;
-    expect(Object.fromEntries(params)).toEqual({ gameId: "syn-den-min", market: "stl", player: "De'Aaron Fox" });
-  });
-
-  it("offers no side, edge, or slip button until a line is posted", () => {
-    renderBoard(slateWith({ line: null }));
-    const [row] = rows();
-    expect(row?.textContent).toContain("No line yet · points");
-    expect(row?.textContent).toContain("Proj 25.0");
-    expect(row?.textContent).not.toMatch(/Over|Under|Edge|L10/);
-    expect(within(row as HTMLElement).queryByRole("button")).toBeNull();
-  });
-
-  it("offers no side when the projection sits on the line", () => {
-    renderBoard(slateWith({ prediction: 24.5 }));
-    const [row] = rows();
-    expect(row?.textContent).toContain("No side at 24.5 points");
-    expect(row?.textContent).not.toMatch(/Over|Under|L10/);
-    expect(within(row as HTMLElement).queryByRole("button")).toBeNull();
+    expect(Object.fromEntries(params)).toEqual({
+      gameId: "syn-den-min",
+      market: "stl",
+      player: "De'Aaron Fox",
+      from: "picks",
+    });
   });
 });
 
@@ -158,14 +159,6 @@ describe("the slip button", () => {
     expect(remove.textContent).toBe("✓ Under");
     await user.click(remove);
     expect(window.localStorage.getItem(SLIP_STORAGE_KEY)).toBe("[]");
-  });
-
-  it("can still remove a saved pick whose line is gone", async () => {
-    window.localStorage.setItem(SLIP_STORAGE_KEY, JSON.stringify([{ propId: "prop-0", label: "Drew Lane points" }]));
-    const user = userEvent.setup();
-    renderBoard(slateWith({ line: null }));
-    await user.click(screen.getByRole("button", { name: "In slip: remove Drew Lane points" }));
-    expect(screen.queryByRole("button", { name: /slip/ })).toBeNull();
   });
 });
 
@@ -217,9 +210,7 @@ describe("filters", () => {
 
   it("narrows by side", async () => {
     const user = userEvent.setup();
-    renderBoard(
-      slateWith({ player: "Up" }, { player: "Down", prediction: 20 }, { player: "Even", prediction: 24.5 }, { player: "None", line: null }),
-    );
+    renderBoard(slateWith({ player: "Up" }, { player: "Down", prediction: 20 }));
     expect(shownIn("Side")).toEqual(["All", "Over", "Under"]);
     await user.click(group("Side").getByRole("button", { name: "Under" }));
     expect(players()).toEqual(["Down"]);
@@ -228,7 +219,20 @@ describe("filters", () => {
     expect(players()).toEqual(["Up"]);
     expect(group("Side").getByRole("button", { pressed: true }).textContent).toBe("Over");
     await user.click(group("Side").getByRole("button", { name: "All" }));
-    expect(rows()).toHaveLength(4);
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("splits every pick into over and under, with none left out", async () => {
+    const user = userEvent.setup();
+    renderBoard();
+    const counts: number[] = [];
+    for (const side of ["All", "Over", "Under"]) {
+      await user.click(group("Side").getByRole("button", { name: side }));
+      counts.push(parseInt(screen.getByRole("status").textContent ?? "", 10));
+    }
+    const [all = 0, over = 0, under = 0] = counts;
+    expect(Math.min(over, under)).toBeGreaterThan(0);
+    expect(over + under).toBe(all);
   });
 
   it("shows five markets and keeps the rest under More", async () => {
@@ -322,7 +326,7 @@ describe("the backtest gate", () => {
       });
       cleanup();
     }
-    expect(seen[0]?.picks.length).toBeGreaterThan(100);
+    expect(seen[0]?.picks.length).toBeGreaterThan(50);
     expect(seen[0]).toEqual(seen[2]);
     expect(seen[1]).toEqual(seen[2]);
   });
