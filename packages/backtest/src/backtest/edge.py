@@ -18,6 +18,7 @@ import math
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Protocol
 
 import numpy as np
 from db.constants import MARKETS, SNAPSHOT_POINTS
@@ -56,6 +57,7 @@ class PricedProp:
     best: Payout
     clean_injury_clock: bool
     new_minutes_out: float
+    features: Mapping[str, float]
 
     @property
     def side(self) -> str:
@@ -83,6 +85,12 @@ class PricedProps:
     n_unpriced: int
 
 
+class OverModel(Protocol):
+    """Anything that turns priced props into P(over)."""
+
+    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray: ...
+
+
 @dataclass(frozen=True, slots=True)
 class PriceModel:
     """Fitted terms on top of the price. ``weight`` is ``None`` when the gap was left out."""
@@ -92,12 +100,15 @@ class PriceModel:
     weight: Estimate | None
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
-        price = _price_logits(props)
+        return sigmoid(self.logits_over(props))
+
+    def logits_over(self, props: Sequence[PricedProp]) -> np.ndarray:
+        price = price_logits(props)
         terms = np.array([self.price_terms.get(prop.market, (0.0, 0.0)) for prop in props])
         logits = price + terms[:, 0] + terms[:, 1] * price
         if self.weight is not None:
-            logits = logits + self.weight.value * _gaps(props, self.spreads)
-        return _sigmoid(logits)
+            logits = logits + self.weight.value * line_gaps(props, self.spreads)
+        return logits
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +173,7 @@ def price_props(
                 best=best,
                 clean_injury_clock=_clean_injury_clock(row),
                 new_minutes_out=newly_out.get(key, 0.0),
+                features=row.features,
             )
         )
     return PricedProps(tuple(props), n_unpriced)
@@ -216,17 +228,17 @@ def fit_price_model(props: Sequence[PricedProp], *, with_gap: bool = True) -> Pr
         market: _rms([prop.actual - prop.prediction for prop in decided if prop.market == market])
         for market in markets
     }
-    price = _price_logits(decided)
+    price = price_logits(decided)
     member = np.array([[prop.market == market for market in markets] for prop in decided], float)
     columns = [member, member * price[:, None]]
     # A weak pull toward the posted price keeps a market with few props solvable.
     pull = [1.0] * (2 * len(markets))
     if with_gap:
-        columns.append(_gaps(decided, spreads)[:, None])
+        columns.append(line_gaps(decided, spreads)[:, None])
         pull.append(0.0)
     design = np.hstack(columns)
     won = np.array([prop.winner == "over" for prop in decided], float)
-    terms, covariance = _logistic(design, won, price, np.array(pull), _date_index(decided))
+    terms, covariance = _logistic(design, won, price, np.array(pull), date_index(decided))
     n_markets = len(markets)
     return PriceModel(
         spreads=spreads,
@@ -242,22 +254,43 @@ def fit_price_model(props: Sequence[PricedProp], *, with_gap: bool = True) -> Pr
     )
 
 
+def fit_price_only(props: Sequence[PricedProp]) -> PriceModel | None:
+    """Fit P(over) from the price alone, which is what every other model has to beat."""
+    return fit_price_model(props, with_gap=False)
+
+
 def score_holdout(
-    fit_props: Sequence[PricedProp], test_props: Sequence[PricedProp]
+    fit_props: Sequence[PricedProp],
+    test_props: Sequence[PricedProp],
+    *,
+    fit: Callable[[Sequence[PricedProp]], OverModel | None] = fit_price_model,
 ) -> HoldoutScore | None:
-    """Fit on one season and score the next with and without the model's gap."""
-    with_gap = fit_price_model(fit_props)
-    price_only = fit_price_model(fit_props, with_gap=False)
-    decided = [prop for prop in test_props if prop.winner is not None]
-    if with_gap is None or price_only is None or not decided:
+    """Fit on one season and score the next against the price alone."""
+    model, price_only = fit(fit_props), fit_price_only(fit_props)
+    if model is None or price_only is None:
         return None
-    saved = _log_loss(price_only, decided) - _log_loss(with_gap, decided)
-    gain = clustered_mean(
-        (prop.game_date_et, float(value)) for prop, value in zip(decided, saved, strict=True)
-    )
+    return score_model(model, price_only, test_props)
+
+
+def score_model(
+    model: OverModel, price_only: OverModel, props: Sequence[PricedProp]
+) -> HoldoutScore | None:
+    """Score two fitted models on props that neither has seen."""
+    gain = gain_over(model, price_only, props)
     if gain is None:
         return None
-    return HoldoutScore(gain, _bets(with_gap, test_props), _bets(price_only, test_props))
+    return HoldoutScore(gain, _bets(model, props), _bets(price_only, props))
+
+
+def gain_over(new: OverModel, old: OverModel, props: Sequence[PricedProp]) -> Estimate | None:
+    """Return the log loss per decided prop that ``new`` saves over ``old``."""
+    decided = [prop for prop in props if prop.winner is not None]
+    if not decided:
+        return None
+    saved = _log_loss(old, decided) - _log_loss(new, decided)
+    return clustered_mean(
+        (prop.game_date_et, float(value)) for prop, value in zip(decided, saved, strict=True)
+    )
 
 
 def clustered_mean(pairs: Iterable[tuple[Hashable, float]]) -> Estimate | None:
@@ -276,7 +309,7 @@ def clustered_mean(pairs: Iterable[tuple[Hashable, float]]) -> Estimate | None:
     return Estimate(mean, math.sqrt(spread * n_days / (n_days - 1)) / n, int(n))
 
 
-def _bets(model: PriceModel, props: Sequence[PricedProp]) -> Estimate | None:
+def _bets(model: OverModel, props: Sequence[PricedProp]) -> Estimate | None:
     taken: list[tuple[Hashable, float]] = []
     for prop, over in zip(props, model.probability_over(props), strict=True):
         expected = {
@@ -289,7 +322,7 @@ def _bets(model: PriceModel, props: Sequence[PricedProp]) -> Estimate | None:
     return clustered_mean(taken)
 
 
-def _log_loss(model: PriceModel, props: Sequence[PricedProp]) -> np.ndarray:
+def _log_loss(model: OverModel, props: Sequence[PricedProp]) -> np.ndarray:
     over = model.probability_over(props)
     won = np.array([prop.winner == "over" for prop in props])
     return -np.log(np.where(won, over, 1 - over))
@@ -304,7 +337,7 @@ def _logistic(
 ) -> tuple[np.ndarray, np.ndarray]:
     terms = np.zeros(design.shape[1])
     for _ in range(50):
-        chance = _sigmoid(offset + design @ terms)
+        chance = sigmoid(offset + design @ terms)
         curvature = (design * (chance * (1 - chance))[:, None]).T @ design + np.diag(pull)
         step = np.linalg.solve(curvature, design.T @ (won - chance) - pull * terms)
         terms += step
@@ -312,7 +345,7 @@ def _logistic(
             break
     else:
         raise ValueError("the price model did not converge")
-    chance = _sigmoid(offset + design @ terms)
+    chance = sigmoid(offset + design @ terms)
     by_date = np.zeros((dates.max() + 1, design.shape[1]))
     np.add.at(by_date, dates, design * (won - chance)[:, None])
     n_days = len(by_date)
@@ -320,23 +353,23 @@ def _logistic(
     return terms, inverse @ (by_date.T @ by_date) @ inverse * n_days / max(1, n_days - 1)
 
 
-def _date_index(props: Sequence[PricedProp]) -> np.ndarray:
+def date_index(props: Sequence[PricedProp]) -> np.ndarray:
     positions: dict[Hashable, int] = {}
     return np.array([positions.setdefault(prop.game_date_et, len(positions)) for prop in props])
 
 
-def _price_logits(props: Sequence[PricedProp]) -> np.ndarray:
+def price_logits(props: Sequence[PricedProp]) -> np.ndarray:
     fair = np.array([prop.fair_over for prop in props])
     return np.log(fair / (1 - fair))
 
 
-def _gaps(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+def line_gaps(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
     return np.array(
         [(prop.prediction - prop.line) / spreads.get(prop.market, math.inf) for prop in props]
     )
 
 
-def _sigmoid(logits: np.ndarray) -> np.ndarray:
+def sigmoid(logits: np.ndarray) -> np.ndarray:
     return 1 / (1 + np.exp(-logits))
 
 

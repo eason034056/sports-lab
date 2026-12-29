@@ -16,6 +16,17 @@ How to read the output was fixed before the first run:
 * The model is worth betting only when its ``bets`` return is above two
   errors. A return that ``price_only_bets`` also reaches is not the model's.
 * A model that does not lead always betting the under has shown no skill.
+
+The ``correction`` lines were added later, with their rules fixed before their
+first run. They fit ``backtest.correction`` on all of 2023-24 once and score
+it on 2024-25:
+
+* It has learned something the price does not know when ``gain`` is above two
+  errors in the region ``all``.
+* It replaces the single weight only when ``lead_over_weight`` is also above
+  two errors there.
+* It is worth betting only when its ``bets`` return is above two errors.
+* ``trees=0`` means that it found nothing and kept the price.
 """
 
 from __future__ import annotations
@@ -28,16 +39,21 @@ from types import MappingProxyType
 from typing import Any
 
 from backtest.assemble import lines_from_medians
+from backtest.correction import fit_correction
 from backtest.edge import (
     REGIONS,
     Estimate,
+    HoldoutScore,
     PricedProp,
     fit_price_model,
+    fit_price_only,
+    gain_over,
     lead_over,
     newly_out_minutes,
     price_props,
     prop_key,
     score_holdout,
+    score_model,
     side_returns,
 )
 from backtest.lines import load_lines_from_db, load_quotes_from_db
@@ -121,6 +137,7 @@ def measure(conn: Any, markets: Sequence[str]) -> Iterator[str]:
         by_season = {season: found.get((recipe, season), []) for season in SELECTION_LINE_SEASONS}
         yield from _return_lines(recipe, by_season, markets)
         yield from _weight_lines(recipe, by_season)
+        yield from _correction_lines(recipe, by_season)
 
 
 def train_before(
@@ -188,10 +205,38 @@ def _weight_lines(recipe: str, by_season: Mapping[str, Sequence[PricedProp]]) ->
             continue
         yield (
             f"holdout recipe={recipe} region={region} n={score.gain.n} "
-            f"gain={score.gain.value:+.6f} gain_error={score.gain.error:.6f} "
-            f"{_bets('bets', score.bets, len(second))} "
-            f"{_bets('price_only_bets', score.price_only_bets, len(second))}"
+            f"{_gain('gain', score.gain)} {_both_bets(score, len(second))}"
         )
+
+
+def _correction_lines(recipe: str, by_season: Mapping[str, Sequence[PricedProp]]) -> Iterator[str]:
+    first, second = (by_season[season] for season in SELECTION_LINE_SEASONS)
+    correction = fit_correction(first)
+    if correction is None:
+        return
+    weighted, price_only = fit_price_model(first), fit_price_only(first)
+    for region, holds in REGIONS.items():
+        chosen = [prop for prop in second if holds(prop)]
+        score = score_model(correction, price_only, chosen)
+        if score is None:
+            continue
+        yield (
+            f"correction recipe={recipe} region={region} n={score.gain.n} "
+            f"trees={correction.n_trees} {_gain('gain', score.gain)} "
+            f"{_gain('lead_over_weight', gain_over(correction, weighted, chosen))} "
+            f"{_both_bets(score, len(chosen))}"
+        )
+
+
+def _gain(name: str, estimate: Estimate) -> str:
+    return f"{name}={estimate.value:+.6f} {name}_error={estimate.error:.6f}"
+
+
+def _both_bets(score: HoldoutScore, n_props: int) -> str:
+    return (
+        f"{_bets('bets', score.bets, n_props)} "
+        f"{_bets('price_only_bets', score.price_only_bets, n_props)}"
+    )
 
 
 def _estimate(name: str, estimate: Estimate | None) -> str:
