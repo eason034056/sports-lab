@@ -407,22 +407,27 @@ def _change_home_games(root: Path, change: Any, *, through: str = THROUGH) -> No
     _publish(root, relative, document)
 
 
-def test_the_slates_own_game_does_not_count_against_it(tmp_path: Path) -> None:
-    """The early daily run stores tonight's game while the slate still shows tonight."""
+def test_games_since_the_slate_do_not_count_against_it(tmp_path: Path) -> None:
+    """The home page keeps its slate until the next prediction. Box scores keep arriving."""
     write_clean_tree(tmp_path)
-    tonight = _game_row(DATE_ET, 40.0, opponent=AWAY, home=True)
-    _change_home_games(tmp_path, lambda games: [tonight, *games], through=DATE_ET)
+    known_then = _counting_games(5)
+    slate = _published(tmp_path, "latest/slate.json")
+    slate["props"][0] = _prop("Casey North", HOME, known_then)
+    _publish(tmp_path, "latest/slate.json", slate)
+    next_day = "2026-03-02"
+    since = [_game_row(day, 10.0, opponent=AWAY, home=True) for day in (next_day, DATE_ET)]
+    _change_home_games(tmp_path, lambda games: [*since, *known_then], through=next_day)
     assert check_published(directory=tmp_path)["ok"] is True
 
 
 def test_last_nights_game_that_arrived_after_the_prediction_passes(tmp_path: Path) -> None:
     write_clean_tree(tmp_path)
+    known_now = _counting_games(5)
     slate = _published(tmp_path, "latest/slate.json")
-    before_last_night = _counting_games(11)[1:]
-    slate["props"][0] = _prop("Casey North", HOME, before_last_night)
+    slate["props"][0] = _prop("Casey North", HOME, known_now[1:])
     _publish(tmp_path, "latest/slate.json", slate)
-    _change_home_games(tmp_path, lambda games: _counting_games(11))
-    assert slate["props"][0]["l10_hits"] != _l10(_counting_games(11))["l10_hits"]
+    _change_home_games(tmp_path, lambda games: known_now)
+    assert slate["props"][0]["l10_n"] == 4
     assert check_published(directory=tmp_path)["ok"] is True
 
 
@@ -476,6 +481,14 @@ def test_a_moved_players_l10_is_still_compared(tmp_path: Path) -> None:
     _publish(tmp_path, f"latest/gamelog/{HOME}.json", home)
     _publish(tmp_path, f"latest/gamelog/{AWAY}.json", away)
     _assert_failed(check_published(directory=tmp_path), "SPO-213")
+
+
+def test_a_namesake_on_another_club_is_not_compared(tmp_path: Path) -> None:
+    write_clean_tree(tmp_path)
+    away = _published(tmp_path, f"latest/gamelog/{AWAY}.json")
+    away["players"].append(_player_log("Casey North", _counting_games(3, opponent=HOME)))
+    _publish(tmp_path, f"latest/gamelog/{AWAY}.json", away)
+    assert check_published(directory=tmp_path)["ok"] is True
 
 
 def test_last_seasons_slate_is_not_compared_with_new_season_logs(tmp_path: Path) -> None:

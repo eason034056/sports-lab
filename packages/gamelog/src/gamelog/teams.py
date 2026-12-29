@@ -70,6 +70,10 @@ POSITION_ALIASES: dict[str, str] = {
     "F/G": "G-F",
     "F/C": "F-C",
     "C/F": "F-C",
+    "PG": "G",
+    "SG": "G",
+    "SF": "F",
+    "PF": "F",
 }
 
 COUNTING_STATS: tuple[str, ...] = ("pts", "reb", "ast", "fg3m", "stl", "blk")
