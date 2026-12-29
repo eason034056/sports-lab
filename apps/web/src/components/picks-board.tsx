@@ -33,13 +33,21 @@ const NO_FILTERS: Filters = { side: "all", market: "all", position: "all", query
 
 const NO_LINES_YET = "No picks yet. They appear once sportsbooks post lines.";
 const ALL_PUSHES = "No picks right now. Every posted line matches our projection, so there is no side to take.";
-
-function linesArePosted(slate: Slate): boolean {
-  return latestByGame(slate.props).some((prop) => lineState(prop).kind === "posted");
-}
+const SOME_LINES_MISSING =
+  "No picks right now. Posted lines all match our projection, and some lines are not posted yet.";
 
 function emptyBoardMessage(slate: Slate): string {
-  return linesArePosted(slate) ? ALL_PUSHES : NO_LINES_YET;
+  const kinds = latestByGame(slate.props).map((prop) => lineState(prop).kind);
+  const posted = kinds.includes("posted");
+  const unposted = kinds.includes("unposted");
+  if (posted && unposted) {
+    return SOME_LINES_MISSING;
+  }
+  return posted ? ALL_PUSHES : NO_LINES_YET;
+}
+
+function searchFindsNoRead(reads: readonly Read[], query: string): boolean {
+  return foldName(query) !== "" && filterPicks(reads, { ...NO_FILTERS, query }).length === 0;
 }
 
 function filterPicks(reads: readonly Read[], { side, market, position, query }: Filters): Read[] {
@@ -91,7 +99,7 @@ export function PicksBoard({ slate, gate }: { slate: Slate; gate: GateReport | n
           ) : (
             <>
               <p>No picks match these filters.</p>
-              {foldName(filters.query) ? (
+              {searchFindsNoRead(reads, filters.query) ? (
                 <p className="picks-empty-hint">
                   A player without a line or without a side is not listed here. Open the game from{" "}
                   <a href="/">Today</a>.
