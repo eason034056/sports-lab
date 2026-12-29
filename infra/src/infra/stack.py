@@ -55,7 +55,7 @@ from constructs import Construct
 
 REGION = "us-east-1"
 STACK_NAME = "SportsLabProd"
-GITHUB_REPOSITORY_SUBJECT = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
+GITHUB_REPOSITORY = "repo:eason034056@129682160/sports-lab@1492295245"
 OIDC_PROVIDER_URL = "https://token.actions.githubusercontent.com"
 # Public GitHub OIDC certificate thumbprints published by AWS. Not credentials.
 GITHUB_OIDC_THUMBPRINTS = [
@@ -102,6 +102,35 @@ def alert_email(scope: Construct) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return DEFAULT_ALERT_EMAIL
+
+
+def _allow_image_push(role: iam.Role, repository: ecr.Repository) -> None:
+    """Let ``role`` push images to ``repository`` and to no other repository."""
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid="EcrAuthToken",
+            actions=["ecr:GetAuthorizationToken"],
+            resources=["*"],
+        )
+    )
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid="EcrPush",
+            actions=[
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:BatchGetImage",
+                "ecr:CompleteLayerUpload",
+                "ecr:DescribeImages",
+                "ecr:DescribeRepositories",
+                "ecr:GetDownloadUrlForLayer",
+                "ecr:InitiateLayerUpload",
+                "ecr:ListImages",
+                "ecr:PutImage",
+                "ecr:UploadLayerPart",
+            ],
+            resources=[repository.repository_arn],
+        )
+    )
 
 
 def _cache_policy(
@@ -180,7 +209,9 @@ class SportsLabStack(Stack):
         self._secrets_and_parameters(
             buckets, repository, distribution, email, bdl_secret, alert_topic
         )
-        deploy_role = self._github_deploy_role(buckets, repository, distribution)
+        deploy_role = self._github_deploy_role(
+            self._oidc_provider_arn(), buckets, repository, distribution
+        )
         self._budget(email)
         self._outputs(
             deploy_role,
@@ -449,27 +480,41 @@ class SportsLabStack(Stack):
         provider.apply_removal_policy(RemovalPolicy.RETAIN)
         return provider.attr_arn
 
+    def _github_role(
+        self, name: str, *, branch: str, description: str, oidc_provider_arn: str
+    ) -> iam.Role:
+        """Create a role that only GitHub Actions runs on ``branch`` can assume."""
+        return iam.Role(
+            self,
+            name,
+            role_name=name,
+            description=description,
+            assumed_by=iam.WebIdentityPrincipal(
+                oidc_provider_arn,
+                conditions={
+                    "StringEquals": {
+                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                        "token.actions.githubusercontent.com:sub": (
+                            f"{GITHUB_REPOSITORY}:ref:refs/heads/{branch}"
+                        ),
+                    }
+                },
+            ),
+        )
+
     def _github_deploy_role(
         self,
+        oidc_provider_arn: str,
         buckets: dict[str, s3.Bucket],
         repository: ecr.Repository,
         distribution: cloudfront.Distribution,
     ) -> iam.Role:
         """Trust GitHub Actions on master and grant only deploy, push, and invalidation rights."""
-        role = iam.Role(
-            self,
+        role = self._github_role(
             "GitHubDeployRole",
-            role_name="GitHubDeployRole",
+            branch="master",
             description="Deploy sports-lab from GitHub Actions on the master branch.",
-            assumed_by=iam.WebIdentityPrincipal(
-                self._oidc_provider_arn(),
-                conditions={
-                    "StringEquals": {
-                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                        "token.actions.githubusercontent.com:sub": GITHUB_REPOSITORY_SUBJECT,
-                    }
-                },
-            ),
+            oidc_provider_arn=oidc_provider_arn,
         )
         account = Aws.ACCOUNT_ID
         bootstrap_roles = [
@@ -488,31 +533,7 @@ class SportsLabStack(Stack):
                 resources=bootstrap_roles,
             )
         )
-        role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrAuthToken",
-                actions=["ecr:GetAuthorizationToken"],
-                resources=["*"],
-            )
-        )
-        role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrPush",
-                actions=[
-                    "ecr:BatchCheckLayerAvailability",
-                    "ecr:BatchGetImage",
-                    "ecr:CompleteLayerUpload",
-                    "ecr:DescribeImages",
-                    "ecr:DescribeRepositories",
-                    "ecr:GetDownloadUrlForLayer",
-                    "ecr:InitiateLayerUpload",
-                    "ecr:ListImages",
-                    "ecr:PutImage",
-                    "ecr:UploadLayerPart",
-                ],
-                resources=[repository.repository_arn],
-            )
-        )
+        _allow_image_push(role, repository)
         object_arns = [bucket.arn_for_objects("*") for bucket in buckets.values()]
         bucket_arns = [bucket.bucket_arn for bucket in buckets.values()]
         role.add_to_policy(
@@ -621,6 +642,36 @@ class SportsLabStack(Stack):
         for name, value in outputs:
             CfnOutput(self, name, value=value, export_name=f"SportsLabProd-{name}")
 
+    def _execution_role(
+        self, construct_id: str, *, description: str, repository: ecr.Repository
+    ) -> iam.Role:
+        """Create the role ECS uses to pull one repository's images for a task."""
+        role = iam.Role(
+            self,
+            construct_id,
+            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+            description=description,
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrAuthToken",
+                actions=["ecr:GetAuthorizationToken"],
+                resources=["*"],
+            )
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="EcrPull",
+                actions=[
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                ],
+                resources=[repository.repository_arn],
+            )
+        )
+        return role
+
     def _snapshot_dispatcher(
         self,
         vpc: ec2.Vpc,
@@ -646,29 +697,10 @@ class SportsLabStack(Stack):
             container_insights_v2=ecs.ContainerInsights.DISABLED,
             enable_fargate_capacity_providers=False,
         )
-        execution_role = iam.Role(
-            self,
+        execution_role = self._execution_role(
             "SnapshotExecutionRole",
-            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
             description="Pull the snapshot image for a Fargate task.",
-        )
-        execution_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrAuthToken",
-                actions=["ecr:GetAuthorizationToken"],
-                resources=["*"],
-            )
-        )
-        execution_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="EcrPull",
-                actions=[
-                    "ecr:BatchCheckLayerAvailability",
-                    "ecr:BatchGetImage",
-                    "ecr:GetDownloadUrlForLayer",
-                ],
-                resources=[repository.repository_arn],
-            )
+            repository=repository,
         )
         task_role = iam.Role(
             self,

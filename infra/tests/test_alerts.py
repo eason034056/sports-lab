@@ -227,7 +227,11 @@ def test_a_missed_snapshot_point_alarms() -> None:
 
 def test_the_task_knows_the_public_site_it_has_to_check() -> None:
     res = resources(synthesize())
-    task = next(iter(of_type(res, "AWS::ECS::TaskDefinition").values()))
+    [task] = [
+        task
+        for task in of_type(res, "AWS::ECS::TaskDefinition").values()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
     environment = {
         item["Name"]: item["Value"]
         for item in task["Properties"]["ContainerDefinitions"][0]["Environment"]

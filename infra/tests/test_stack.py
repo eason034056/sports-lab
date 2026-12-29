@@ -452,11 +452,19 @@ def test_cloudfront_cache_ttls(template: assertions.Template) -> None:
     )
 
 
+def pipeline_repository(res: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Return the repository that holds the production image."""
+    [match] = [
+        (logical_id, repo)
+        for logical_id, repo in of_type(res, "AWS::ECR::Repository").items()
+        if logical_id.startswith("PipelineRepository")
+    ]
+    return match
+
+
 def test_ecr_prunes_untagged_and_old_images(template: assertions.Template) -> None:
-    """One repository stores the arm64 pipeline image and expires untagged and excess images."""
-    repos = list(of_type(resources(template), "AWS::ECR::Repository").items())
-    assert len(repos) == 1
-    logical_id, repo = repos[0]
+    """The arm64 pipeline repository expires untagged and excess images."""
+    logical_id, repo = pipeline_repository(resources(template))
     tags = {tag["Key"]: tag["Value"] for tag in repo["Properties"].get("Tags", [])}
     assert tags.get("platform") == "linux/arm64"
     policy = json.loads(repo["Properties"]["LifecyclePolicy"]["LifecyclePolicyText"])
@@ -492,7 +500,7 @@ def test_ssm_parameters_publish_runtime_config(template: assertions.Template) ->
     purposes = bucket_ids_by_purpose(res)
     for name, purpose in BUCKET_PARAMETERS.items():
         assert purposes[purpose] in logical_refs(params[name])
-    repo_id = next(iter(of_type(res, "AWS::ECR::Repository")))
+    repo_id, _repo = pipeline_repository(res)
     assert repo_id in logical_refs(params["/sports-lab/ecr/repository-uri"])
     distribution_id = next(iter(of_type(res, "AWS::CloudFront::Distribution")))
     assert distribution_id in logical_refs(params["/sports-lab/cloudfront/distribution-id"])

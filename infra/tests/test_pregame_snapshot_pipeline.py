@@ -47,9 +47,11 @@ def _of_type(res: dict[str, Any], type_name: str) -> dict[str, Any]:
 def test_snapshot_task_cpu_and_memory_fit_inference() -> None:
     """LightGBM, numpy, and PDF parsing need 0.5 vCPU and 1024 MiB."""
     res = _resources(_template())
-    tasks = list(_of_type(res, "AWS::ECS::TaskDefinition").values())
-    assert len(tasks) == 1
-    task = tasks[0]["Properties"]
+    [task] = [
+        task["Properties"]
+        for task in _of_type(res, "AWS::ECS::TaskDefinition").values()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
     assert task["Cpu"] == "512"
     assert task["Memory"] == "1024"
 
