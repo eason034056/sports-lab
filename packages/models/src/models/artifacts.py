@@ -91,9 +91,9 @@ class LocalArtifactStore:
 
 
 class S3ArtifactStore:
-    """Store bundles with an injected client that implements put and get.
+    """Store write-once bundles with an injected client that implements put and get.
 
-    The client is called as ``put_object(Bucket, Key, Body)`` and
+    The client is called as ``put_object(Bucket, Key, Body, IfNoneMatch)`` and
     ``get_object(Bucket, Key)``. ``get_object`` returns a mapping whose
     ``Body`` has ``read()``. Tests pass a fake client, so no live account
     is required. URIs look like ``s3://bucket/prefix/key/manifest.json``.
@@ -108,12 +108,23 @@ class S3ArtifactStore:
         """Upload ``files`` and return the manifest URI."""
         base = "/".join(part for part in (self.prefix, key.strip("/")) if part)
         for rel, payload in files.items():
-            self.client.put_object(  # type: ignore[attr-defined]
-                Bucket=self.bucket,
-                Key=f"{base}/{rel}",
-                Body=payload,
-            )
+            self._add(f"{base}/{rel}", payload)
         return f"s3://{self.bucket}/{base}/manifest.json"
+
+    def _add(self, key: str, payload: bytes) -> None:
+        """Write a new object. A stored one may belong to a live model, so it stays."""
+        try:
+            self.client.put_object(  # type: ignore[attr-defined]
+                Bucket=self.bucket, Key=key, Body=payload, IfNoneMatch="*"
+            )
+        except Exception as exc:
+            if not _is_taken(exc):
+                raise
+            if self._get(self.bucket, key) != payload:
+                raise FileExistsError(
+                    f"s3://{self.bucket}/{key} already holds another model. "
+                    "Train under a new experiment id."
+                ) from exc
 
     def read_files(self, uri: str) -> dict[str, bytes]:
         """Download the manifest, then every file named in its checksums."""
@@ -227,6 +238,12 @@ def _file_uri_to_path(uri: str) -> Path:
     if parsed.scheme != "file":
         raise ValueError(f"not a file URI: {uri}")
     return Path(url2pathname(unquote(parsed.path)))
+
+
+def _is_taken(exc: Exception) -> bool:
+    """Tell whether S3 refused ``If-None-Match: *`` because the key exists."""
+    response = getattr(exc, "response", {})
+    return response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412
 
 
 def _parse_s3_uri(uri: str) -> tuple[str, str]:

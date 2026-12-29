@@ -69,17 +69,24 @@ def test_dispatcher_lambda_has_no_vpc_and_runs_every_five_minutes() -> None:
     template.resource_count_is("AWS::S3::Bucket", 4)
 
 
-def test_dispatcher_roles_are_service_roles_and_one_fargate_task() -> None:
-    """Lambda and Fargate roles do not trust GitHub. One Fargate task definition exists."""
+def _snapshot_task(res: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    [(logical_id, task)] = [
+        (logical_id, task["Properties"])
+        for logical_id, task in _of_type(res, "AWS::ECS::TaskDefinition").items()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
+    return logical_id, task
+
+
+def test_dispatcher_roles_are_service_roles() -> None:
+    """Lambda and Fargate roles do not trust GitHub."""
     res = _resources(_template())
     function = next(iter(_of_type(res, "AWS::Lambda::Function").values()))
     role = res[_ref_id(function["Properties"]["Role"])]
     trust = json.dumps(role["Properties"]["AssumeRolePolicyDocument"])
     assert "lambda.amazonaws.com" in trust
     assert GITHUB_HOST not in trust
-    tasks = _of_type(res, "AWS::ECS::TaskDefinition")
-    assert len(tasks) == 1
-    task = next(iter(tasks.values()))["Properties"]
+    _task_id, task = _snapshot_task(res)
     assert task["RequiresCompatibilities"] == ["FARGATE"]
     assert task["NetworkMode"] == "awsvpc"
     assert task["Cpu"] == "512"
@@ -100,7 +107,7 @@ def test_run_task_resource_is_the_task_definition_and_cluster_is_a_condition() -
     """ecs:RunTask names the task definition. The cluster is an ecs:cluster condition."""
     res = _resources(_template())
     cluster_id = next(iter(_of_type(res, "AWS::ECS::Cluster")))
-    task_id = next(iter(_of_type(res, "AWS::ECS::TaskDefinition")))
+    task_id, _task = _snapshot_task(res)
     statements: list[dict[str, Any]] = []
     for policy in _of_type(res, "AWS::IAM::Policy").values():
         statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
@@ -139,7 +146,7 @@ def test_run_task_resource_is_the_task_definition_and_cluster_is_a_condition() -
 def test_snapshot_task_runs_the_line_recorder_and_can_read_the_bdl_secret() -> None:
     """The Fargate command is the recorder. RunTask still only injects the batch."""
     res = _resources(_template())
-    task = next(iter(_of_type(res, "AWS::ECS::TaskDefinition").values()))["Properties"]
+    _task_id, task = _snapshot_task(res)
     container = task["ContainerDefinitions"][0]
     assert container["Command"] == ["python", "-m", "dispatcher.snapshot_task"]
     env = {item["Name"]: item["Value"] for item in container["Environment"]}

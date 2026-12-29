@@ -20,6 +20,9 @@ RUN apt-get update \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin snapshot \
     && chown -R snapshot:snapshot /app
 
+ARG CODE_SHA=local
+ENV CODE_SHA=${CODE_SHA}
+
 USER snapshot
 
 CMD ["python", "-m", "dispatcher.snapshot_task"]

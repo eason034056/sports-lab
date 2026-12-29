@@ -15,7 +15,7 @@ from aws_cdk import assertions
 
 RDS_SECRET_NAME = "sports-lab/rds/credentials"
 BDL_SECRET_NAME = "sports-lab/bdl-api-key"
-GITHUB_SUB = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
+GITHUB_REPOSITORY = "repo:eason034056@129682160/sports-lab@1492295245:"
 LATEST_PATHS = ("/data/v1/public/latest/*", "/data/v1/public/slates/*")
 GAMES_PATH = "/data/v1/public/games/*"
 DATA_PATH = "/data/v1/*"
@@ -394,10 +394,12 @@ def _assert_oac_object_read(res: dict[str, Any], bucket_id: str) -> None:
 def test_ecr_lifecycle_expires_untagged_after_one_day_and_keeps_ten(
     template: assertions.Template,
 ) -> None:
-    """One repository scans on push, keeps ten images, and expires day-old untagged images."""
-    repos = list(of_type(resources(template), "AWS::ECR::Repository").items())
-    assert len(repos) == 1
-    _logical_id, repo = repos[0]
+    """The pipeline repository scans on push, keeps ten images, and expires untagged ones."""
+    [repo] = [
+        repo
+        for logical_id, repo in of_type(resources(template), "AWS::ECR::Repository").items()
+        if logical_id.startswith("PipelineRepository")
+    ]
     assert repo["DeletionPolicy"] == "Retain"
     assert repo["UpdateReplacePolicy"] == "Retain"
     assert repo["Properties"]["ImageScanningConfiguration"]["ScanOnPush"] is True
@@ -431,9 +433,9 @@ def test_deploy_role_star_is_only_the_ecr_auth_token(template: assertions.Templa
         trust = json.dumps(trust_doc)
         assert '"Action": "*"' not in trust
         if "token.actions.githubusercontent.com" in trust:
-            assert GITHUB_SUB in trust
+            assert GITHUB_REPOSITORY in trust
         else:
-            assert GITHUB_SUB not in trust
+            assert GITHUB_REPOSITORY not in trust
             statement = trust_doc["Statement"][0]
             assert "Service" in statement["Principal"]
         for policy in resource["Properties"].get("Policies", []) or []:

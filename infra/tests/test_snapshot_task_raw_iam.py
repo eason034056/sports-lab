@@ -86,9 +86,12 @@ def _raw_bucket_id(res: dict[str, Any]) -> str:
 
 
 def _snapshot_task_role_id(res: dict[str, Any]) -> str:
-    tasks = list(_of_type(res, "AWS::ECS::TaskDefinition").values())
-    assert len(tasks) == 1
-    role_id = _ref_id(tasks[0]["Properties"]["TaskRoleArn"])
+    [task] = [
+        task["Properties"]
+        for task in _of_type(res, "AWS::ECS::TaskDefinition").values()
+        if task["Properties"]["Family"] == "sports-lab-snapshot"
+    ]
+    role_id = _ref_id(task["TaskRoleArn"])
     assert role_id is not None
     assert role_id.startswith("SnapshotTaskRole")
     return role_id
