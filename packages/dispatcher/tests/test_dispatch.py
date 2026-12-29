@@ -156,3 +156,59 @@ def _only(game_id: int) -> dict[str, object]:
     document = schedule_document()
     games = [game for game in document["games"] if game["game_id"] == game_id]
     return {"generated_at": document["generated_at"], "games": games}
+
+
+def _metric_lines(output: str) -> list[dict[str, object]]:
+    return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+
+
+def test_a_missed_point_sends_one_metric_and_later_ticks_send_none(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CloudWatch counts each lost point once, not on every tick until tip."""
+    now = tip_of(7001) - timedelta(hours=1)
+    s3 = FakeS3()
+    first = dispatch(**dispatch_kwargs(now, s3, FakeEcs()))
+    missed = [(item.game_id, item.point) for item in first.missed]
+    assert missed == [(7001, "12h"), (7001, "6h"), (7001, "3h")]
+    assert _metric_lines(capsys.readouterr().out) == [
+        {
+            "_aws": {
+                "Timestamp": int(now.timestamp() * 1000),
+                "CloudWatchMetrics": [
+                    {
+                        "Namespace": "SportsLab/Pipelines",
+                        "Dimensions": [[]],
+                        "Metrics": [{"Name": "MissedPoints", "Unit": "Count"}],
+                    }
+                ],
+            },
+            "MissedPoints": 3,
+            "points": ["7001/12h", "7001/6h", "7001/3h"],
+        }
+    ]
+    second = dispatch(**dispatch_kwargs(now + timedelta(minutes=5), s3, FakeEcs()))
+    assert second.missed == ()
+    assert _metric_lines(capsys.readouterr().out) == []
+
+
+def test_missed_points_are_reported_even_when_the_task_does_not_start(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    now = tip_of(7001) - timedelta(hours=1)
+    kwargs = dispatch_kwargs(now, FakeS3(), FakeEcs())
+    kwargs["ecs"] = _BrokenEcs()
+    with pytest.raises(RuntimeError, match="no capacity"):
+        dispatch(**kwargs)
+    assert [line["MissedPoints"] for line in _metric_lines(capsys.readouterr().out)] == [3]
+
+
+def test_a_tick_on_time_sends_no_missed_metric(capsys: pytest.CaptureFixture[str]) -> None:
+    now = tip_of(7001) - timedelta(hours=12)
+    dispatch(**dispatch_kwargs(now, FakeS3(), FakeEcs()))
+    assert _metric_lines(capsys.readouterr().out) == []
+
+
+class _BrokenEcs:
+    def run_task(self, **kwargs: object) -> dict[str, object]:
+        raise RuntimeError("no capacity")

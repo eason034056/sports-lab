@@ -389,6 +389,103 @@ def test_traded_player_l10_mismatch_fails_spo213(tmp_path: Path) -> None:
     _assert_failed(report, "SPO-213")
 
 
+def _published(root: Path, relative: str) -> dict[str, Any]:
+    path = root / "data" / "v1" / "public" / relative
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _publish(root: Path, relative: str, document: dict[str, Any]) -> None:
+    _write_json(root / "data" / "v1" / "public" / relative, document)
+
+
+def _change_home_games(root: Path, change: Any, *, through: str = THROUGH) -> None:
+    """Rewrite Casey North's published games after the slate was written."""
+    relative = f"latest/gamelog/{HOME}.json"
+    document = _published(root, relative)
+    document["through"] = through
+    document["players"][0]["games"] = change(document["players"][0]["games"])
+    _publish(root, relative, document)
+
+
+def test_the_slates_own_game_does_not_count_against_it(tmp_path: Path) -> None:
+    """The early daily run stores tonight's game while the slate still shows tonight."""
+    write_clean_tree(tmp_path)
+    tonight = _game_row(DATE_ET, 40.0, opponent=AWAY, home=True)
+    _change_home_games(tmp_path, lambda games: [tonight, *games], through=DATE_ET)
+    assert check_published(directory=tmp_path)["ok"] is True
+
+
+def test_last_nights_game_that_arrived_after_the_prediction_passes(tmp_path: Path) -> None:
+    write_clean_tree(tmp_path)
+    slate = _published(tmp_path, "latest/slate.json")
+    before_last_night = _counting_games(11)[1:]
+    slate["props"][0] = _prop("Casey North", HOME, before_last_night)
+    _publish(tmp_path, "latest/slate.json", slate)
+    _change_home_games(tmp_path, lambda games: _counting_games(11))
+    assert slate["props"][0]["l10_hits"] != _l10(_counting_games(11))["l10_hits"]
+    assert check_published(directory=tmp_path)["ok"] is True
+
+
+def test_a_corrected_stat_from_last_night_passes(tmp_path: Path) -> None:
+    write_clean_tree(tmp_path)
+    corrected = _game_row(THROUGH, 25.0, opponent=AWAY, home=True)
+    _change_home_games(tmp_path, lambda games: [corrected, *games[1:]])
+    assert check_published(directory=tmp_path)["ok"] is True
+
+
+def test_a_changed_stat_from_an_older_game_fails_spo213(tmp_path: Path) -> None:
+    """Only last night can still change. An older difference is a real mismatch."""
+    write_clean_tree(tmp_path)
+    changed = _game_row("2026-02-26", 20.0, opponent=AWAY, home=True)
+    _change_home_games(tmp_path, lambda games: [*games[:2], changed, *games[3:]])
+    _assert_failed(check_published(directory=tmp_path), "SPO-213")
+
+
+def test_two_games_missing_from_the_slate_fail_spo213(tmp_path: Path) -> None:
+    write_clean_tree(tmp_path)
+    slate = _published(tmp_path, "latest/slate.json")
+    slate["props"][0] = _prop("Casey North", HOME, _counting_games(6)[2:])
+    _publish(tmp_path, "latest/slate.json", slate)
+    _change_home_games(tmp_path, lambda games: games[:6])
+    _assert_failed(check_published(directory=tmp_path), "SPO-213")
+
+
+def test_a_player_who_changed_clubs_after_the_slate_passes(tmp_path: Path) -> None:
+    """Box scores move a player to the new club's file. The slate keeps the old club."""
+    write_clean_tree(tmp_path)
+    home, away = (_published(tmp_path, f"latest/gamelog/{team}.json") for team in (HOME, AWAY))
+    away["players"].append(home["players"].pop())
+    home["players"].append(_player_log("Someone Else", _counting_games(10)))
+    _publish(tmp_path, f"latest/gamelog/{HOME}.json", home)
+    _publish(tmp_path, f"latest/gamelog/{AWAY}.json", away)
+    slate = _published(tmp_path, "latest/slate.json")
+    unlined = _prop("Casey North", HOME, _counting_games(10), market="ast", line=None)
+    slate["props"].append(unlined)
+    _publish(tmp_path, "latest/slate.json", slate)
+    assert check_published(directory=tmp_path)["ok"] is True
+
+
+def test_a_moved_players_l10_is_still_compared(tmp_path: Path) -> None:
+    write_clean_tree(tmp_path)
+    home, away = (_published(tmp_path, f"latest/gamelog/{team}.json") for team in (HOME, AWAY))
+    moved = home["players"].pop()
+    moved["games"] = [
+        _game_row(game["date_et"], 30.0, opponent=AWAY, home=True) for game in moved["games"]
+    ]
+    away["players"].append(moved)
+    _publish(tmp_path, f"latest/gamelog/{HOME}.json", home)
+    _publish(tmp_path, f"latest/gamelog/{AWAY}.json", away)
+    _assert_failed(check_published(directory=tmp_path), "SPO-213")
+
+
+def test_last_seasons_slate_is_not_compared_with_new_season_logs(tmp_path: Path) -> None:
+    """In October the logs start empty while the home page still shows the last Finals."""
+    write_clean_tree(tmp_path)
+    for team in (HOME, AWAY):
+        _publish(tmp_path, f"latest/gamelog/{team}.json", _team_log(team, [], through="2026-10-05"))
+    assert check_published(directory=tmp_path)["ok"] is True
+
+
 def test_invalid_opponent_or_home_fails_spo213(tmp_path: Path) -> None:
     write_clean_tree(tmp_path)
     path = tmp_path / "data" / "v1" / "public" / "latest" / "gamelog" / f"{HOME}.json"
