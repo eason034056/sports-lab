@@ -135,6 +135,7 @@ dependencies = [
     { name = "db" },
     { name = "features" },
     { name = "models" },
+    { name = "numpy" },
     { name = "odds-history" },
 ]
 
@@ -143,6 +144,7 @@ requires-dist = [
     { name = "db", editable = "packages/db" },
     { name = "features", editable = "packages/features" },
     { name = "models", editable = "packages/models" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "odds-history", editable = "packages/odds_history" },
 ]
 
