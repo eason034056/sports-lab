@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Collection
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -42,7 +43,26 @@ JOIN teams home ON home.team_id = g.home_team_id
 JOIN teams away ON away.team_id = g.away_team_id
 WHERE ps.status = 'active'
   AND ps.tip_utc = g.tip_utc
+  AND g.game_date_et = ANY(%(dates)s)
 ORDER BY g.game_date_et, ps.game_id, ps.snapshot_point, ps.player_id, ps.market
+"""
+
+_PREDICTION_DATES_SQL = """
+SELECT DISTINCT g.game_date_et
+FROM games g
+WHERE EXISTS (
+    SELECT 1
+    FROM prediction_snapshots ps
+    WHERE ps.game_id = g.game_id
+      AND ps.tip_utc = g.tip_utc
+      AND ps.status = 'active'
+)
+"""
+
+_GAME_DATES_SQL = """
+SELECT DISTINCT game_date_et
+FROM games
+WHERE game_id = ANY(%(game_ids)s)
 """
 
 _FORM_SQL = """
@@ -148,13 +168,29 @@ ORDER BY g.game_id
 """
 
 
-def load_active_predictions(conn: Any) -> list[dict[str, Any]]:
-    """Return ``prediction_snapshots`` rows whose status is ``active``.
+def load_read_time(conn: Any) -> datetime:
+    """Return the database clock. Every publisher shares it, unlike a task's own clock."""
+    return conn.execute("SELECT clock_timestamp() AS read_at").fetchone()["read_at"]
+
+
+def load_prediction_dates(conn: Any) -> set[date]:
+    """Return the Eastern dates that have an active prediction for the current tip."""
+    return {row["game_date_et"] for row in conn.execute(_PREDICTION_DATES_SQL).fetchall()}
+
+
+def load_game_dates(conn: Any, game_ids: Collection[int]) -> set[date]:
+    """Return the Eastern dates of ``game_ids``."""
+    rows = conn.execute(_GAME_DATES_SQL, {"game_ids": list(game_ids)}).fetchall()
+    return {row["game_date_et"] for row in rows}
+
+
+def load_active_predictions(conn: Any, dates: Collection[date]) -> list[dict[str, Any]]:
+    """Return ``active`` rows of ``prediction_snapshots`` for games on ``dates``.
 
     A row is kept only when its ``tip_utc`` matches the current ``games``
     tip. Superseded tips stay in the table and are not returned.
     """
-    rows = conn.execute(_ACTIVE_SQL).fetchall()
+    rows = conn.execute(_ACTIVE_SQL, {"dates": list(dates)}).fetchall()
     kept: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)

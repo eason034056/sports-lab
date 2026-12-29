@@ -7,14 +7,13 @@ import json
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from botocore.exceptions import ClientError
 from dispatcher.claims import claim_key
-from gamelog.publish import TEAM_CACHE_CONTROL
-from gamelog.teams import NBA_TEAMS
 from ingest.bdl_client import BdlError
 from injury_pdf import PdfRow, build_injury_pdf
 
@@ -203,6 +202,10 @@ class FakeS3:
         self.puts.append(kwargs)
         return {"ETag": etag}
 
+    def head_object(self, **kwargs: Any) -> dict[str, Any]:
+        found = self.get_object(**kwargs)
+        return {"ETag": found["ETag"], "Metadata": {}}
+
     def get_object(self, **kwargs: Any) -> dict[str, Any]:
         key = str(kwargs["Key"])
         if key not in self.objects:
@@ -293,22 +296,22 @@ def _timeout_http() -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
-def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_publish(monkeypatch: pytest.MonkeyPatch) -> list[set[int]]:
+    """Write a fixed tree in place of the build. Return the game ids of each call."""
+    published: list[set[int]] = []
+
     def fake_publish_predictions(
-        conn: Any,
-        output_dir: Path,
-        *,
-        now: datetime,
-    ) -> None:
-        del conn, now
-        root = Path(output_dir)
+        conn: Any, output_dir: Path, *, now: datetime, game_ids: set[int]
+    ) -> SimpleNamespace:
+        published.append(game_ids)
         for relative, body in PREDICTION_FILES.items():
-            path = root / relative
+            path = output_dir / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(body)
+        return SimpleNamespace(read_at=now)
 
-    monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
-    monkeypatch.setattr("gamelog.query.load_log_rows", lambda conn, through, *, as_of: [])
+    monkeypatch.setattr("publish.upload.publish_predictions", fake_publish_predictions)
+    return published
 
 
 def _stub_writer(monkeypatch: pytest.MonkeyPatch, written: list[tuple[int, str]]) -> None:
@@ -374,7 +377,7 @@ def test_happy_path_archives_injuries_infers_and_publishes(
     """Committed odds are followed by the injury PDF, pinned inference, and public JSON."""
     written: list[tuple[int, str]] = []
     _stub_writer(monkeypatch, written)
-    _stub_publish(monkeypatch)
+    published = _stub_publish(monkeypatch)
     code, conn, s3, client = _run(monkeypatch)
     assert code == 0
     assert client.calls == [GAME_ID]
@@ -389,32 +392,8 @@ def test_happy_path_archives_injuries_infers_and_publishes(
     assert conn.injury_rows
     assert written == [(GAME_ID, POINT)]
     public_keys = {str(call["Key"]) for call in s3.puts if call.get("Bucket") == "public-bucket"}
-    expected = set(PREDICTION_FILES) | {
-        f"data/v1/public/latest/gamelog/{team}.json" for team in NBA_TEAMS
-    }
-    assert expected <= public_keys
-    game_puts = [
-        call
-        for call in s3.puts
-        if str(call["Key"]).startswith("data/v1/public/games/")
-        and call.get("Bucket") == "public-bucket"
-    ]
-    assert game_puts
-    assert all(call.get("IfNoneMatch") == "*" for call in game_puts)
-    mutable = {
-        "data/v1/public/latest/slate.json",
-        "data/v1/public/slates/2026-01-15.json",
-        "data/v1/public/gate.json",
-    }
-    for call in s3.puts:
-        if str(call["Key"]) in mutable:
-            assert "IfNoneMatch" not in call
-    for team in NBA_TEAMS:
-        key = f"data/v1/public/latest/gamelog/{team}.json"
-        call = next(item for item in s3.puts if item["Key"] == key)
-        assert call["CacheControl"] == LATEST_GAMELOG_CACHE_CONTROL
-        assert call["CacheControl"] != TEAM_CACHE_CONTROL
-    assert all(not str(call["Key"]).startswith("gamelog/") for call in s3.puts)
+    assert public_keys == set(PREDICTION_FILES)
+    assert published == [{GAME_ID}]
 
 
 def test_injury_403_keeps_odds_and_still_infers_and_publishes(

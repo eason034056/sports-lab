@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -86,10 +87,14 @@ def publish_predictions(
     output_dir: Path,
     *,
     now: datetime,
+    game_ids: Collection[int] | None = None,
 ) -> Publication:
-    """Check, build, and publish. A failed check leaves latest untouched."""
+    """Check, build, and publish. A failed check leaves latest untouched.
+
+    ``game_ids`` limits the files as ``build_publication`` describes.
+    """
     run_daily_check(conn, now)
-    publication = build_publication(conn, now=now)
+    publication = build_publication(conn, now=now, game_ids=game_ids)
     LocalDirectoryTarget(output_dir).publish(publication)
     return publication
 

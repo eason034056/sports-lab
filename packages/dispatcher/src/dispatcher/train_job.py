@@ -135,7 +135,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--publish",
         action="store_true",
-        help="After a successful promotion, publish public JSON when PUBLIC_DATA_BUCKET is set.",
+        help="After a successful promotion, publish predictions when PUBLIC_DATA_BUCKET is set.",
     )
     promotion = parser.add_mutually_exclusive_group()
     promotion.add_argument(
@@ -336,16 +336,9 @@ def _maybe_publish(conn: Any, env: Mapping[str, str], s3: Any) -> None:
     if not public_bucket:
         print("publish skipped: PUBLIC_DATA_BUCKET is unset")
         return
-    from dispatcher.daily_job import _publish_public
+    from publish.upload import publish_to_bucket
 
-    uploaded = _publish_public(
-        conn,
-        now=datetime.now(UTC),
-        s3=s3,
-        bucket=public_bucket,
-        models_bucket=env.get("MODELS_BUCKET", "").strip(),
-    )
-    print(f"publish uploaded={uploaded}")
+    publish_to_bucket(conn, s3, public_bucket, now=datetime.now(UTC))
 
 
 def _candidates(family: str, variant_id: str | None) -> tuple[CandidateSpec, ...]:
