@@ -95,6 +95,29 @@ def test_the_job_prices_both_development_seasons_and_leaves_the_exam_alone(
     )
 
 
+def test_the_job_reports_what_a_learned_correction_adds(
+    slate: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    n_props = GAMES * len(SNAPSHOT_POINTS)
+    monkeypatch.setattr("backtest.edge.MIN_PROPS", n_props)
+    # A model that is right every time has no finite weight, so the last game is an upset.
+    slate.execute(
+        """
+        UPDATE player_game_stats SET pts = 39 - pts
+        WHERE game_id = (SELECT max(game_id) FROM games WHERE season = '2024-25')
+        """
+    )
+    assert main(["--markets", "pts"], conn=slate) == 0
+    out = capsys.readouterr().out
+    for recipe in ("mean", "median"):
+        (whole,) = printed(out, "correction", recipe=recipe, region="all")
+        assert whole["n"] == str(n_props)
+        assert {"gain_error", "lead_over_weight_error", "bets", "price_only_bets"} <= set(whole)
+        for point in SNAPSHOT_POINTS:
+            (part,) = printed(out, "correction", recipe=recipe, region=point)
+            assert part["n"] == str(GAMES)
+
+
 def test_the_job_cannot_write_to_the_database(slate: Any) -> None:
     assert main(["--markets", "pts"], conn=slate) == 0
     for table in WRITTEN_BY_TRAINING:
