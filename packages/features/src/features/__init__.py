@@ -9,6 +9,7 @@ from features.builder import (
 )
 from features.contract import (
     FEATURE_NAMES,
+    FEATURE_VERSION,
     MARKET_COMPONENTS,
     FeatureMap,
     FeatureRow,
@@ -18,6 +19,7 @@ from features.contract import (
 
 __all__ = [
     "FEATURE_NAMES",
+    "FEATURE_VERSION",
     "MARKET_COMPONENTS",
     "active_roster_player_ids",
     "FeatureMap",
