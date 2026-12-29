@@ -17,6 +17,8 @@ Daily ingest and game-log publish run in the Fargate task started by EventBridge
 
 After it uploads the game logs, the daily job waits 75 seconds for the CloudFront cache and runs `publish verify` against the public site. A mismatch has to show up twice before the job fails. A run that finished every stage ends with the line `daily ok`.
 
+Before that check, it writes how the live predictions did to `reports/forward-test/<season>.json` in the raw bucket. See [Read the live results](#read-the-live-results).
+
 ## What each alert means
 
 Every alert emails the `sports-lab-alerts` topic.
@@ -50,6 +52,32 @@ rule=$(aws events list-rules --region us-east-1 --query "Rules[?starts_with(Name
 aws events disable-rule --region us-east-1 --name "$rule"
 aws events enable-rule --region us-east-1 --name "$rule"
 ```
+
+## Read the live results
+
+The daily job grades every prediction of the season against the box scores and the prices that books posted. The file is private. Each run rebuilds it from the database, so a failed run or a corrected box score needs no repair.
+
+Results by day:
+
+```bash
+raw=$(aws ssm get-parameter --region us-east-1 --name /sports-lab/buckets/raw --query Parameter.Value --output text)
+aws s3 cp "s3://$raw/reports/forward-test/2026-27.json" - | jq -r '["model","date","bets","roi","favorite_roi","hit_rate"], (.models[] | .model as $m | .days[] | [$m, .date, .bets, .roi, .favorite_roi, .hit_rate]) | @tsv' | column -t
+```
+
+Each model has a `total`, its `days`, and its `cells` (market and snapshot point). They hold the same fields:
+
+| Field | Meaning |
+| --- | --- |
+| `bets` | Predictions with a line, a side, a result, and a posted price for both sides of that line |
+| `no_line`, `no_side`, `no_result`, `unpriced` | Why the other predictions are not bets. A player who did not play has no result, because books return that stake |
+| `roi` | Profit per unit staked, at the average posted price. `-0.045` is a loss of 4.5% |
+| `roi_ci_low` | The lower bound of `roi` when whole days are resampled. Above 0 means the profit is unlikely to be luck. Empty until there are two days |
+| `favorite_roi` | The same bets, always on the side that pays less. A model with skill beats this |
+| `hit_rate` | Share of bets won. Pushes are left out |
+| `clv` | How far the line moved toward our side by the last snapshot. Always 0 at `1h` |
+| `mae`, `line_mae` | Average miss of the prediction, and of the line |
+
+The four snapshot points of one prop are four bets on the same result, so `bets` overstates how much evidence there is. Read `roi_ci_low`, not only `roi`. Days without predictions are not listed.
 
 ## Failure triage
 
