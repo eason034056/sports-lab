@@ -32,6 +32,7 @@ from models.metrics import score_predictions
 from models.model import fit_model, load_model, save_model
 from models.registry import (
     ApprovalRequiredError,
+    add_metrics,
     get_model_version,
     list_model_versions,
     load_registered_model,
@@ -78,6 +79,7 @@ __all__ = [
     "SwitchResult",
     "VariantSpec",
     "WeeklyRetrainResult",
+    "add_metrics",
     "build_labeled_rows",
     "comparison_email_text",
     "generate_historical_predictions",

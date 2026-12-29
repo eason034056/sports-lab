@@ -15,15 +15,14 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from features.contract import assert_line_free
-from psycopg.types.json import Jsonb
 
 from models.contract import VariantSpec, require_market
 from models.metrics import score_predictions
 from models.model import fit_model, save_model
 from models.registry import (
     ApprovalRequiredError,
+    add_metrics,
     get_model_version,
-    json_ready,
     list_model_versions,
     load_registered_model,
     promote_model_version,
@@ -276,7 +275,8 @@ def switch_live_model(
             previous_version=previous,
         )
     promote_model_version(conn, target, approved=True)
-    _store_previous_live(conn, target, previous)
+    if previous and previous != target:
+        add_metrics(conn, target, {"previous_live_version": previous})
     return SwitchResult(live_version=target, previous_version=previous, market=market)
 
 
@@ -347,24 +347,6 @@ def _retrain_serving(
         status="candidate",
     )
     return version
-
-
-def _store_previous_live(conn, version: str, previous: str | None) -> None:
-    if not previous or previous == version:
-        return
-    row = get_model_version(conn, version)
-    if row is None:
-        raise RuntimeError(f"unknown model version {version}")
-    metrics = dict(row["metrics"])
-    metrics["previous_live_version"] = previous
-    conn.execute(
-        """
-        UPDATE model_versions
-        SET metrics = %(metrics)s
-        WHERE version = %(version)s
-        """,
-        {"metrics": Jsonb(json_ready(metrics)), "version": version},
-    )
 
 
 def _current_live_version(conn, market: str) -> str | None:
