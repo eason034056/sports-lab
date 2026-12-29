@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -537,6 +538,27 @@ def test_promote_version_corrupt_artifact_refuses(
     assert code != 0
     assert stored is not None
     assert stored["status"] == "candidate"
+
+
+def test_promote_version_refuses_a_model_from_another_feature_version(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The live model stays live, and the message names the version, not a damaged file."""
+    s3 = FakeS3()
+    _seed_registered_bundle(conn, s3, "pts-current")
+    assert _run(conn, s3, ["--promote-version", "pts-current"]) == 0
+    _seed_registered_bundle(conn, s3, "pts-older")
+    key = (MODELS_BUCKET, "pts-older/bundle/manifest.json")
+    s3.objects[key] = json.dumps({**json.loads(s3.objects[key]), "feature_version": 1}).encode()
+    capsys.readouterr()
+
+    code = _run(conn, s3, ["--promote-version", "pts-older"])
+
+    assert code == 1
+    assert [row["version"] for row in list_model_versions(conn, status="live")] == ["pts-current"]
+    message = capsys.readouterr().err
+    assert "pts-older was trained on feature version 1" in message
+    assert "corrupt" not in message
 
 
 def test_missing_models_bucket_exits_nonzero(

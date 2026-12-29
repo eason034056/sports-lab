@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -265,6 +266,28 @@ def test_writes_every_market_and_snapshot_point(conn: object, model_bundles: obj
         else:
             assert row["line"] is not None
             assert row["edge"] == float(row["prediction"]) - float(row["line"])
+
+
+def test_a_live_model_from_another_feature_version_writes_nothing(
+    conn: object, model_bundles: object
+) -> None:
+    """One model trained on other features stops the game instead of scoring wrong inputs."""
+    _slate(conn)
+    _register_all(conn, model_bundles)
+    store = model_bundles.store
+    files = store.read_files(model_bundles.versions["pts"]["v1"][0])
+    manifest = {**json.loads(files["manifest.json"]), "feature_version": 1}
+    older = store.write_files(
+        "pts-older", {**files, "manifest.json": json.dumps(manifest).encode()}
+    )
+    conn.execute(  # type: ignore[attr-defined]
+        "UPDATE model_versions SET s3_uri = %s WHERE version = 'pts-v1'", (older,)
+    )
+
+    with pytest.raises(ValueError, match="trained on feature version 1"):
+        _write(conn, model_bundles, "12h", _as_of(TIP, "12h") + timedelta(minutes=10))
+
+    assert _rows(conn) == []
 
 
 def test_rerun_keeps_the_stored_prediction(conn: object, model_bundles: object) -> None:
