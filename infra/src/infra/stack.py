@@ -133,6 +133,20 @@ def _allow_image_push(role: iam.Role, repository: ecr.Repository) -> None:
     )
 
 
+def _allow_database_login(role: iam.Role, database: rds.DatabaseInstance) -> None:
+    """Let ``role`` read the database user and password."""
+    # database.secret is the attachment. The secret resource is the child
+    # that holds sports-lab/rds/credentials.
+    secret = database.node.find_child("Secret")
+    role.add_to_policy(
+        iam.PolicyStatement(
+            sid="ReadDatabaseSecret",
+            actions=["secretsmanager:GetSecretValue"],
+            resources=[secret.secret_arn],
+        )
+    )
+
+
 def _cache_policy(
     scope: Construct,
     construct_id: str,
@@ -197,7 +211,7 @@ class SportsLabStack(Stack):
         database = self._database(vpc, database_sg)
         buckets = self._buckets()
         distribution = self._distribution(buckets["site"], buckets["public-data"])
-        repository = self._repository()
+        repository = self._repository("PipelineRepository", removal_policy=RemovalPolicy.RETAIN)
         bdl_secret = self._bdl_secret()
         alert_topic = self._alert_topic(email)
         dispatcher, dispatch_rule, daily_rule, cluster, snapshot_logs = self._snapshot_dispatcher(
@@ -209,9 +223,9 @@ class SportsLabStack(Stack):
         self._secrets_and_parameters(
             buckets, repository, distribution, email, bdl_secret, alert_topic
         )
-        deploy_role = self._github_deploy_role(
-            self._oidc_provider_arn(), buckets, repository, distribution
-        )
+        oidc_provider_arn = self._oidc_provider_arn()
+        deploy_role = self._github_deploy_role(oidc_provider_arn, buckets, repository, distribution)
+        self._training(oidc_provider_arn, buckets["models"], database, snapshot_logs)
         self._budget(email)
         self._outputs(
             deploy_role,
@@ -388,13 +402,12 @@ class SportsLabStack(Stack):
             },
         )
 
-    def _repository(self) -> ecr.Repository:
-        """Create the arm64 pipeline repository and expire untagged and excess images."""
+    def _repository(self, construct_id: str, **kwargs: object) -> ecr.Repository:
+        """Create an arm64 image repository and expire untagged and excess images."""
         repository = ecr.Repository(
             self,
-            "PipelineRepository",
+            construct_id,
             image_scan_on_push=True,
-            removal_policy=RemovalPolicy.RETAIN,
             lifecycle_rules=[
                 ecr.LifecycleRule(
                     description="Expire untagged images",
@@ -408,6 +421,7 @@ class SportsLabStack(Stack):
                     rule_priority=2,
                 ),
             ],
+            **kwargs,
         )
         Tags.of(repository).add("platform", "linux/arm64")
         return repository
@@ -776,16 +790,7 @@ class SportsLabStack(Stack):
                 },
             )
         )
-        # database.secret is the attachment. The secret resource is the child
-        # that holds sports-lab/rds/credentials.
-        database_secret = database.node.find_child("Secret")
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="ReadDatabaseSecret",
-                actions=["secretsmanager:GetSecretValue"],
-                resources=[database_secret.secret_arn],
-            )
-        )
+        _allow_database_login(task_role, database)
         task_role.add_to_policy(
             iam.PolicyStatement(
                 sid="ReadBdlApiKey",
@@ -799,15 +804,6 @@ class SportsLabStack(Stack):
             iam.PolicyStatement(
                 sid="ReadModelObjects",
                 actions=["s3:GetObject"],
-                resources=[models.arn_for_objects("*")],
-            )
-        )
-        # Manual Fargate training uploads versioned bundles. Promotion stays
-        # a CLI flag on that task; this grant does not add a schedule.
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                sid="WriteModelObjects",
-                actions=["s3:PutObject"],
                 resources=[models.arn_for_objects("*")],
             )
         )
@@ -867,6 +863,7 @@ class SportsLabStack(Stack):
                 "SCHEDULE_BUCKET": raw.bucket_name,
                 "MODELS_BUCKET": models.bucket_name,
                 "PUBLIC_DATA_BUCKET": public_data.bucket_name,
+                "SERVES_LIVE_MODELS": "true",
                 "SITE_URL": f"https://{distribution.distribution_domain_name}",
             },
         )
@@ -996,6 +993,89 @@ class SportsLabStack(Stack):
             export_name="SportsLabProd-SnapshotDispatcherFunctionName",
         )
         return function, rule, daily_rule, cluster, snapshot_logs
+
+    def _training(
+        self,
+        oidc_provider_arn: str,
+        models: s3.Bucket,
+        database: rds.DatabaseInstance,
+        log_group: logs.LogGroup,
+    ) -> None:
+        """Give training its own image, task and role, apart from what serves the site.
+
+        The image comes from ``dev``, so it can hold code that is not released.
+        A person starts the task. No schedule and no Lambda can.
+        """
+        repository = self._repository(
+            "TrainRepository",
+            repository_name="sports-lab-train",
+            removal_policy=RemovalPolicy.DESTROY,
+            empty_on_delete=True,
+        )
+        image_role = self._github_role(
+            "GitHubTrainImageRole",
+            branch="dev",
+            description="Push the training image from GitHub Actions on the dev branch.",
+            oidc_provider_arn=oidc_provider_arn,
+        )
+        _allow_image_push(image_role, repository)
+        task_role = iam.Role(
+            self,
+            "TrainTaskRole",
+            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+            description="Read the database and add model files. Cannot replace a model file.",
+        )
+        _allow_database_login(task_role, database)
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadModelObjects",
+                actions=["s3:GetObject"],
+                resources=[models.arn_for_objects("*")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="AddModelObjects",
+                actions=["s3:PutObject"],
+                resources=[models.arn_for_objects("*")],
+                conditions={"Null": {"s3:if-none-match": "false"}},
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ListModelsBucket",
+                actions=["s3:ListBucket"],
+                resources=[models.bucket_arn],
+            )
+        )
+        task_definition = ecs.FargateTaskDefinition(
+            self,
+            "TrainTaskDefinition",
+            family="sports-lab-train",
+            cpu=2048,
+            memory_limit_mib=16384,
+            execution_role=self._execution_role(
+                "TrainExecutionRole",
+                description="Pull the training image for a Fargate task.",
+                repository=repository,
+            ),
+            task_role=task_role,
+            runtime_platform=ecs.RuntimePlatform(
+                cpu_architecture=ecs.CpuArchitecture.ARM64,
+                operating_system_family=ecs.OperatingSystemFamily.LINUX,
+            ),
+        )
+        task_definition.add_container(
+            "train",
+            container_name="train",
+            image=ecs.ContainerImage.from_ecr_repository(repository, "latest"),
+            command=["python", "-m", "dispatcher.train_job", "--help"],
+            logging=ecs.LogDrivers.aws_logs(stream_prefix="train", log_group=log_group),
+            environment={
+                "MODELS_BUCKET": models.bucket_name,
+                "RDS_SECRET_ID": "sports-lab/rds/credentials",
+            },
+        )
 
     def _alert_topic(self, email: str) -> sns.Topic:
         """Create the pipeline alert topic and subscribe the alert email address."""

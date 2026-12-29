@@ -82,15 +82,63 @@ aws ecs list-tasks --region us-east-1 --cluster sports-lab --desired-status STOP
    - Publish refused because the daily data check failed
    - Weekly retrain missing labeled rows or a live model
 
+## Train and promote models
+
+Training and serving are two Fargate tasks with separate images and roles.
+
+| | `sports-lab-train` | `sports-lab-snapshot` |
+| --- | --- | --- |
+| Image | ECR `sports-lab-train`, built by hand from `dev` | The pipeline repository, built on each deploy from `master` |
+| Size | 2 vCPU, 16 GB, enough for one market | 0.5 vCPU, 1 GB |
+| Models bucket | Read, and add new files. It cannot replace or delete one | Read |
+| Raw bucket, public site | No access | Read and write |
+| `--promote-version` | Refused | Allowed |
+
+1. Merge the training code to `dev` and build its image. A release from `master` is not needed.
+
+```bash
+gh workflow run train-image.yml --ref dev
+```
+
+2. Pick a new experiment id. Model files are write-once, so an id that already holds another model stops the run with `already holds another model`. Start one task per market. A market takes about three hours.
+
+```bash
+output() { aws cloudformation describe-stacks --region us-east-1 --stack-name SportsLabProd --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+network="awsvpcConfiguration={subnets=[$(output PublicSubnetIds)],securityGroups=[$(output FargateSecurityGroupId)],assignPublicIp=ENABLED}"
+experiment=<new-experiment-id>
+for market in pts reb ast fg3m stl blk pr pa ra pra; do
+  aws ecs run-task --region us-east-1 --cluster sports-lab --launch-type FARGATE \
+    --task-definition sports-lab-train --started-by "$experiment" --network-configuration "$network" \
+    --overrides '{"containerOverrides":[{"name":"train","command":["python","-m","dispatcher.train_job","--experiment-id","'"$experiment"'","--markets","'"$market"'"]}]}' \
+    --query "tasks[0].taskArn" --output text
+done
+```
+
+3. Read the result in `/ecs/sports-lab-snapshot`, in the log streams that start with `train/`. A finished run prints `gate`, `candidates registered=` and `returns` lines. A failed run emails `sports-lab-alerts`. The model stays a candidate either way.
+
+```bash
+aws logs tail /ecs/sports-lab-snapshot --region us-east-1 --since 12h --log-stream-name-prefix train/
+```
+
+4. Promote one version on the production task. That image is the one that will load the model, so it refuses a model it cannot use.
+
+```bash
+version="$experiment:pts:holdout"
+aws ecs run-task --region us-east-1 --cluster sports-lab --launch-type FARGATE \
+  --task-definition sports-lab-snapshot --started-by promote --network-configuration "$network" \
+  --overrides '{"containerOverrides":[{"name":"snapshot","command":["python","-m","dispatcher.train_job","--promote-version","'"$version"'"]}]}' \
+  --query "tasks[0].taskArn" --output text
+```
+
 ## A model was trained on another feature version
 
 A pre-game task that stops with `was trained on feature version 1, but this code builds version 2` has a live model that does not match the deployed code. Odds are still recorded. No predictions are written for that run. `--promote-version` refuses the same models.
 
 `FEATURE_VERSION` in `packages/features/src/features/contract.py` goes up when a change gives different feature values. To release such a change:
 
-1. Train every market on the new code. Keep the result as candidates.
+1. Merge the change to `dev` and train every market on it, as above. The result stays a candidate.
 2. Deploy between the last tip of the day and the next 12h point. A game keeps the model version of its first prediction, so a game that already has one cannot be scored by the new code.
-3. Promote each new version with `python -m dispatcher.train_job --promote-version <version>`, run on the new image.
+3. Promote each new version on the `sports-lab-snapshot` task, as above.
 
 To go back, deploy the previous code first. Then roll the models back as below.
 

@@ -15,7 +15,7 @@ from aws_cdk import assertions
 
 RDS_SECRET_NAME = "sports-lab/rds/credentials"
 BDL_SECRET_NAME = "sports-lab/bdl-api-key"
-GITHUB_SUB = "repo:eason034056@129682160/sports-lab@1492295245:ref:refs/heads/master"
+GITHUB_REPOSITORY = "repo:eason034056@129682160/sports-lab@1492295245:"
 LATEST_PATHS = ("/data/v1/public/latest/*", "/data/v1/public/slates/*")
 GAMES_PATH = "/data/v1/public/games/*"
 DATA_PATH = "/data/v1/*"
@@ -433,9 +433,9 @@ def test_deploy_role_star_is_only_the_ecr_auth_token(template: assertions.Templa
         trust = json.dumps(trust_doc)
         assert '"Action": "*"' not in trust
         if "token.actions.githubusercontent.com" in trust:
-            assert GITHUB_SUB in trust
+            assert GITHUB_REPOSITORY in trust
         else:
-            assert GITHUB_SUB not in trust
+            assert GITHUB_REPOSITORY not in trust
             statement = trust_doc["Statement"][0]
             assert "Service" in statement["Principal"]
         for policy in resource["Properties"].get("Policies", []) or []:

@@ -218,6 +218,12 @@ def test_the_workflow_builds_dev_by_hand_with_the_role_the_stack_creates(
     assert build["tags"].splitlines() == [f"{image}:latest", image + ":${{ github.sha }}"]
 
 
+def test_the_image_carries_the_commit_it_was_built_from() -> None:
+    """A build argument that no ``ARG`` names is dropped with only a warning."""
+    lines = (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    assert lines.index("ARG CODE_SHA=local") < lines.index("ENV CODE_SHA=${CODE_SHA}")
+
+
 def test_every_action_in_the_workflow_is_the_one_the_deploy_pins() -> None:
     deploy = WORKFLOW.with_name("deploy.yml").read_text(encoding="utf-8")
     lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
