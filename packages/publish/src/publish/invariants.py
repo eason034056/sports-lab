@@ -13,7 +13,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -30,6 +30,7 @@ from publish.schema import PublishSchemaError, validate_gate
 DEFAULT_TIMEOUT = 15.0
 MAX_UNIQUE_PLAYERS_PER_GAME = 60
 PUBLIC_PREFIX = "data/v1/public"
+L10_FIELDS = ("l10_hits", "l10_pushes", "l10_n")
 NBA_TEAM_SET = set(NBA_TEAMS)
 INVARIANT_ORDER = ("SPO-210", "SPO-211", "SPO-212", "SPO-213", "SPO-214")
 INVARIANT_NAMES = {
@@ -348,8 +349,7 @@ def _check_active_roster(snapshot: Snapshot) -> list[str]:
             continue
         if not _log_has_games(document):
             continue
-        names = _log_player_names(document)
-        if player in names:
+        if _player_games(logs, team, player) is not None:
             continue
         if prop.get("line") is None:
             failures.append(
@@ -395,6 +395,8 @@ def _check_l10_season_window(snapshot: Snapshot) -> list[str]:
     if not isinstance(props, list):
         failures.append("latest/slate.json props must be a list")
         return failures
+    if _is_from_another_season(slate, logs):
+        return failures
     for prop in props:
         if not isinstance(prop, Mapping):
             continue
@@ -403,9 +405,7 @@ def _check_l10_season_window(snapshot: Snapshot) -> list[str]:
         l10_n = prop.get("l10_n")
         if not isinstance(team, str) or not isinstance(player, str) or not isinstance(l10_n, int):
             continue
-        document = logs.get(team)
-        played = 0 if document is None else _played_count(document, player)
-        allowed = min(10, played)
+        allowed = min(10, len(_played(_player_games(logs, team, player) or [])))
         if l10_n > allowed:
             failures.append(
                 f"{player} ({team}) slate l10_n={l10_n} exceeds {allowed} current-season games"
@@ -447,6 +447,12 @@ def _check_slate_gamelog_l10(snapshot: Snapshot) -> list[str]:
     if not isinstance(props, list):
         failures.append("latest/slate.json props must be a list")
         return failures
+    slate_day = _parse_date(slate.get("date_et"))
+    if slate_day is None:
+        failures.append("latest/slate.json date_et is not a calendar date")
+        return failures
+    if _is_from_another_season(slate, logs):
+        return failures
     for prop in props:
         if not isinstance(prop, Mapping):
             continue
@@ -455,26 +461,55 @@ def _check_slate_gamelog_l10(snapshot: Snapshot) -> list[str]:
         market = prop.get("market")
         if not isinstance(team, str) or not isinstance(player, str) or not isinstance(market, str):
             continue
-        document = logs.get(team)
-        if document is None:
-            continue
-        games = _player_games(document, player)
+        games = _player_games(logs, team, player)
         if games is None:
             continue
         line = prop.get("line")
-        scored = form_at_line(
-            [{"minutes": game.get("minutes", 0), "stats": game.get("stats", {})} for game in games],
-            market,
-            None if line is None else float(line),
-            as_of=str(prop.get("as_of") or ""),
+        possible = _possible_l10(games, market, None if line is None else float(line), slate_day)
+        shown = {name: prop.get(name) for name in L10_FIELDS}
+        if shown in possible:
+            continue
+        failures.extend(
+            f"{player} ({team}) {market} {name} slate={shown[name]} gamelog={possible[0][name]}"
+            for name in L10_FIELDS
+            if shown[name] != possible[0][name]
         )
-        for field_name in ("l10_hits", "l10_pushes", "l10_n"):
-            if prop.get(field_name) != scored[field_name]:
-                failures.append(
-                    f"{player} ({team}) {market} {field_name} slate={prop.get(field_name)} "
-                    f"gamelog={scored[field_name]}"
-                )
     return failures
+
+
+def _possible_l10(
+    games: Sequence[Mapping[str, Any]],
+    market: str,
+    line: float | None,
+    slate_day: date,
+) -> list[dict[str, int]]:
+    """Return each L10 the slate may show. The one the log gives now comes first.
+
+    The slate is frozen when a prediction is made, and the log keeps moving.
+    Games on the slate's day or later are never in it. Last night's game can
+    be stored or corrected after the prediction, so the slate may lack it or
+    count an earlier value. Every older game has to match.
+    """
+    before = [game for game in games if str(game.get("date_et")) < slate_day.isoformat()]
+    current = _l10(before, market, line)
+    last_night = (slate_day - timedelta(days=1)).isoformat()
+    older = [game for game in before if game.get("date_et") != last_night]
+    if len(older) == len(before):
+        return [current]
+    center = 0.0 if line is None else line
+    earlier_values = [
+        {"minutes": 1, "stats": {market: value}} for value in (center - 1, center, center + 1)
+    ]
+    return [
+        current,
+        _l10(older, market, line),
+        *(_l10([earlier, *older], market, line) for earlier in earlier_values),
+    ]
+
+
+def _l10(games: Sequence[Mapping[str, Any]], market: str, line: float | None) -> dict[str, int]:
+    scored = form_at_line([dict(game) for game in _played(games)], market, line, as_of="")
+    return {name: scored[name] for name in L10_FIELDS}
 
 
 def _check_gate_source(snapshot: Snapshot) -> list[str]:
@@ -550,18 +585,40 @@ def _log_has_games(document: Mapping[str, Any]) -> bool:
     return False
 
 
-def _log_player_names(document: Mapping[str, Any]) -> set[str]:
-    names: set[str] = set()
-    players = document.get("players")
-    if not isinstance(players, list):
-        return names
-    for player in players:
-        if isinstance(player, Mapping) and isinstance(player.get("player"), str):
-            names.add(player["player"])
-    return names
+def _is_from_another_season(
+    slate: Mapping[str, Any],
+    logs: Mapping[str, Mapping[str, Any]],
+) -> bool:
+    """True in October, when the logs restart but the home page is still last June's."""
+    slate_day = _parse_date(slate.get("date_et"))
+    log_days = [_parse_date(document.get("through")) for document in logs.values()]
+    log_seasons = {season_label_for(day) for day in log_days if day is not None}
+    return (
+        slate_day is not None
+        and bool(log_seasons)
+        and season_label_for(slate_day) not in log_seasons
+    )
 
 
-def _player_games(document: Mapping[str, Any], name: str) -> list[dict[str, Any]] | None:
+def _player_games(
+    logs: Mapping[str, Mapping[str, Any]],
+    team: str,
+    name: str,
+) -> list[dict[str, Any]] | None:
+    """Find a player on the slate's club, then on the others.
+
+    A box score moves a traded player to the new club's log, while the slate
+    keeps the club from the time of the prediction.
+    """
+    own_club_first = sorted(logs, key=lambda club: club != team)
+    for club in own_club_first:
+        games = _games_in(logs[club], name)
+        if games is not None:
+            return games
+    return None
+
+
+def _games_in(document: Mapping[str, Any], name: str) -> list[dict[str, Any]] | None:
     players = document.get("players")
     if not isinstance(players, list):
         return None
@@ -574,11 +631,8 @@ def _player_games(document: Mapping[str, Any], name: str) -> list[dict[str, Any]
     return None
 
 
-def _played_count(document: Mapping[str, Any], name: str) -> int:
-    games = _player_games(document, name)
-    if not games:
-        return 0
-    return sum(1 for game in games if float(game.get("minutes") or 0) > 0)
+def _played(games: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [game for game in games if float(game.get("minutes") or 0) > 0]
 
 
 def _parse_date(value: object) -> date | None:

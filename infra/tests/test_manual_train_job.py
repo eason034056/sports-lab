@@ -13,7 +13,7 @@ from typing import Any
 from aws_cdk import assertions
 
 STACK_SOURCE = Path(__file__).resolve().parents[1] / "src" / "infra" / "stack.py"
-DEV_LAMBDA_ASSET_KEY = "e7ae5ff72ad8c52bcc7d3bedf0fdb486c0b73a499f9b60358beff606e8fed442.zip"
+DEV_LAMBDA_ASSET_KEY = "b36ba1c60107875037f49bf78a08074ada9adf7870ab03f19e4f049e3fe07b96.zip"
 DEV_EVENTBRIDGE_RULE_COUNT = 3
 STATEFUL_LOGICAL_IDS = (
     "Postgres9DC8BB04",

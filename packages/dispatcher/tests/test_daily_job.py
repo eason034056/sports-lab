@@ -142,13 +142,14 @@ def _env(**overrides: str) -> dict[str, str]:
         "SCHEDULE_BUCKET": "raw-bucket",
         "PUBLIC_DATA_BUCKET": "public-bucket",
         "MODELS_BUCKET": "models-bucket",
+        "SITE_URL": "https://site.test",
     }
     env.update(overrides)
     return env
 
 
-def test_happy_path_runs_all_four_stages(capsys: object) -> None:
-    """Schedule, yesterday boxes, settlement, and public publish run in order."""
+def test_happy_path_runs_every_stage(capsys: object) -> None:
+    """Schedule, yesterday boxes, settlement, publish, and the site check run in order."""
     from dispatcher.daily_job import run_from_environment
 
     calls: list[str] = []
@@ -169,6 +170,10 @@ def test_happy_path_runs_all_four_stages(capsys: object) -> None:
         calls.append("publish")
         return 12
 
+    def verify(site_url: str) -> bool:
+        calls.append(f"verify {site_url}")
+        return True
+
     conn = FakeConn(live_models=1, predictions=[{"game_id": 1}])
     code = run_from_environment(
         _env(),
@@ -180,9 +185,10 @@ def test_happy_path_runs_all_four_stages(capsys: object) -> None:
         ingest_boxes=ingest_boxes,
         settle=settle,
         publish=publish,
+        verify=verify,
     )
     assert code == 0
-    assert calls == ["schedule", "boxes", "settle", "publish"]
+    assert calls == ["schedule", "boxes", "settle", "publish", "verify https://site.test"]
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     text = captured.out + captured.err
     assert "schedule" in text.lower()
@@ -303,6 +309,7 @@ def test_zero_ungraded_predictions_is_a_safe_noop() -> None:
         ingest_boxes=ingest_boxes,
         settle=settle,
         publish=publish,
+        verify=lambda site_url: True,
     )
     assert code == 0
     assert "settle" in calls
@@ -375,6 +382,7 @@ def test_the_daily_job_uploads_only_game_logs(monkeypatch: pytest.MonkeyPatch) -
         sync_schedule=lambda conn, client, **kwargs: 1,
         ingest_boxes=lambda conn, client, **kwargs: {"inserted": 0},
         settle=lambda conn, **kwargs: 0,
+        verify=lambda site_url: True,
     )
     assert code == 0
     assert {str(call["Key"]) for call in s3.puts} == {
@@ -425,3 +433,87 @@ def test_non_precondition_publish_error_fails_the_job() -> None:
         publish=publish,
     )
     assert code != 0
+
+
+def _run_daily(
+    env: dict[str, str] | None = None,
+    *,
+    live_models: int = 1,
+    site_ok: bool = True,
+) -> int:
+    from dispatcher.daily_job import run_from_environment
+
+    return run_from_environment(
+        _env() if env is None else env,
+        conn=FakeConn(live_models=live_models),
+        client=FakeClient(),
+        s3=FakeS3(),
+        now=NOW,
+        sync_schedule=lambda conn, client, **kwargs: 1,
+        ingest_boxes=lambda conn, client, **kwargs: {"inserted": 1},
+        settle=lambda conn, **kwargs: 0,
+        publish=lambda conn, **kwargs: 30,
+        verify=lambda site_url: site_ok,
+    )
+
+
+def test_a_finished_run_ends_with_the_line_the_alarm_counts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dispatcher.daily_job import DAILY_OK
+
+    assert _run_daily() == 0
+    assert capsys.readouterr().out.splitlines()[-1] == DAILY_OK
+
+
+def test_a_site_that_disagrees_with_itself_fails_the_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dispatcher.daily_job import DAILY_OK
+
+    assert _run_daily(site_ok=False) == 1
+    assert DAILY_OK not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", ["PUBLIC_DATA_BUCKET", "SITE_URL", "live model"])
+def test_a_run_that_skipped_a_stage_does_not_report_success(
+    missing: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The silence alarm is what tells us that a run keeps skipping work."""
+    from dispatcher.daily_job import DAILY_OK
+
+    env = _env()
+    env.pop(missing, None)
+    assert _run_daily(env, live_models=0 if missing == "live model" else 1) == 0
+    output = capsys.readouterr().out
+    assert "skipped" in output
+    assert DAILY_OK not in output
+
+
+def _verify(results: list[int]) -> tuple[bool, list[Any]]:
+    from dispatcher.daily_job import verify_site
+
+    steps: list[Any] = []
+
+    def check(argv: list[str]) -> int:
+        steps.append(argv)
+        return results.pop(0)
+
+    return verify_site("https://site.test", check=check, sleep=steps.append), steps
+
+
+def test_the_site_check_waits_until_the_cache_has_expired() -> None:
+    passed, (waited, argv) = _verify([0])
+    assert passed is True
+    assert argv == ["--base-url", "https://site.test"]
+    assert waited > int(LATEST_GAMELOG_CACHE_CONTROL.partition("max-age=")[2])
+
+
+def test_a_mismatch_has_to_be_seen_twice() -> None:
+    """A pre-game task can replace the home page while the check is reading it."""
+    passed, steps = _verify([1, 0])
+    assert passed is True
+    assert len(steps) == 4
+    passed, _steps = _verify([1, 1])
+    assert passed is False

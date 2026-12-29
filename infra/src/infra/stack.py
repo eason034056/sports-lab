@@ -89,24 +89,11 @@ function handler(event) {
 CDK_QUALIFIER = "hnb659fds"
 ALERT_TOPIC_NAME = "sports-lab-alerts"
 PIPELINE_METRIC_NAMESPACE = "SportsLab/Pipelines"
-PIPELINE_FAILURE_METRICS = (
-    ("DailyIngestFailureAlarm", "DailyIngestFailures", "Daily ingest reported a failure."),
-    (
-        "SnapshotRecorderFailureAlarm",
-        "SnapshotRecorderFailures",
-        "Snapshot recorder reported a failure.",
-    ),
-    (
-        "PredictionPublishFailureAlarm",
-        "PredictionPublishFailures",
-        "Prediction publish reported a failure.",
-    ),
-    (
-        "WeeklyRetrainFailureAlarm",
-        "WeeklyRetrainFailures",
-        "Weekly retrain reported a failure.",
-    ),
-)
+DAILY_SILENCE_HOURS = 19
+"""The daily job runs at 06:45 and 13:45 UTC, so 17 hours without one is normal.
+
+Two more hours cover a slow run. One skipped run leaves a 24 hour gap.
+"""
 
 
 def alert_email(scope: Construct) -> str:
@@ -184,10 +171,12 @@ class SportsLabStack(Stack):
         repository = self._repository()
         bdl_secret = self._bdl_secret()
         alert_topic = self._alert_topic(email)
-        dispatcher, dispatch_rule, daily_rule, cluster = self._snapshot_dispatcher(
-            vpc, fargate_sg, buckets, repository, database, bdl_secret
+        dispatcher, dispatch_rule, daily_rule, cluster, snapshot_logs = self._snapshot_dispatcher(
+            vpc, fargate_sg, buckets, repository, database, bdl_secret, distribution
         )
-        self._pipeline_alerts(alert_topic, dispatcher, dispatch_rule, daily_rule, cluster)
+        self._pipeline_alerts(
+            alert_topic, dispatcher, dispatch_rule, daily_rule, cluster, snapshot_logs
+        )
         self._secrets_and_parameters(
             buckets, repository, distribution, email, bdl_secret, alert_topic
         )
@@ -640,7 +629,8 @@ class SportsLabStack(Stack):
         repository: ecr.Repository,
         database: rds.DatabaseInstance,
         bdl_secret: secretsmanager.CfnSecret,
-    ) -> tuple[lambda_.Function, events.Rule, events.Rule, ecs.Cluster]:
+        distribution: cloudfront.Distribution,
+    ) -> tuple[lambda_.Function, events.Rule, events.Rule, ecs.Cluster, logs.LogGroup]:
         """Schedule a VPC-free Lambda every 5 minutes and give it one Fargate task to start.
 
         The function has no VPC, so it does not need a NAT gateway to read S3
@@ -845,6 +835,7 @@ class SportsLabStack(Stack):
                 "SCHEDULE_BUCKET": raw.bucket_name,
                 "MODELS_BUCKET": models.bucket_name,
                 "PUBLIC_DATA_BUCKET": public_data.bucket_name,
+                "SITE_URL": f"https://{distribution.distribution_domain_name}",
             },
         )
         dispatcher_role = iam.Role(
@@ -972,7 +963,7 @@ class SportsLabStack(Stack):
             value=function.function_name,
             export_name="SportsLabProd-SnapshotDispatcherFunctionName",
         )
-        return function, rule, daily_rule, cluster
+        return function, rule, daily_rule, cluster, snapshot_logs
 
     def _alert_topic(self, email: str) -> sns.Topic:
         """Create the pipeline alert topic and subscribe the alert email address."""
@@ -1003,8 +994,9 @@ class SportsLabStack(Stack):
         dispatch_rule: events.Rule,
         daily_rule: events.Rule,
         cluster: ecs.Cluster,
+        snapshot_logs: logs.LogGroup,
     ) -> None:
-        """Alarm on dispatcher, schedule, recorder, and CLI pipeline failures."""
+        """Alarm on failures, and on work that should have happened and did not."""
         action = cloudwatch_actions.SnsAction(topic)
         self._alarm(
             "DispatcherErrorAlarm",
@@ -1042,18 +1034,46 @@ class SportsLabStack(Stack):
             "EventBridge failed to invoke the daily morning pipeline.",
             action,
         )
-        for construct_id, metric_name, description in PIPELINE_FAILURE_METRICS:
-            self._alarm(
-                construct_id,
-                cloudwatch.Metric(
-                    namespace=PIPELINE_METRIC_NAMESPACE,
-                    metric_name=metric_name,
-                    statistic="Sum",
-                    period=Duration.hours(1),
-                ),
-                description,
-                action,
-            )
+        self._alarm(
+            "MissedPointsAlarm",
+            cloudwatch.Metric(
+                namespace=PIPELINE_METRIC_NAMESPACE,
+                metric_name="MissedPoints",
+                statistic="Sum",
+                period=Duration.minutes(5),
+            ),
+            "A snapshot point was skipped. Its odds and predictions are lost.",
+            action,
+        )
+        self._silence_alarm(
+            "DispatcherSilenceAlarm",
+            dispatcher.metric_invocations(period=Duration.minutes(5), statistic="Sum"),
+            3,
+            "The snapshot dispatcher has not run for 15 minutes.",
+            action,
+        )
+        daily_success = logs.MetricFilter(
+            self,
+            "DailyJobSucceededFilter",
+            log_group=snapshot_logs,
+            filter_pattern=logs.FilterPattern.literal('"daily ok"'),
+            metric_namespace=PIPELINE_METRIC_NAMESPACE,
+            metric_name="DailyJobSucceeded",
+            metric_value="1",
+        )
+        hourly_successes = daily_success.metric(statistic="Sum", period=Duration.hours(1))
+        self._silence_alarm(
+            "DailyJobSilenceAlarm",
+            cloudwatch.MathExpression(
+                expression="FILL(successes, 0)",
+                using_metrics={"successes": hourly_successes},
+                period=Duration.hours(1),
+                label="Daily jobs that finished",
+            ),
+            DAILY_SILENCE_HOURS,
+            f"No daily job has finished for {DAILY_SILENCE_HOURS} hours.",
+            action,
+        )
         failure_rule = events.Rule(
             self,
             "SnapshotTaskFailure",
@@ -1090,6 +1110,27 @@ class SportsLabStack(Stack):
         )
         alarm.add_alarm_action(action)
         return alarm
+
+    def _silence_alarm(
+        self,
+        construct_id: str,
+        metric: cloudwatch.IMetric,
+        periods: int,
+        description: str,
+        action: cloudwatch_actions.SnsAction,
+    ) -> None:
+        """Create one alarm that emails after ``periods`` in a row with nothing, or no data."""
+        alarm = cloudwatch.Alarm(
+            self,
+            construct_id,
+            metric=metric,
+            threshold=1,
+            evaluation_periods=periods,
+            comparison_operator=cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.BREACHING,
+            alarm_description=description,
+        )
+        alarm.add_alarm_action(action)
 
 
 def create_app(context: dict[str, str] | None = None) -> App:
