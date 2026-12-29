@@ -13,6 +13,7 @@ from urllib.parse import quote_plus, urlsplit, urlunsplit
 import psycopg
 import pytest
 from db.migrate import upgrade
+from priced_slate import seed_priced_slate
 from psycopg.rows import dict_row
 
 
@@ -50,3 +51,10 @@ def conn() -> Iterator[object]:
         connection.rollback()
     with psycopg.connect(admin, autocommit=True) as connection:
         connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture
+def slate(conn: object) -> object:
+    """Three seasons of lines and prices for one player."""
+    seed_priced_slate(conn)
+    return conn

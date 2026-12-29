@@ -92,6 +92,7 @@ def test_train_job_is_excluded_from_the_lambda_asset() -> None:
             found_dispatcher = True
             assert "train_job.py" not in names
             assert "measure_edge.py" not in names
+            assert "prepare_data.py" not in names
             assert "daily_job.py" not in names
             assert "snapshot_task.py" not in names
             assert "pregame.py" not in names
@@ -104,6 +105,7 @@ def test_train_job_is_excluded_from_the_lambda_asset() -> None:
                 found_dispatcher = True
                 assert "train_job.py" not in names
                 assert "measure_edge.py" not in names
+                assert "prepare_data.py" not in names
     assert found_dispatcher
     res = _resources(_template())
     function = next(iter(_of_type(res, "AWS::Lambda::Function").values()))
