@@ -90,7 +90,9 @@ def score_roi(
         n_bets=len(profits),
         n_unpriced=n_unpriced,
         roi=fmean(profits) if profits else None,
-        ci_low=_ci_low(profits_by_date, seed),
+        ci_low=lower_bound(
+            [(sum(day), len(day)) for _, day in sorted(profits_by_date.items())], seed=seed
+        ),
         favorite_roi=fmean(favorite_profits) if favorite_profits else None,
     )
 
@@ -131,8 +133,11 @@ def _unit_profit(american: int) -> float:
     return float(1 / american_implied_probability(american) - 1)
 
 
-def _ci_low(profits_by_date: Mapping[object, Sequence[float]], seed: int) -> float | None:
-    days = [(sum(day), len(day)) for _, day in sorted(profits_by_date.items())]
+def lower_bound(days: Sequence[tuple[float, int]], *, seed: int = 0) -> float | None:
+    """Return the bootstrap lower bound of the return, resampling whole days.
+
+    Each day is its total profit and its number of bets.
+    """
     if len(days) < 2 or sum(count for _, count in days) < SMALL_SAMPLE:
         return None
     rng = random.Random(seed)

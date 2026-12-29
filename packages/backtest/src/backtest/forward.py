@@ -1,568 +1,229 @@
-"""Daily 2026-27 forward-test report of hit rate and closing line value.
+"""Grade the season's stored predictions, by model and by day.
 
-The 2025-26 exam stays in ``market_gate``. This report reads those stored
-pass/fail rows and scores 2026-27 with the same gate helpers: ``score_combo``,
-``score_clv``, ``closing_line``, and ``label_side``. It does not write
-``market_gate``, does not refit the holdout, and does not invent a missing
-line, prediction, or result.
+A prediction is a bet when it has a line, picks a side of it, the player
+played, and a book posted a price for both sides of that line. Every other
+prediction is counted under the first reason that rules it out. All rates are
+over the same bets, and the return is the one ``backtest.roi`` defines.
+
+The report is rebuilt from the database each time. A corrected box score or a
+run that failed needs no repair, and the same rows give the same report.
+
+Each prediction is reduced to a ``Tally`` as soon as it is graded. Tallies
+add up, so a day, a market, and a season are sums of the same small numbers,
+and only one market and snapshot point is in memory at a time.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import date
+from operator import add, attrgetter
 from typing import Any
 
-from db.constants import MARKETS, SNAPSHOT_POINTS
+from db.median import VendorQuote
 from features.contract import MARKET_COMPONENTS
-from features.rolling import mean
 
-from backtest.clv import closing_line, score_clv
-from backtest.gate import gate_combos, score_combo
-from backtest.report import _iso, _reject_site_output
-from backtest.rows import ScoredRow
+from backtest.clv import clv_for_pick
+from backtest.gate import gate_combos, label_side
+from backtest.lines import load_quotes_from_db
+from backtest.roi import lower_bound, mean_payout
 
-FORWARD_SEASON = "2026-27"
-SNAPSHOT_HOURS = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
-REPORT_NAME = "forward-test.json"
-EVIDENCE_NAME = "forward-test-evidence.json"
-HISTORY_NAME = "forward-test-history.json"
+_SEASON_SQL = """
+SELECT season
+FROM games
+WHERE game_date_et <= %(through)s
+ORDER BY tip_utc DESC
+LIMIT 1
+"""
+
+_PREDICTIONS_SQL = """
+SELECT ps.game_id, ps.player_id, ps.model_version, ps.prediction, ps.line,
+       g.game_date_et,
+       box.game_id IS NOT NULL AS played,
+       box.pts, box.reb, box.ast, box.fg3m, box.stl, box.blk,
+       (
+           SELECT close.line
+           FROM odds_median close
+           WHERE close.game_id = ps.game_id
+             AND close.player_id = ps.player_id
+             AND close.market = ps.market
+             AND close.tip_utc = ps.tip_utc
+             AND close.available_at < close.tip_utc
+           ORDER BY close.available_at DESC
+           LIMIT 1
+       ) AS close_line
+FROM prediction_snapshots ps
+JOIN games g ON g.game_id = ps.game_id AND g.tip_utc = ps.tip_utc
+LEFT JOIN player_game_stats box
+  ON box.game_id = ps.game_id
+ AND box.player_id = ps.player_id
+ AND box."min" > 0
+WHERE ps.market = %(market)s
+  AND ps.snapshot_point = %(snapshot_point)s
+  AND ps.status = 'active'
+  AND g.season = %(season)s
+  AND g.game_date_et <= %(through)s
+ORDER BY g.game_date_et, ps.game_id, ps.player_id
+"""
 
 
 @dataclass(frozen=True, slots=True)
-class ForwardInputs:
-    """Loaded 2026-27 rows plus the missing-data counts for one ``as_of``."""
+class Tally:
+    """Counts and sums over graded predictions. Two tallies add up to one."""
 
-    as_of: datetime
-    games: tuple[dict[str, Any], ...]
-    predictions: tuple[dict[str, Any], ...]
-    medians: tuple[dict[str, Any], ...]
-    stats: tuple[dict[str, Any], ...]
-    missing: dict[str, Any]
+    predictions: int = 0
+    no_line: int = 0
+    no_side: int = 0
+    no_result: int = 0
+    unpriced: int = 0
+    bets: int = 0
+    wins: int = 0
+    losses: int = 0
+    profit: float = 0.0
+    favorite_profit: float = 0.0
+    clv: float = 0.0
+    error: float = 0.0
+    line_error: float = 0.0
 
-
-def load_latest_market_gate(conn: Any) -> dict[tuple[str, str], dict[str, Any]]:
-    """Return the newest ``market_gate`` row for each of the 40 cells."""
-    rows = conn.execute(
-        """
-        SELECT DISTINCT ON (market, snapshot_point)
-            market, snapshot_point, decided_at, passed, n,
-            hit_rate, ci_low, mae, naive_mae, evidence_uri
-        FROM market_gate
-        ORDER BY market, snapshot_point, decided_at DESC
-        """
-    ).fetchall()
-    return {(str(row["market"]), str(row["snapshot_point"])): dict(row) for row in rows}
+    def __add__(self, other: Tally) -> Tally:
+        return Tally(*map(add, _values(self), _values(other)))
 
 
-def load_forward_inputs(conn: Any, *, as_of: datetime) -> ForwardInputs:
-    """Read 2026-27 games, predictions, medians, and box scores visible at ``as_of``."""
-    as_of_utc = _require_aware(as_of)
-    games = [
-        dict(row)
-        for row in conn.execute(
-            """
-            SELECT game_id, season, tip_utc, game_date_et, available_at, status
-            FROM games
-            WHERE season = %(season)s
-            ORDER BY tip_utc, game_id
-            """,
-            {"season": FORWARD_SEASON},
-        ).fetchall()
-    ]
-    game_ids = [int(row["game_id"]) for row in games]
-    predictions = _load_predictions(conn, game_ids)
-    medians = _load_medians(conn, game_ids)
-    stats = _load_stats(conn)
-    missing = _missing_counts(
-        games=games,
-        predictions=predictions,
-        medians=medians,
-        stats=stats,
-        as_of=as_of_utc,
-        n_gate=0,
-    )
-    return ForwardInputs(
-        as_of=as_of_utc,
-        games=tuple(games),
-        predictions=tuple(predictions),
-        medians=tuple(medians),
-        stats=tuple(stats),
-        missing=missing,
-    )
+_values = attrgetter(*(field.name for field in fields(Tally)))
 
 
-def assemble_forward_rows(
-    inputs: ForwardInputs, *, as_of: datetime | None = None
-) -> tuple[ScoredRow, ...]:
-    """Join 2026-27 predictions to recorded lines, results, closes, and the last-10 naive."""
-    report_as_of = _require_aware(as_of) if as_of is not None else inputs.as_of
-    games = {int(row["game_id"]): row for row in inputs.games}
-    stats_by_key = {(int(row["game_id"]), int(row["player_id"])): row for row in inputs.stats}
-    pick_lines, closes = _line_maps(inputs.medians)
-    scored: list[ScoredRow] = []
-    for raw in inputs.predictions:
-        game = games.get(int(raw["game_id"]))
-        if game is None or str(game["season"]) != FORWARD_SEASON:
-            continue
-        if str(raw.get("status", "active")) != "active":
-            continue
-        tip = _as_utc(game["tip_utc"])
-        snap_as_of = _as_utc(raw["as_of"])
-        if snap_as_of >= tip:
-            continue
-        if snap_as_of > report_as_of:
-            continue
-        line = _pick_line(raw, pick_lines, snap_as_of, tip)
-        if line is None:
-            continue
-        actual = _actual_at(
-            stats_by_key.get((int(raw["game_id"]), int(raw["player_id"]))),
-            market=str(raw["market"]),
-            report_as_of=report_as_of,
-        )
-        if actual is None:
-            continue
-        close = closing_line(
-            closes.get((int(raw["game_id"]), int(raw["player_id"]), str(raw["market"])), {})
-        )
-        naive = _naive_mean(
-            inputs.stats,
-            player_id=int(raw["player_id"]),
-            market=str(raw["market"]),
-            game_id=int(raw["game_id"]),
-            tip=tip,
-            as_of=snap_as_of,
-        )
-        scored.append(
-            ScoredRow(
-                game_id=int(raw["game_id"]),
-                player_id=int(raw["player_id"]),
-                market=str(raw["market"]),
-                snapshot_point=str(raw["snapshot_point"]),
-                season=FORWARD_SEASON,
-                tip_utc=tip,
-                as_of=snap_as_of,
-                game_date_et=game["game_date_et"],
-                line=float(line),
-                actual=float(actual),
-                prediction=float(raw["prediction"]),
-                naive=float(naive),
-                close_line=close,
-            )
-        )
-    return tuple(scored)
+@dataclass(frozen=True, slots=True)
+class _Slice:
+    """The predictions that share one tally."""
+
+    model: str
+    day: date
+    market: str
+    snapshot_point: str
 
 
-def build_forward_report(
-    rows: Sequence[object],
-    market_gate: Mapping[tuple[str, str], Mapping[str, Any]],
-    *,
-    as_of: datetime,
-    missing: Mapping[str, Any],
-    seed: int = 0,
-) -> dict[str, Any]:
-    """Return the 40-cell forward report. Pass/fail comes from ``market_gate``."""
-    grouped: dict[tuple[str, str], list[object]] = {key: [] for key in gate_combos()}
-    for row in rows:
-        key = (str(row.market), str(row.snapshot_point))
-        if key not in grouped:
-            raise ValueError(f"unknown combo {key}")
-        grouped[key].append(row)
-    cells = []
-    missing_gate = 0
+def build_forward_report(conn: Any, *, through: date) -> dict[str, Any]:
+    """Return the results of the season that was on at ``through``, up to that day."""
+    season = _season(conn, through)
+    tallies: dict[_Slice, Tally] = defaultdict(Tally)
     for market, point in gate_combos():
-        combo_rows = grouped[(market, point)]
-        score = score_combo(combo_rows, seed=seed)
-        clv = score_clv(combo_rows)
-        stored = market_gate.get((market, point))
-        if stored is None:
-            missing_gate += 1
-            passed = None
-            gate_n = None
-            gate_hit_rate = None
-            gate_decided_at = None
-        else:
-            passed = bool(stored["passed"])
-            gate_n = int(stored["n"])
-            gate_hit_rate = stored["hit_rate"]
-            decided = stored["decided_at"]
-            gate_decided_at = _iso(decided) if isinstance(decided, datetime) else str(decided)
-        cells.append(
+        rows = conn.execute(
+            _PREDICTIONS_SQL,
+            {"market": market, "snapshot_point": point, "season": season, "through": through},
+        ).fetchall()
+        quotes = load_quotes_from_db(
+            conn,
+            market=market,
+            snapshot_point=point,
+            game_ids=sorted({row["game_id"] for row in rows}),
+        )
+        for row in rows:
+            model = str(row["model_version"]).partition(":")[0]
+            key = (row["game_id"], row["player_id"], market, point)
+            tallies[_Slice(model, row["game_date_et"], market, point)] += _grade(
+                row, MARKET_COMPONENTS[market], quotes.get(key, ())
+            )
+    models = {key.model for key in tallies}
+    return {
+        "season": season,
+        "through": through.isoformat(),
+        "models": [
+            _model_report(name, {key: tally for key, tally in tallies.items() if key.model == name})
+            for name in sorted(models)
+        ],
+    }
+
+
+def _season(conn: Any, through: date) -> str:
+    row = conn.execute(_SEASON_SQL, {"through": through}).fetchone()
+    if row is None:
+        raise ValueError(f"no game on or before {through.isoformat()}")
+    return str(row["season"])
+
+
+def _grade(
+    row: Mapping[str, Any], components: Sequence[str], quotes: Sequence[VendorQuote]
+) -> Tally:
+    if row["line"] is None:
+        return Tally(predictions=1, no_line=1)
+    line, prediction = float(row["line"]), float(row["prediction"])
+    side = label_side(prediction, line)
+    if side is None:
+        return Tally(predictions=1, no_side=1)
+    parts = [row[name] for name in components]
+    if not row["played"] or None in parts:
+        return Tally(predictions=1, no_result=1)
+    payout = mean_payout(quotes, line)
+    if payout is None:
+        return Tally(predictions=1, unpriced=1)
+    actual = float(sum(parts))
+    winner = label_side(actual, line)
+    return Tally(
+        predictions=1,
+        bets=1,
+        wins=int(winner == side),
+        losses=int(winner not in (side, None)),
+        profit=payout.profit(side, actual=actual, line=line),
+        favorite_profit=payout.favorite_profit(actual=actual, line=line),
+        clv=clv_for_pick(side, pick_line=line, close_line=float(row["close_line"])),
+        error=abs(prediction - actual),
+        line_error=abs(line - actual),
+    )
+
+
+def _model_report(name: str, tallies: Mapping[_Slice, Tally]) -> dict[str, Any]:
+    days = sorted({key.day for key in tallies})
+    played = {(key.market, key.snapshot_point) for key in tallies}
+    return {
+        "model": name,
+        "total": _score(tallies.items()),
+        "days": [
+            {
+                "date": day.isoformat(),
+                **_score(item for item in tallies.items() if item[0].day == day),
+            }
+            for day in days
+        ],
+        "cells": [
             {
                 "market": market,
                 "snapshot_point": point,
-                "passed": passed,
-                "gate_n": gate_n,
-                "gate_hit_rate": gate_hit_rate,
-                "gate_decided_at": gate_decided_at,
-                "n": int(score.n),
-                "n_decided": int(score.n_decided),
-                "n_push": int(score.n_push),
-                "n_equal_line": int(score.n_equal_line),
-                "hit_rate": score.hit_rate,
-                "ci_low": float(score.ci_low),
-                "mae": score.mae,
-                "naive_mae": score.naive_mae,
-                "mean_clv": clv.mean_clv,
-                "share_positive_clv": clv.share_positive,
-                "n_clv": int(clv.n_clv),
-                "n_missing_close": int(clv.n_missing_close),
+                **_score(
+                    item
+                    for item in tallies.items()
+                    if (item[0].market, item[0].snapshot_point) == (market, point)
+                ),
             }
-        )
-    missing_out = dict(missing)
-    missing_out["n_missing_market_gate"] = missing_gate
+            for market, point in gate_combos()
+            if (market, point) in played
+        ],
+    }
+
+
+def _score(tallies: Iterable[tuple[_Slice, Tally]]) -> dict[str, Any]:
+    by_day: dict[date, Tally] = defaultdict(Tally)
+    for key, tally in tallies:
+        by_day[key.day] += tally
+    total = sum(by_day.values(), Tally())
+    bound = lower_bound([(day.profit, day.bets) for _, day in sorted(by_day.items()) if day.bets])
     return {
-        "season": FORWARD_SEASON,
-        "as_of": _iso(as_of),
-        "sample": False,
-        "cells": cells,
-        "missing": missing_out,
+        "predictions": total.predictions,
+        "no_line": total.no_line,
+        "no_side": total.no_side,
+        "no_result": total.no_result,
+        "unpriced": total.unpriced,
+        "bets": total.bets,
+        "roi": _rate(total.profit, total.bets),
+        "roi_ci_low": None if bound is None else round(bound, 4),
+        "favorite_roi": _rate(total.favorite_profit, total.bets),
+        "hit_rate": _rate(total.wins, total.wins + total.losses),
+        "clv": _rate(total.clv, total.bets),
+        "mae": _rate(total.error, total.bets),
+        "line_mae": _rate(total.line_error, total.bets),
     }
 
 
-def refresh_forward_report(
-    conn: Any,
-    *,
-    output_dir: Path | str,
-    as_of: datetime,
-    seed: int = 0,
-) -> dict[str, str]:
-    """Rebuild the 2026-27 report for ``as_of`` and replace that day's history row."""
-    as_of_utc = _require_aware(as_of)
-    inputs = load_forward_inputs(conn, as_of=as_of_utc)
-    rows = assemble_forward_rows(inputs, as_of=as_of_utc)
-    gate = load_latest_market_gate(conn)
-    missing = dict(inputs.missing)
-    missing["n_missing_market_gate"] = sum(1 for key in gate_combos() if key not in gate)
-    report = build_forward_report(rows, gate, as_of=as_of_utc, missing=missing, seed=seed)
-    return write_forward_outputs(output_dir, report, as_of=as_of_utc)
-
-
-def write_forward_outputs(
-    output_dir: Path | str,
-    report: Mapping[str, Any],
-    *,
-    as_of: datetime,
-) -> dict[str, str]:
-    """Write the current report, evidence, and idempotent daily history."""
-    directory = Path(output_dir).resolve()
-    _reject_site_output(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    report_path = directory / REPORT_NAME
-    evidence_path = directory / EVIDENCE_NAME
-    history_path = directory / HISTORY_NAME
-    report_path.write_text(
-        json.dumps(report, indent=2, default=_json_default) + "\n", encoding="utf-8"
-    )
-    evidence = {
-        "season": FORWARD_SEASON,
-        "as_of": _iso(as_of),
-        "n_definition": "recommendations",
-        "prediction_equals_line": "excluded from recommendations and counted",
-        "push": "actual equals the line; left out of hit rate",
-        "ci_method": "date-clustered bootstrap ci_low from models.metrics, no Holm correction",
-        "close_definition": "latest available pre-tip median; 1h is the last snapshot",
-        "pass_fail": "stored market_gate decision for the same market and snapshot",
-        "missing": report["missing"],
-        "combos": list(report["cells"]),
-    }
-    evidence_path.write_text(
-        json.dumps(evidence, indent=2, default=_json_default) + "\n", encoding="utf-8"
-    )
-    history = _read_history(history_path)
-    day_key = as_of.astimezone(UTC).date().isoformat()
-    days = [day for day in history["days"] if day.get("as_of_date") != day_key]
-    days.append(
-        {
-            "as_of_date": day_key,
-            "as_of": _iso(as_of),
-            "cells": list(report["cells"]),
-            "missing": report["missing"],
-        }
-    )
-    days.sort(key=lambda day: str(day["as_of_date"]))
-    history_path.write_text(
-        json.dumps({"season": FORWARD_SEASON, "days": days}, indent=2, default=_json_default)
-        + "\n",
-        encoding="utf-8",
-    )
-    return {
-        "report_path": str(report_path),
-        "evidence_path": str(evidence_path),
-        "history_path": str(history_path),
-    }
-
-
-def _load_predictions(conn: Any, game_ids: Sequence[int]) -> list[dict[str, Any]]:
-    if not game_ids:
-        return []
-    rows = conn.execute(
-        """
-        SELECT game_id, player_id, market, snapshot_point, tip_utc, as_of,
-               prediction, line, status
-        FROM prediction_snapshots
-        WHERE game_id = ANY(%(game_ids)s)
-          AND status = 'active'
-        ORDER BY game_id, player_id, market, snapshot_point
-        """,
-        {"game_ids": list(game_ids)},
-    ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _load_medians(conn: Any, game_ids: Sequence[int]) -> list[dict[str, Any]]:
-    if not game_ids:
-        return []
-    rows = conn.execute(
-        """
-        SELECT game_id, player_id, market, snapshot_point, tip_utc, line, available_at
-        FROM odds_median
-        WHERE game_id = ANY(%(game_ids)s)
-          AND available_at < tip_utc
-        ORDER BY game_id, player_id, market, snapshot_point
-        """,
-        {"game_ids": list(game_ids)},
-    ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _load_stats(conn: Any) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
-        SELECT pgs.game_id, pgs.player_id, pgs.game_date_et, pgs."min" AS minutes,
-               pgs.pts, pgs.reb, pgs.ast, pgs.fg3m, pgs.stl, pgs.blk,
-               pgs.available_at, g.tip_utc, g.season, g.available_at AS game_available_at
-        FROM player_game_stats pgs
-        JOIN games g ON g.game_id = pgs.game_id
-        ORDER BY g.tip_utc, pgs.game_id, pgs.player_id
-        """
-    ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _missing_counts(
-    *,
-    games: Sequence[Mapping[str, Any]],
-    predictions: Sequence[Mapping[str, Any]],
-    medians: Sequence[Mapping[str, Any]],
-    stats: Sequence[Mapping[str, Any]],
-    as_of: datetime,
-    n_gate: int,
-) -> dict[str, Any]:
-    started = [game for game in games if _as_utc(game["tip_utc"]) <= as_of]
-    pred_keys = {
-        (
-            int(row["game_id"]),
-            int(row["player_id"]),
-            str(row["market"]),
-            str(row["snapshot_point"]),
-        )
-        for row in predictions
-    }
-    pick_lines, _closes = _line_maps(medians)
-    stats_by_key = {(int(row["game_id"]), int(row["player_id"])): row for row in stats}
-    n_missing_prediction = 0
-    n_missing_line = 0
-    n_missing_result = 0
-    visible_players: dict[int, set[int]] = {}
-    for row in stats:
-        if _as_utc(row["available_at"]) > as_of:
-            continue
-        visible_players.setdefault(int(row["game_id"]), set()).add(int(row["player_id"]))
-    for game in started:
-        game_id = int(game["game_id"])
-        tip = _as_utc(game["tip_utc"])
-        players = set(visible_players.get(game_id, ()))
-        for raw in predictions:
-            if int(raw["game_id"]) == game_id:
-                players.add(int(raw["player_id"]))
-        for player_id in sorted(players):
-            for market in MARKETS:
-                for point in SNAPSHOT_POINTS:
-                    snap_as_of = tip - timedelta(hours=SNAPSHOT_HOURS[point])
-                    if snap_as_of > as_of:
-                        continue
-                    key = (game_id, player_id, market, point)
-                    if key not in pred_keys:
-                        n_missing_prediction += 1
-                        continue
-    for raw in predictions:
-        game = next((item for item in games if int(item["game_id"]) == int(raw["game_id"])), None)
-        if game is None:
-            continue
-        tip = _as_utc(game["tip_utc"])
-        snap_as_of = _as_utc(raw["as_of"])
-        if snap_as_of > as_of or snap_as_of >= tip:
-            continue
-        line = _pick_line(raw, pick_lines, snap_as_of, tip)
-        if line is None:
-            n_missing_line += 1
-            continue
-        actual = _actual_at(
-            stats_by_key.get((int(raw["game_id"]), int(raw["player_id"]))),
-            market=str(raw["market"]),
-            report_as_of=as_of,
-        )
-        if actual is None:
-            n_missing_result += 1
-    parts = []
-    if not started:
-        parts.append("no 2026-27 games have tipped by this as_of")
-    if n_missing_prediction:
-        parts.append(f"predictions missing: {n_missing_prediction}")
-    if n_missing_line:
-        parts.append(f"recorded lines missing: {n_missing_line}")
-    if n_missing_result:
-        parts.append(f"results missing: {n_missing_result}")
-    if not parts:
-        parts.append("none")
-    return {
-        "n_games": len(started),
-        "n_missing_prediction": n_missing_prediction,
-        "n_missing_line": n_missing_line,
-        "n_missing_result": n_missing_result,
-        "n_missing_market_gate": n_gate,
-        "detail": "; ".join(parts),
-    }
-
-
-def _line_maps(
-    medians: Sequence[Mapping[str, Any]],
-) -> tuple[
-    dict[tuple[int, int, str, str], list[dict[str, Any]]],
-    dict[tuple[int, int, str], dict[str, float]],
-]:
-    by_snapshot: dict[tuple[int, int, str, str], list[dict[str, Any]]] = {}
-    closes: dict[tuple[int, int, str], dict[str, float]] = {}
-    for row in medians:
-        snap_key = (
-            int(row["game_id"]),
-            int(row["player_id"]),
-            str(row["market"]),
-            str(row["snapshot_point"]),
-        )
-        by_snapshot.setdefault(snap_key, []).append(dict(row))
-        close_key = (int(row["game_id"]), int(row["player_id"]), str(row["market"]))
-        closes.setdefault(close_key, {})[str(row["snapshot_point"])] = float(row["line"])
-    return by_snapshot, closes
-
-
-def _pick_line(
-    raw: Mapping[str, Any],
-    pick_lines: Mapping[tuple[int, int, str, str], Sequence[Mapping[str, Any]]],
-    snap_as_of: datetime,
-    tip: datetime,
-) -> float | None:
-    stored = raw.get("line")
-    if stored is not None:
-        return float(stored)
-    key = (
-        int(raw["game_id"]),
-        int(raw["player_id"]),
-        str(raw["market"]),
-        str(raw["snapshot_point"]),
-    )
-    visible = [
-        row
-        for row in pick_lines.get(key, ())
-        if _as_utc(row["available_at"]) <= snap_as_of and _as_utc(row["available_at"]) < tip
-    ]
-    if not visible:
-        return None
-    visible.sort(key=lambda row: _as_utc(row["available_at"]))
-    return float(visible[-1]["line"])
-
-
-def _actual_at(
-    stat: Mapping[str, Any] | None,
-    *,
-    market: str,
-    report_as_of: datetime | None,
-) -> float | None:
-    if stat is None:
-        return None
-    if report_as_of is not None and _as_utc(stat["available_at"]) > report_as_of:
-        return None
-    if float(stat["minutes"]) == 0.0:
-        return None
-    total = 0.0
-    for name in MARKET_COMPONENTS[market]:
-        value = stat[name]
-        if value is None:
-            return None
-        total += float(value)
-    return total
-
-
-def _naive_mean(
-    stats: Sequence[Mapping[str, Any]],
-    *,
-    player_id: int,
-    market: str,
-    game_id: int,
-    tip: datetime,
-    as_of: datetime,
-) -> float:
-    prior: list[tuple[datetime, int, float]] = []
-    components = MARKET_COMPONENTS[market]
-    for row in stats:
-        if int(row["player_id"]) != player_id:
-            continue
-        if int(row["game_id"]) == game_id:
-            continue
-        prior_tip = _as_utc(row["tip_utc"])
-        if not prior_tip < tip:
-            continue
-        if _as_utc(row["available_at"]) > as_of:
-            continue
-        if float(row["minutes"]) <= 0:
-            continue
-        total = 0.0
-        missing_component = False
-        for name in components:
-            value = row[name]
-            if value is None:
-                missing_component = True
-                break
-            total += float(value)
-        if missing_component:
-            continue
-        prior.append((prior_tip, int(row["game_id"]), total))
-    prior.sort()
-    return mean([value for _tip, _gid, value in prior], 10)
-
-
-def _read_history(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {"season": FORWARD_SEASON, "days": []}
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    days = payload.get("days") if isinstance(payload, dict) else None
-    if not isinstance(days, list):
-        return {"season": FORWARD_SEASON, "days": []}
-    return {"season": FORWARD_SEASON, "days": days}
-
-
-def _require_aware(value: datetime) -> datetime:
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("timestamps must be timezone-aware")
-    return value.astimezone(UTC)
-
-
-def _as_utc(value: object) -> datetime:
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            return value.replace(tzinfo=UTC)
-        return value.astimezone(UTC)
-    text = str(value).replace("Z", "+00:00")
-    parsed = datetime.fromisoformat(text)
-    return _as_utc(parsed)
-
-
-def _json_default(value: object) -> object:
-    if isinstance(value, datetime):
-        return _iso(value)
-    raise TypeError(f"cannot serialize {type(value)!r}")
+def _rate(amount: float, count: int) -> float | None:
+    return round(amount / count, 4) if count else None

@@ -750,6 +750,13 @@ class SportsLabStack(Stack):
         )
         task_role.add_to_policy(
             iam.PolicyStatement(
+                sid="WriteForwardReport",
+                actions=["s3:PutObject"],
+                resources=[raw.arn_for_objects("reports/forward-test/*")],
+            )
+        )
+        task_role.add_to_policy(
+            iam.PolicyStatement(
                 sid="ReadWriteInjuryReports",
                 actions=["s3:GetObject", "s3:PutObject"],
                 resources=[raw.arn_for_objects("nba/injury-reports/*")],

@@ -1,6 +1,6 @@
 """Least-privilege RawBucket access for one-off sports-lab-snapshot Fargate runs.
 
-Daily ingest puts ``schedule.json``. Injury fetch puts PDFs under
+Daily ingest puts ``schedule.json`` and the forward report. Injury fetch puts PDFs under
 ``nba/injury-reports/``. Injury parse and backfill get those same keys.
 Odds import lists and gets ``odds-history-raw/`` and ``odds-history-delta/``.
 These checks synthesize SportsLabProd and read SnapshotTaskRole. They do not
@@ -18,6 +18,7 @@ INJURY_OBJECT_PREFIX = "nba/injury-reports/*"
 ODDS_RAW_OBJECT_PREFIX = "odds-history-raw/*"
 ODDS_DELTA_OBJECT_PREFIX = "odds-history-delta/*"
 CLAIMS_OBJECT_PREFIX = "claims/*"
+REPORT_OBJECT_PREFIX = "reports/forward-test/*"
 SCHEDULE_KEY = "schedule.json"
 # ListObjectsV2 Prefix is the s3:// URI path. Checklist URIs keep the trailing
 # slash; split_s3_uri also accepts the same path with the slash omitted.
@@ -183,6 +184,14 @@ def test_snapshot_task_role_can_read_and_write_injury_pdfs() -> None:
     assert INJURY_OBJECT_PREFIX in _suffixes_for_action(statements, "s3:PutObject", bucket_id)
 
 
+def test_snapshot_task_role_can_write_the_forward_report() -> None:
+    """The daily job rebuilds the whole report, so it never has to read the old one."""
+    res = _resources(_template())
+    bucket_id = _raw_bucket_id(res)
+    statements = _statements_for_role(res, _snapshot_task_role_id(res))
+    assert REPORT_OBJECT_PREFIX in _suffixes_for_action(statements, "s3:PutObject", bucket_id)
+
+
 def test_snapshot_task_role_can_read_odds_history_objects() -> None:
     """Odds import GetObject is limited to the two raw-bucket history prefixes."""
     res = _resources(_template())
@@ -248,6 +257,7 @@ def test_snapshot_task_role_raw_access_stays_least_privilege() -> None:
         SCHEDULE_KEY,
         CLAIMS_OBJECT_PREFIX,
         INJURY_OBJECT_PREFIX,
+        REPORT_OBJECT_PREFIX,
     }
     assert _suffixes_for_action(statements, "s3:GetObject", bucket_id) <= allowed_get
     assert _suffixes_for_action(statements, "s3:PutObject", bucket_id) <= allowed_put
@@ -273,6 +283,7 @@ def test_snapshot_task_role_raw_access_stays_least_privilege() -> None:
                     INJURY_OBJECT_PREFIX,
                     ODDS_RAW_OBJECT_PREFIX,
                     ODDS_DELTA_OBJECT_PREFIX,
+                    REPORT_OBJECT_PREFIX,
                 }
         if "s3:ListBucket" in actions and any(
             _is_bucket_arn(resource, bucket_id) for resource in _as_list(statement.get("Resource"))

@@ -1,461 +1,168 @@
-"""2026-27 forward-test report: gate definitions, missing data, and refresh."""
+"""Live results by model and day: what is a bet, and what each number means."""
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import date, timedelta
+from typing import Any
 
-from backtest.clv import closing_line
-from backtest.forward import (
-    FORWARD_SEASON,
-    assemble_forward_rows,
-    build_forward_report,
-    load_forward_inputs,
-    load_latest_market_gate,
-    refresh_forward_report,
-)
-from backtest.gate import GATE_CI_THRESHOLD, gate_combos, label_side, score_combo
-from db.constants import MARKETS, SNAPSHOT_POINTS
-from forward_seed import (
-    AS_OF_12H,
-    DECIDED_AT,
-    GAME_ID,
-    REPORT_AS_OF,
-    TIP,
-    seed_box,
-    seed_game,
-    seed_identity,
-    seed_market_gate,
-    seed_median,
-    seed_prediction,
-    seed_scored_pts_game,
-)
+import pytest
+from backtest.forward import build_forward_report
+from backtest.lines import load_quotes_from_db
+from backtest.roi import score_roi
+from forward_seed import FIRST_DAY, play, predict, seed_identity
 from helpers import scored_row
-from models.contract import BREAK_EVEN_HIT_RATE
 
-REPO = Path(__file__).resolve().parents[3]
-
-
-def _cell(report: dict, market: str, point: str) -> dict:
-    return next(
-        cell
-        for cell in report["cells"]
-        if cell["market"] == market and cell["snapshot_point"] == point
-    )
+WIN = 100 / 110
+NEXT_DAY = FIRST_DAY + timedelta(days=1)
 
 
-def test_forward_season_is_2026_27() -> None:
-    assert FORWARD_SEASON == "2026-27"
-
-
-def test_report_shows_all_forty_cells_including_failed_gate(conn: object, tmp_path: Path) -> None:
-    seed_scored_pts_game(conn)
-    seed_market_gate(conn, passed_pts_12h=False)
-    written = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    report = json.loads(Path(written["report_path"]).read_text(encoding="utf-8"))
-    assert report["season"] == "2026-27"
-    assert len(report["cells"]) == 40
-    keys = {(cell["market"], cell["snapshot_point"]) for cell in report["cells"]}
-    assert keys == set(gate_combos())
-    assert MARKETS == (
-        "pts",
-        "reb",
-        "ast",
-        "fg3m",
-        "stl",
-        "blk",
-        "pr",
-        "pa",
-        "ra",
-        "pra",
-    )
-    assert SNAPSHOT_POINTS == ("12h", "6h", "3h", "1h")
-    failed = _cell(report, "pts", "12h")
-    assert failed["passed"] is False
-    empty = _cell(report, "blk", "1h")
-    assert empty["passed"] is False
-    assert empty["n"] == 0
-    assert empty["hit_rate"] is None
-
-
-def test_pass_fail_matches_stored_market_gate(conn: object, tmp_path: Path) -> None:
-    seed_scored_pts_game(conn)
-    seed_market_gate(conn, passed_pts_12h=True)
-    written = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    report = json.loads(Path(written["report_path"]).read_text(encoding="utf-8"))
-    stored = load_latest_market_gate(conn)
-    assert len(stored) == 40
-    for cell in report["cells"]:
-        gate = stored[(cell["market"], cell["snapshot_point"])]
-        assert cell["passed"] is bool(gate["passed"])
-        assert cell["gate_n"] == int(gate["n"])
-        assert cell["gate_hit_rate"] == gate["hit_rate"]
-        assert cell["gate_decided_at"] == gate["decided_at"].astimezone(UTC).isoformat()
-    pts = _cell(report, "pts", "12h")
-    assert pts["passed"] is True
-    reb = _cell(report, "reb", "12h")
-    assert reb["passed"] is False
-
-
-def test_later_market_gate_decision_is_the_one_matched(conn: object, tmp_path: Path) -> None:
-    seed_scored_pts_game(conn)
-    seed_market_gate(conn, passed_pts_12h=False, decided_at=DECIDED_AT)
-    seed_market_gate(
-        conn,
-        passed_pts_12h=True,
-        decided_at=DECIDED_AT + timedelta(days=1),
-    )
-    written = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    report = json.loads(Path(written["report_path"]).read_text(encoding="utf-8"))
-    assert _cell(report, "pts", "12h")["passed"] is True
-
-
-def test_forward_hit_rate_uses_gate_definitions(conn: object) -> None:
+@pytest.fixture
+def db(conn: Any) -> Any:
     seed_identity(conn)
-    seed_market_gate(conn)
-    seed_game(conn, 10, datetime(2026, 11, 8, 0, 0, tzinfo=UTC))
-    seed_box(conn, 10, pts=20.0)
-    tips = [
-        datetime(2026, 11, 10, 0, 0, tzinfo=UTC),
-        datetime(2026, 11, 11, 0, 0, tzinfo=UTC),
-        datetime(2026, 11, 12, 0, 0, tzinfo=UTC),
-        datetime(2026, 11, 13, 0, 0, tzinfo=UTC),
+    return conn
+
+
+def report(conn: Any, through: date = NEXT_DAY) -> dict[str, Any]:
+    return build_forward_report(conn, through=through)
+
+
+def total(conn: Any) -> dict[str, Any]:
+    [model] = report(conn)["models"]
+    return model["total"]
+
+
+def test_a_win_pays_the_posted_price(db: Any) -> None:
+    predict(db, play(db, pts=30), prediction=28, line=27.5, odds=(-110, -130))
+    score = total(db)
+    assert (score["bets"], score["hit_rate"]) == (1, 1.0)
+    assert score["roi"] == pytest.approx(WIN, abs=1e-4)
+    assert score["favorite_roi"] == -1.0
+
+
+def test_a_loss_costs_the_stake_and_a_push_returns_it(db: Any) -> None:
+    game = play(db, pts=27)
+    predict(db, game, point="12h", prediction=28, line=26.5)
+    predict(db, game, point="6h", prediction=28, line=27.5)
+    predict(db, game, point="3h", prediction=28, line=27)
+    score = total(db)
+    assert (score["bets"], score["hit_rate"]) == (3, 0.5)
+    assert score["roi"] == pytest.approx((WIN - 1 + 0) / 3, abs=1e-4)
+
+
+def test_every_prediction_is_a_bet_or_has_one_reason_why_not(db: Any) -> None:
+    game = play(db)
+    predict(db, game, point="12h", line=None)
+    predict(db, game, point="6h", prediction=27, line=27)
+    predict(db, game, point="3h", odds=None)
+    predict(db, game, point="1h")
+    predict(db, play(db, NEXT_DAY, minutes=None))
+    score = total(db)
+    reasons = {name: score[name] for name in ("no_line", "no_side", "unpriced", "no_result")}
+    assert reasons == {"no_line": 1, "no_side": 1, "unpriced": 1, "no_result": 1}
+    assert score["bets"] == 1
+    assert score["predictions"] == 5
+
+
+def test_a_player_who_did_not_play_is_not_a_bet(db: Any) -> None:
+    """Books return the stake. A zero in the box score would count as a won under."""
+    predict(db, play(db, minutes=0, pts=0), prediction=20, line=27.5)
+    score = total(db)
+    assert (score["bets"], score["no_result"], score["roi"]) == (0, 1, None)
+
+
+def test_each_day_through_the_last_one_has_its_own_result(db: Any) -> None:
+    predict(db, play(db, pts=30))
+    predict(db, play(db, NEXT_DAY, pts=20))
+    predict(db, play(db, NEXT_DAY + timedelta(days=1), pts=20))
+    [model] = report(db, NEXT_DAY)["models"]
+    assert [(day["date"], day["bets"], day["roi"]) for day in model["days"]] == [
+        ("2026-12-26", 1, pytest.approx(WIN, abs=1e-4)),
+        ("2026-12-27", 1, -1.0),
     ]
-    actuals = [29.0, 27.5, 20.0, 20.0]
-    predictions = [28.0, 28.0, 27.5, 28.0]
-    for index, tip in enumerate(tips):
-        game_id = 20 + index
-        seed_game(conn, game_id, tip)
-        seed_box(conn, game_id, pts=actuals[index])
-        as_of = tip - timedelta(hours=12)
-        seed_median(
-            conn,
-            game_id=game_id,
-            snapshot_point="12h",
-            line=27.5,
-            tip=tip,
-            available_at=as_of,
+    assert model["total"]["bets"] == 2
+
+
+def test_models_are_reported_apart_and_their_markets_together(db: Any) -> None:
+    game = play(db, pts=30, reb=8)
+    predict(db, game, model="new", market="pts")
+    predict(db, game, model="new", market="reb", prediction=5, line=6.5)
+    predict(db, play(db, NEXT_DAY, pts=20), model="old", market="pts")
+    models = {model["model"]: model for model in report(db)["models"]}
+    assert {name: model["total"]["bets"] for name, model in models.items()} == {"new": 2, "old": 1}
+    assert models["old"]["total"]["roi"] == -1.0
+    assert [
+        (cell["market"], cell["snapshot_point"], cell["hit_rate"])
+        for cell in models["new"]["cells"]
+    ] == [("pts", "12h", 1.0), ("reb", "12h", 0.0)]
+
+
+def test_a_combined_market_is_graded_on_the_sum(db: Any) -> None:
+    predict(
+        db, play(db, pts=20, reb=8, ast=4), market="pra", prediction=33, line=31.5, odds=(100, 100)
+    )
+    assert total(db)["roi"] == 1.0
+
+
+def test_replaced_predictions_and_other_seasons_are_left_out(db: Any) -> None:
+    game = play(db)
+    predict(db, game, point="12h")
+    predict(db, game, point="6h", status="superseded")
+    predict(db, game, point="3h", tip=game.tip - timedelta(hours=1))
+    predict(db, play(db, date(2026, 4, 1), season="2025-26"))
+    play(db, date(2027, 10, 20), season="2027-28", minutes=None)
+    result = report(db)
+    assert result["season"] == "2026-27"
+    assert result["models"][0]["total"]["predictions"] == 1
+
+
+def test_errors_and_closing_value_are_measured_on_the_same_bets(db: Any) -> None:
+    game = play(db, pts=30)
+    predict(db, game, point="12h", prediction=28, line=26.5)
+    predict(db, game, point="3h", prediction=20, line=28.5)
+    predict(db, game, point="6h", prediction=99, line=27.5, odds=None)
+    predict(db, game, point="1h", market="reb", line=9.5, odds=None)
+    [early, close] = [cell for cell in report(db)["models"][0]["cells"] if cell["bets"]]
+    assert (early["mae"], early["line_mae"], early["clv"]) == (2.0, 3.5, 2.0)
+    assert (close["mae"], close["line_mae"], close["clv"]) == (10.0, 1.5, 0.0)
+
+
+def test_returns_match_the_backtest_on_the_same_bets(db: Any) -> None:
+    rows = []
+    for number in range(12):
+        actual = 20 + (number * 7) % 15
+        game = play(db, FIRST_DAY + timedelta(days=number), pts=actual)
+        prediction = 24 + (number * 5) % 9
+        predict(db, game, prediction, 27.5, odds=(-105 - 7 * number, -101 - 5 * number))
+        rows.append(
+            scored_row(
+                game_id=game.game_id,
+                game_date_et=game.day,
+                line=27.5,
+                actual=actual,
+                prediction=prediction,
+            )
         )
-        seed_prediction(
-            conn,
-            game_id=game_id,
-            snapshot_point="12h",
-            prediction=predictions[index],
-            line=27.5,
-            tip=tip,
-            as_of=as_of,
-        )
-    inputs = load_forward_inputs(conn, as_of=datetime(2026, 11, 14, 12, 0, tzinfo=UTC))
-    rows = assemble_forward_rows(inputs)
-    pts_rows = [row for row in rows if row.market == "pts" and row.snapshot_point == "12h"]
-    score = score_combo(pts_rows)
-    # prediction == line is not a recommendation; push stays out of hit rate.
-    assert label_side(27.5, 27.5) is None
-    assert score.n == 3
-    assert score.n_equal_line == 1
-    assert score.n_push == 1
-    assert score.n_decided == 2
-    assert score.hit_rate == 0.5
-    report = build_forward_report(
-        rows,
-        load_latest_market_gate(conn),
-        as_of=datetime(2026, 11, 14, 12, 0, tzinfo=UTC),
-        missing=inputs.missing,
+    quotes = load_quotes_from_db(
+        db, market="pts", snapshot_point="12h", game_ids=[row.game_id for row in rows]
     )
-    cell = _cell(report, "pts", "12h")
-    assert cell["n"] == score.n
-    assert cell["n_push"] == score.n_push
-    assert cell["n_equal_line"] == score.n_equal_line
-    assert cell["hit_rate"] == score.hit_rate
-    assert cell["ci_low"] == score.ci_low
-    assert GATE_CI_THRESHOLD == BREAK_EVEN_HIT_RATE
-    assert GATE_CI_THRESHOLD == 0.524
+    expected = score_roi(rows, quotes)
+    [model] = report(db, FIRST_DAY + timedelta(days=30))["models"]
+    assert expected.ci_low is not None
+    for score in (model["total"], model["cells"][0]):
+        assert score["bets"] == expected.n_bets
+        assert score["roi"] == pytest.approx(expected.roi, abs=1e-4)
+        assert score["roi_ci_low"] == pytest.approx(expected.ci_low, abs=1e-4)
+        assert score["favorite_roi"] == pytest.approx(expected.favorite_roi, abs=1e-4)
 
 
-def test_close_is_latest_pre_tip_median_and_1h_is_last(conn: object) -> None:
-    seed_scored_pts_game(conn, line_12h=27.5, line_1h=28.5, prediction=28.0, actual=29.0)
-    inputs = load_forward_inputs(conn, as_of=REPORT_AS_OF)
-    rows = assemble_forward_rows(inputs)
-    assert len(rows) == 1
-    assert rows[0].line == 27.5
-    assert rows[0].close_line == closing_line({"12h": 27.5, "1h": 28.5})
-    assert rows[0].close_line == 28.5
-    report = build_forward_report(
-        rows,
-        {},
-        as_of=REPORT_AS_OF,
-        missing=inputs.missing,
-    )
-    cell = _cell(report, "pts", "12h")
-    # Over pick: CLV = close - pick = 28.5 - 27.5
-    assert cell["n_clv"] == 1
-    assert cell["mean_clv"] == 1.0
-    assert cell["share_positive_clv"] == 1.0
-
-
-def test_snapshot_pick_does_not_use_a_later_line(conn: object) -> None:
-    seed_scored_pts_game(conn, line_12h=27.5, line_1h=30.5)
-    inputs = load_forward_inputs(conn, as_of=REPORT_AS_OF)
-    rows = assemble_forward_rows(inputs)
-    assert rows[0].line == 27.5
-    assert rows[0].as_of == AS_OF_12H
-    assert rows[0].close_line == 30.5
-
-
-def test_line_available_after_snapshot_as_of_is_not_the_pick(conn: object) -> None:
-    seed_identity(conn)
-    seed_game(conn, 10, datetime(2026, 11, 10, 0, 0, tzinfo=UTC))
-    seed_box(conn, 10, pts=20.0)
-    seed_game(conn, GAME_ID, TIP)
-    seed_box(conn, GAME_ID, pts=29.0)
-    seed_prediction(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        prediction=28.0,
-        line=None,
-        tip=TIP,
-        as_of=AS_OF_12H,
-    )
-    seed_median(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        line=27.5,
-        tip=TIP,
-        available_at=AS_OF_12H + timedelta(minutes=30),
-    )
-    inputs = load_forward_inputs(conn, as_of=REPORT_AS_OF)
-    rows = assemble_forward_rows(inputs)
-    assert rows == ()
-    assert inputs.missing["n_missing_line"] >= 1
-
-
-def test_2025_26_rows_stay_out_of_the_forward_report(conn: object) -> None:
-    seed_identity(conn)
-    seed_game(conn, 11, datetime(2025, 11, 12, 0, 0, tzinfo=UTC), season="2025-26")
-    seed_box(conn, 11, pts=29.0)
-    tip = datetime(2025, 11, 12, 0, 0, tzinfo=UTC)
-    seed_median(
-        conn,
-        game_id=11,
-        snapshot_point="12h",
-        line=27.5,
-        tip=tip,
-        available_at=tip - timedelta(hours=12),
-    )
-    seed_prediction(
-        conn,
-        game_id=11,
-        snapshot_point="12h",
-        prediction=28.0,
-        line=27.5,
-        tip=tip,
-        as_of=tip - timedelta(hours=12),
-    )
-    inputs = load_forward_inputs(conn, as_of=datetime(2026, 4, 1, 12, 0, tzinfo=UTC))
-    rows = assemble_forward_rows(inputs)
-    assert rows == ()
-    assert inputs.missing["n_games"] == 0
-
-
-def test_missing_result_is_reported_and_not_invented(conn: object, tmp_path: Path) -> None:
-    seed_identity(conn)
-    seed_game(conn, 10, datetime(2026, 11, 10, 0, 0, tzinfo=UTC))
-    seed_box(conn, 10, pts=20.0)
-    seed_game(conn, GAME_ID, TIP)
-    seed_median(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        line=27.5,
-        tip=TIP,
-        available_at=AS_OF_12H,
-    )
-    seed_prediction(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        prediction=28.0,
-        line=27.5,
-        tip=TIP,
-        as_of=AS_OF_12H,
-    )
-    written = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    report = json.loads(Path(written["report_path"]).read_text(encoding="utf-8"))
-    evidence = json.loads(Path(written["evidence_path"]).read_text(encoding="utf-8"))
-    assert _cell(report, "pts", "12h")["n"] == 0
-    assert _cell(report, "pts", "12h")["hit_rate"] is None
-    assert evidence["missing"]["n_missing_result"] >= 1
-    assert (
-        "result" in evidence["missing"]["detail"].lower() or evidence["missing"]["n_missing_result"]
-    )
-
-
-def test_missing_prediction_is_counted(conn: object) -> None:
-    seed_identity(conn)
-    seed_game(conn, GAME_ID, TIP)
-    seed_box(conn, GAME_ID, pts=29.0)
-    seed_median(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        line=27.5,
-        tip=TIP,
-        available_at=AS_OF_12H,
-    )
-    inputs = load_forward_inputs(conn, as_of=REPORT_AS_OF)
-    assert assemble_forward_rows(inputs) == ()
-    assert inputs.missing["n_missing_prediction"] >= 1
-
-
-def test_missing_market_gate_is_reported_not_invented(conn: object, tmp_path: Path) -> None:
-    seed_scored_pts_game(conn)
-    written = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    report = json.loads(Path(written["report_path"]).read_text(encoding="utf-8"))
-    evidence = json.loads(Path(written["evidence_path"]).read_text(encoding="utf-8"))
-    assert evidence["missing"]["n_missing_market_gate"] == 40
-    for cell in report["cells"]:
-        assert cell["passed"] is None
-        assert cell["gate_n"] is None
-
-
-def test_refresh_is_idempotent_and_later_day_does_not_duplicate(
-    conn: object, tmp_path: Path
-) -> None:
-    seed_scored_pts_game(conn)
-    seed_market_gate(conn)
-    first = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    second = refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    report_a = json.loads(Path(first["report_path"]).read_text(encoding="utf-8"))
-    report_b = json.loads(Path(second["report_path"]).read_text(encoding="utf-8"))
-    assert report_a["cells"] == report_b["cells"]
-    history = json.loads(Path(first["history_path"]).read_text(encoding="utf-8"))
-    assert len(history["days"]) == 1
-    assert len(history["days"][0]["cells"]) == 40
-    later = REPORT_AS_OF + timedelta(days=1)
-    third = refresh_forward_report(conn, output_dir=tmp_path, as_of=later)
-    history_later = json.loads(Path(third["history_path"]).read_text(encoding="utf-8"))
-    assert len(history_later["days"]) == 2
-    assert [day["as_of_date"] for day in history_later["days"]] == [
-        REPORT_AS_OF.date().isoformat(),
-        later.date().isoformat(),
-    ]
-    refresh_forward_report(conn, output_dir=tmp_path, as_of=later)
-    history_again = json.loads(Path(third["history_path"]).read_text(encoding="utf-8"))
-    assert len(history_again["days"]) == 2
-    current = json.loads(Path(third["report_path"]).read_text(encoding="utf-8"))
-    assert len(current["cells"]) == 40
-
-
-def test_refresh_does_not_write_market_gate_or_rerun_holdout(conn: object, tmp_path: Path) -> None:
-    seed_scored_pts_game(conn)
-    seed_market_gate(conn, passed_pts_12h=True)
-    before = conn.execute("SELECT count(*) AS n FROM market_gate").fetchone()
-    holdout_before = conn.execute(
-        "SELECT count(*) AS n FROM experiment_ledger WHERE split = 'holdout_test'"
-    ).fetchone()
-    refresh_forward_report(conn, output_dir=tmp_path, as_of=REPORT_AS_OF)
-    after = conn.execute("SELECT count(*) AS n FROM market_gate").fetchone()
-    holdout_after = conn.execute(
-        "SELECT count(*) AS n FROM experiment_ledger WHERE split = 'holdout_test'"
-    ).fetchone()
-    assert after["n"] == before["n"]
-    assert holdout_after["n"] == holdout_before["n"]
-    snapshot = conn.execute(
-        "SELECT prediction, status FROM prediction_snapshots WHERE game_id = %s",
-        (GAME_ID,),
-    ).fetchone()
-    assert snapshot["status"] == "active"
-    public = REPO / "apps" / "web" / "public" / "data" / "v1" / "public" / "gate.json"
-    assert not public.exists()
-
-
-def test_naive_uses_only_boxes_available_at_snapshot(conn: object) -> None:
-    seed_scored_pts_game(conn, prior_pts=26.0)
-    inputs = load_forward_inputs(conn, as_of=REPORT_AS_OF)
-    rows = assemble_forward_rows(inputs)
-    assert rows[0].naive == 26.0
-    # A box that arrives after the 12h snapshot must not move the naive mean.
-    conn.execute(
-        """
-        UPDATE player_game_stats
-        SET available_at = %s
-        WHERE game_id = 10
-        """,
-        (AS_OF_12H + timedelta(hours=1),),
-    )
-    later = assemble_forward_rows(load_forward_inputs(conn, as_of=REPORT_AS_OF))
-    assert later[0].naive == 0.0
-
-
-def test_combo_market_actual_is_the_sum_of_components(conn: object) -> None:
-    seed_identity(conn)
-    conn.execute(
-        """
-        INSERT INTO model_versions (
-            version, market, family, trained_through, code_sha, feature_hash,
-            metrics, s3_uri, status
-        ) VALUES (
-            'forward-pra', 'pra', 'lightgbm', DATE '2026-01-01', 'abc', 'def',
-            '{"mae": 1.0}'::jsonb, 's3://models/example', 'candidate'
-        )
-        """
-    )
-    seed_game(conn, 10, datetime(2026, 11, 10, 0, 0, tzinfo=UTC))
-    seed_box(conn, 10, pts=20.0, reb=5.0, ast=3.0)
-    seed_game(conn, GAME_ID, TIP)
-    seed_box(conn, GAME_ID, pts=29.0, reb=8.0, ast=4.0)
-    seed_median(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        line=38.5,
-        tip=TIP,
-        available_at=AS_OF_12H,
-        market="pra",
-    )
-    seed_prediction(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        prediction=40.0,
-        line=38.5,
-        tip=TIP,
-        as_of=AS_OF_12H,
-        market="pra",
-    )
-    rows = assemble_forward_rows(load_forward_inputs(conn, as_of=REPORT_AS_OF))
-    pra = [row for row in rows if row.market == "pra"]
-    assert len(pra) == 1
-    assert pra[0].actual == 41.0
-
-
-def test_future_game_after_report_as_of_is_not_scored(conn: object) -> None:
-    seed_scored_pts_game(conn)
-    early = TIP - timedelta(hours=2)
-    inputs = load_forward_inputs(conn, as_of=early)
-    assert assemble_forward_rows(inputs) == ()
-
-
-def test_score_combo_is_the_hit_rate_source() -> None:
-    rows = [
-        scored_row(
-            game_id=1,
-            season="2026-27",
-            prediction=12.0,
-            actual=12.0,
-            line=10.5,
-        ),
-        scored_row(
-            game_id=2,
-            season="2026-27",
-            prediction=12.0,
-            actual=10.5,
-            line=10.5,
-        ),
-    ]
-    score = score_combo(rows)
-    assert score.n_decided == 1
-    assert score.hit_rate == 1.0
+def test_a_rebuild_changes_only_the_day_whose_box_score_was_corrected(db: Any) -> None:
+    predict(db, play(db, pts=30))
+    second = play(db, NEXT_DAY, pts=30)
+    predict(db, second)
+    before = report(db)
+    assert json.dumps(report(db)) == json.dumps(before)
+    db.execute("UPDATE player_game_stats SET pts = 20 WHERE game_id = %s", (second.game_id,))
+    after = report(db)
+    assert after["models"][0]["days"][0] == before["models"][0]["days"][0]
+    assert after["models"][0]["days"][1]["roi"] == -1.0
