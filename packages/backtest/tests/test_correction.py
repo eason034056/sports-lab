@@ -142,5 +142,13 @@ def test_a_push_teaches_nothing() -> None:
     )
 
 
+def test_a_few_nights_are_too_few_to_learn_from() -> None:
+    props = [
+        replace(prop, game_date_et=date(2023, 11, 1 + index % 4))
+        for index, prop in enumerate(season(seed=20, props=1_000, tired_cost=TIRED_COST))
+    ]
+    assert fit_correction(props).n_trees == 0
+
+
 def test_too_few_props_give_no_correction() -> None:
     assert fit_correction(season(seed=19, props=50)) is None

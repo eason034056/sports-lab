@@ -112,6 +112,7 @@ def test_the_job_reports_what_a_learned_correction_adds(
     for recipe in ("mean", "median"):
         (whole,) = printed(out, "correction", recipe=recipe, region="all")
         assert whole["n"] == str(n_props)
+        assert whole["trees"] == "0"
         assert {"gain_error", "lead_over_weight_error", "bets", "price_only_bets"} <= set(whole)
         for point in SNAPSHOT_POINTS:
             (part,) = printed(out, "correction", recipe=recipe, region=point)

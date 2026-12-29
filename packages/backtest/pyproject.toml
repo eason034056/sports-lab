@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "db",
     "features",
+    "lightgbm>=4.0",
     "models",
     "numpy>=1.26",
     "odds-history",

@@ -69,6 +69,7 @@ def prop(
         best=best or paid,
         clean_injury_clock=clean_injury_clock,
         new_minutes_out=new_minutes_out,
+        features=zero_features(),
     )
 
 
