@@ -1,18 +1,16 @@
-"""Synthetic 2026-27 rows for the forward-test report. No live season data."""
+"""Synthetic rows of a live season. No real season data."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 TIP = datetime(2026, 11, 12, 0, 0, tzinfo=UTC)
-AS_OF_12H = TIP - timedelta(hours=12)
-REPORT_AS_OF = datetime(2026, 11, 13, 12, 0, tzinfo=UTC)
-DECIDED_AT = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
 PLAYER_ID = 101
 GAME_ID = 11
-PRIOR_GAME_ID = 10
-PRIOR_TIP = datetime(2026, 11, 10, 0, 0, tzinfo=UTC)
+FIRST_DAY = date(2026, 12, 26)
+HOURS = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
 
 
 def seed_identity(conn: Any) -> None:
@@ -28,115 +26,86 @@ def seed_identity(conn: Any) -> None:
         VALUES (101, 'Jayson', 'Tatum', 'Jayson Tatum', 1)
         """
     )
+
+
+def seed_game(conn: Any, game_id: int, tip: datetime, *, season: str = "2026-27") -> None:
+    conn.execute(
+        """
+        INSERT INTO games (
+            game_id, season, season_type, tip_utc, status,
+            home_team_id, away_team_id, available_at
+        ) VALUES (%s, %s, 'regular', %s, 'Final', 1, 2, %s)
+        """,
+        (game_id, season, tip, tip),
+    )
+
+
+@dataclass(frozen=True)
+class Game:
+    """One evening game on ``day``."""
+
+    game_id: int
+    day: date
+
+    @property
+    def tip(self) -> datetime:
+        return datetime(self.day.year, self.day.month, self.day.day, tzinfo=UTC) + timedelta(days=1)
+
+
+def play(
+    conn: Any,
+    day: date = FIRST_DAY,
+    *,
+    season: str = "2026-27",
+    minutes: float | None = 32.0,
+    pts: float = 30.0,
+    reb: float = 8.0,
+    ast: float = 4.0,
+) -> Game:
+    """Store one game. ``minutes=None`` stores no box score."""
+    game = Game(day.toordinal(), day)
+    seed_game(conn, game.game_id, game.tip, season=season)
+    if minutes is not None:
+        conn.execute(
+            """
+            INSERT INTO player_game_stats (
+                game_id, player_id, game_date_et, starter, "min",
+                pts, reb, ast, fg3m, stl, blk, available_at
+            ) VALUES (%s, %s, %s, true, %s, %s, %s, %s, 2, 1, 1, %s)
+            """,
+            (game.game_id, PLAYER_ID, day, minutes, pts, reb, ast, game.tip + timedelta(hours=7)),
+        )
+    return game
+
+
+def predict(
+    conn: Any,
+    game: Game,
+    prediction: float = 28.0,
+    line: float | None = 27.5,
+    *,
+    model: str = "new",
+    market: str = "pts",
+    point: str = "12h",
+    odds: tuple[int, int] | None = (-110, -110),
+    status: str = "active",
+    tip: datetime | None = None,
+) -> None:
+    """Store one prediction, with its median line and one book's prices when there is a line."""
+    tip = tip or game.tip
+    clock = tip - timedelta(hours=HOURS[point])
+    version = f"{model}:{market}:holdout"
     conn.execute(
         """
         INSERT INTO model_versions (
             version, market, family, trained_through, code_sha, feature_hash,
             metrics, s3_uri, status
         ) VALUES (
-            'forward-model', 'pts', 'lightgbm', DATE '2026-01-01', 'abc', 'def',
-            '{"mae": 1.0}'::jsonb, 's3://models/example', 'candidate'
-        )
-        """
-    )
-
-
-def seed_game(
-    conn: Any,
-    game_id: int,
-    tip: datetime,
-    *,
-    season: str = "2026-27",
-    status: str = "Final",
-) -> None:
-    conn.execute(
-        """
-        INSERT INTO games (
-            game_id, season, season_type, tip_utc, status,
-            home_team_id, away_team_id, available_at
-        ) VALUES (%s, %s, 'regular', %s, %s, 1, 2, %s)
+            %s, %s, 'lightgbm', '2026-01-01', 'abc', 'def', '{}', 's3://models/x', 'candidate'
+        ) ON CONFLICT DO NOTHING
         """,
-        (game_id, season, tip, status, tip),
+        (version, market),
     )
-
-
-def seed_box(
-    conn: Any,
-    game_id: int,
-    *,
-    pts: float | None,
-    minutes: float = 32.0,
-    available_at: datetime | None = None,
-    reb: float | None = 8.0,
-    ast: float | None = 4.0,
-    fg3m: float | None = 2.0,
-    stl: float | None = 1.0,
-    blk: float | None = 1.0,
-) -> None:
-    tip = conn.execute(
-        "SELECT tip_utc, game_date_et FROM games WHERE game_id = %s",
-        (game_id,),
-    ).fetchone()
-    stamp = available_at or (tip["tip_utc"] + timedelta(hours=3))
-    conn.execute(
-        """
-        INSERT INTO player_game_stats (
-            game_id, player_id, game_date_et, starter, "min",
-            pts, reb, ast, fg3m, stl, blk, available_at
-        ) VALUES (%s, %s, %s, true, %s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (
-            game_id,
-            PLAYER_ID,
-            tip["game_date_et"],
-            minutes,
-            pts,
-            reb,
-            ast,
-            fg3m,
-            stl,
-            blk,
-            stamp,
-        ),
-    )
-
-
-def seed_median(
-    conn: Any,
-    *,
-    game_id: int,
-    snapshot_point: str,
-    line: float,
-    tip: datetime,
-    available_at: datetime,
-    market: str = "pts",
-) -> None:
-    conn.execute(
-        """
-        INSERT INTO odds_median (
-            game_id, player_id, market, snapshot_point, tip_utc,
-            line, book_count, bdl_overlap_book_count, vendors, available_at
-        ) VALUES (%s, %s, %s, %s, %s, %s, 1, 1, ARRAY['DraftKings'], %s)
-        """,
-        (game_id, PLAYER_ID, market, snapshot_point, tip, line, available_at),
-    )
-
-
-def seed_prediction(
-    conn: Any,
-    *,
-    game_id: int,
-    snapshot_point: str,
-    prediction: float,
-    line: float | None,
-    tip: datetime,
-    as_of: datetime,
-    market: str = "pts",
-    status: str = "active",
-    model_version: str | None = None,
-) -> None:
-    edge = None if line is None else prediction - float(line)
-    version = model_version or ("forward-pra" if market == "pra" else "forward-model")
     conn.execute(
         """
         INSERT INTO prediction_snapshots (
@@ -145,91 +114,38 @@ def seed_prediction(
         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
-            game_id,
+            game.game_id,
             PLAYER_ID,
             market,
-            snapshot_point,
+            point,
             tip,
-            as_of,
+            clock,
             version,
             prediction,
             line,
-            edge,
+            None if line is None else prediction - line,
             status,
         ),
     )
-
-
-def seed_market_gate(
-    conn: Any,
-    *,
-    passed_pts_12h: bool = True,
-    decided_at: datetime = DECIDED_AT,
-) -> None:
-    from db.constants import MARKETS, SNAPSHOT_POINTS
-
-    for market in MARKETS:
-        for point in SNAPSHOT_POINTS:
-            passed = bool(passed_pts_12h and market == "pts" and point == "12h")
-            conn.execute(
-                """
-                INSERT INTO market_gate (
-                    market, snapshot_point, decided_at, passed, n,
-                    hit_rate, ci_low, mae, naive_mae, evidence_uri
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    market,
-                    point,
-                    decided_at,
-                    passed,
-                    500 if passed else 10,
-                    0.56 if passed else 0.40,
-                    0.53 if passed else 0.30,
-                    1.0,
-                    2.0,
-                    "file://gate-evidence.json",
-                ),
-            )
-
-
-def seed_scored_pts_game(
-    conn: Any,
-    *,
-    prediction: float = 28.0,
-    line_12h: float = 27.5,
-    line_1h: float = 28.5,
-    actual: float = 29.0,
-    prior_pts: float = 26.0,
-) -> None:
-    """One finished 2026-27 game with a prior box, 12h pick, and 1h close."""
-    seed_identity(conn)
-    seed_game(conn, PRIOR_GAME_ID, PRIOR_TIP, season="2026-27")
-    seed_box(conn, PRIOR_GAME_ID, pts=prior_pts, available_at=PRIOR_TIP + timedelta(hours=3))
-    seed_game(conn, GAME_ID, TIP, season="2026-27")
-    seed_box(conn, GAME_ID, pts=actual)
-    seed_median(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        line=line_12h,
-        tip=TIP,
-        available_at=AS_OF_12H,
+    if line is None:
+        return
+    conn.execute(
+        """
+        INSERT INTO odds_median (
+            game_id, player_id, market, snapshot_point, tip_utc,
+            line, book_count, bdl_overlap_book_count, vendors, available_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, 1, 1, ARRAY['draftkings'], %s)
+        """,
+        (game.game_id, PLAYER_ID, market, point, tip, line, clock),
     )
-    seed_median(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="1h",
-        line=line_1h,
-        tip=TIP,
-        available_at=TIP - timedelta(hours=1),
-    )
-    seed_prediction(
-        conn,
-        game_id=GAME_ID,
-        snapshot_point="12h",
-        prediction=prediction,
-        line=line_12h,
-        tip=TIP,
-        as_of=AS_OF_12H,
+    if odds is None:
+        return
+    conn.execute(
+        """
+        INSERT INTO prop_line_observations (
+            game_id, player_id, market, vendor, line, tip_utc, snapshot_point,
+            observed_at, over_odds, under_odds, market_type, available_at
+        ) VALUES (%s, %s, %s, 'draftkings', %s, %s, %s, %s, %s, %s, 'over_under', %s)
+        """,
+        (game.game_id, PLAYER_ID, market, line, tip, point, clock, *odds, clock),
     )
