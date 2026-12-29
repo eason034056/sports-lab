@@ -366,10 +366,7 @@ PREDICTION_FILES: dict[str, bytes] = {
     "data/v1/public/latest/games/7001/12h.json": b'{"game":"latest"}\n',
     "data/v1/public/slates/2026-01-16.json": b'{"slate":"day"}\n',
     "data/v1/public/games/7001/12h.json": b'{"game":"immutable"}\n',
-    "data/v1/public/games/7001/12h/v1.json": b'{"game":"versioned"}\n',
     "data/v1/public/gate.json": b'{"gate":1}\n',
-    "manifest.json": b'{"version":"v1"}\n',
-    "v/v1/public/games/7001/12h.json": b'{"game":"versioned"}\n',
 }
 
 
@@ -386,9 +383,8 @@ def _stub_publish_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
         output_dir: Path,
         *,
         now: datetime,
-        version: str | None = None,
     ) -> None:
-        del conn, now, version
+        del conn, now
         _write_prediction_tree(Path(output_dir))
 
     monkeypatch.setattr("publish.publish.publish_predictions", fake_publish_predictions)
@@ -439,7 +435,6 @@ def test_upload_tree_does_not_overwrite_immutable_game_objects(tmp_path: Path) -
     _write_prediction_tree(first)
     _write_prediction_tree(second)
     (second / "data/v1/public/games/7001/12h.json").write_bytes(b'{"game":"changed"}\n')
-    (second / "data/v1/public/games/7001/12h/v1.json").write_bytes(b'{"game":"changed-v"}\n')
     (second / "data/v1/public/latest/slate.json").write_bytes(b'{"slate":"updated"}\n')
     (second / "data/v1/public/slates/2026-01-16.json").write_bytes(b'{"slate":"updated"}\n')
     (second / "data/v1/public/gate.json").write_bytes(b'{"gate":2}\n')
@@ -462,13 +457,9 @@ def test_upload_tree_does_not_overwrite_immutable_game_objects(tmp_path: Path) -
 
     s3.puts.clear()
     second_count = _upload_tree(s3, "public-bucket", second)
-    skipped = {
-        "data/v1/public/games/7001/12h.json",
-        "data/v1/public/games/7001/12h/v1.json",
-    }
+    skipped = {"data/v1/public/games/7001/12h.json"}
     assert second_count == len(PREDICTION_FILES) - len(skipped)
     assert s3.objects["data/v1/public/games/7001/12h.json"] == b'{"game":"immutable"}\n'
-    assert s3.objects["data/v1/public/games/7001/12h/v1.json"] == b'{"game":"versioned"}\n'
     assert s3.objects["data/v1/public/latest/slate.json"] == b'{"slate":"updated"}\n'
     assert s3.objects["data/v1/public/slates/2026-01-16.json"] == b'{"slate":"updated"}\n'
     assert s3.objects["data/v1/public/gate.json"] == b'{"gate":2}\n'

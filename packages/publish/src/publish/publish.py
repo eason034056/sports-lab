@@ -1,9 +1,7 @@
-"""Write versioned prediction JSON, then swap the latest pointer.
+"""Write the public prediction JSON, with ``latest/slate.json`` last.
 
-Data files land under ``v/<version>/`` first. Public copies follow. The
-``latest/slate.json`` pointer and ``manifest.json`` are installed last. A
-failed daily check writes nothing. A version that is already live is refused
-so the current pointer cannot name a torn directory.
+Every file lands at the path CloudFront serves. A failed daily check writes
+nothing.
 """
 
 from __future__ import annotations
@@ -15,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from gamelog.paths import ensure_outside_repository
-from gamelog.publish import dumps, ensure_new_version, read_local_manifest
+from gamelog.publish import dumps
 from ingest.checks import run_checks
 
 from publish.build import Publication, build_publication
@@ -30,13 +28,6 @@ CONTENT_TYPE = "application/json"
 
 class DataCheckError(RuntimeError):
     """The daily data check failed. Latest must stay where it is."""
-
-
-def default_version(now: datetime) -> str:
-    """Return a version stamp that changes on every clock reading."""
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError("now must be timezone-aware")
-    return now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def check_payload(conn: Any, now: datetime) -> dict[str, Any]:
@@ -73,22 +64,21 @@ class LocalDirectoryTarget:
     def __init__(self, output_dir: Path) -> None:
         self.output_dir = Path(output_dir)
 
-    def publish(self, version: str, publication: Publication) -> None:
-        """Validate, write versioned files, then swap latest and the manifest."""
+    def publish(self, publication: Publication) -> None:
+        """Validate, write the dated and per-game files, then swap latest."""
         _validate(publication)
-        root = ensure_outside_repository(self.output_dir)
-        current = read_local_manifest(root / "manifest.json")
-        live = None if current is None else current.get("version")
-        ensure_new_version(live if isinstance(live, str) else None, version)
-        version_root = root / "v" / version
-        _write_tree(version_root, publication, version)
-        public_root = root / "data" / "v1"
-        _write_public_without_latest(public_root, publication, version)
-        _write_current_games(public_root / "public", publication)
+        root = ensure_outside_repository(self.output_dir) / "data" / "v1"
+        public = root / "public"
+        for date_et, slate in publication.slates.items():
+            _atomic_write(public / "slates" / f"{date_et}.json", dumps(slate))
+        for (game_id, point), document in publication.games.items():
+            text = dumps(document)
+            _write_immutable(public / "games" / game_id / f"{point}.json", text)
+            _atomic_write(public / "latest" / "games" / game_id / f"{point}.json", text)
         if publication.gate is not None:
-            _atomic_write(public_root / "public" / "gate.json", dumps(publication.gate))
-        _atomic_write(public_root / "public" / "latest" / "slate.json", dumps(publication.latest))
-        _atomic_write(root / "manifest.json", dumps(_manifest(version, publication)))
+            _atomic_write(public / "gate.json", dumps(publication.gate))
+        (root / "pro").mkdir(parents=True, exist_ok=True)
+        _atomic_write(public / "latest" / "slate.json", dumps(publication.latest))
 
 
 def publish_predictions(
@@ -96,13 +86,11 @@ def publish_predictions(
     output_dir: Path,
     *,
     now: datetime,
-    version: str | None = None,
 ) -> Publication:
     """Check, build, and publish. A failed check leaves latest untouched."""
     run_daily_check(conn, now)
     publication = build_publication(conn, now=now)
-    stamp = version or default_version(now)
-    LocalDirectoryTarget(output_dir).publish(stamp, publication)
+    LocalDirectoryTarget(output_dir).publish(publication)
     return publication
 
 
@@ -116,37 +104,6 @@ def _validate(publication: Publication) -> None:
         validate_gate(publication.gate)
 
 
-def _write_tree(root: Path, publication: Publication, version: str) -> None:
-    public = root / "public"
-    for date_et, slate in publication.slates.items():
-        _atomic_write(public / "slates" / f"{date_et}.json", dumps(slate))
-    for (game_id, point), document in publication.games.items():
-        text = dumps(document)
-        _atomic_write(public / "games" / game_id / point / f"{version}.json", text)
-        _write_immutable(public / "games" / game_id / f"{point}.json", text)
-    _write_current_games(public, publication)
-    _atomic_write(public / "latest" / "slate.json", dumps(publication.latest))
-    (root / "pro").mkdir(parents=True, exist_ok=True)
-
-
-def _write_public_without_latest(public_root: Path, publication: Publication, version: str) -> None:
-    public = public_root / "public"
-    for date_et, slate in publication.slates.items():
-        _atomic_write(public / "slates" / f"{date_et}.json", dumps(slate))
-    for (game_id, point), document in publication.games.items():
-        text = dumps(document)
-        _atomic_write(public / "games" / game_id / point / f"{version}.json", text)
-        _write_immutable(public / "games" / game_id / f"{point}.json", text)
-    (public_root / "pro").mkdir(parents=True, exist_ok=True)
-    (public / "latest").mkdir(parents=True, exist_ok=True)
-
-
-def _write_current_games(public: Path, publication: Publication) -> None:
-    """Write the 60-second current game files. These URLs may change."""
-    for (game_id, point), document in publication.games.items():
-        _atomic_write(public / "latest" / "games" / game_id / f"{point}.json", dumps(document))
-
-
 def _write_immutable(path: Path, text: str) -> None:
     """Write ``path`` only when it does not already exist.
 
@@ -156,25 +113,6 @@ def _write_immutable(path: Path, text: str) -> None:
     if path.is_file():
         return
     _atomic_write(path, text)
-
-
-def _manifest(version: str, publication: Publication) -> dict[str, Any]:
-    return {
-        "version": version,
-        "date_et": publication.date_et,
-        "latest": "data/v1/public/latest/slate.json",
-        "slates": {
-            date_et: f"data/v1/public/slates/{date_et}.json" for date_et in publication.slates
-        },
-        "games": {
-            f"{game_id}/{point}": f"data/v1/public/latest/games/{game_id}/{point}.json"
-            for game_id, point in publication.games
-        },
-        "immutable_games": {
-            f"{game_id}/{point}": f"data/v1/public/games/{game_id}/{point}/{version}.json"
-            for game_id, point in publication.games
-        },
-    }
 
 
 def _atomic_write(path: Path, text: str) -> None:
