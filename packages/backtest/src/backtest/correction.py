@@ -150,8 +150,12 @@ def fit_correction(
     *,
     inputs: Inputs = current_inputs,
     markets: Collection[str] = MARKETS,
+    n_trees: int | None = None,
 ) -> Correction | None:
-    """Fit on every decided prop. ``None`` when there are too few to fit the price."""
+    """Fit on every decided prop. ``None`` when there are too few to fit the price.
+
+    Held-out dates choose the number of trees unless ``n_trees`` gives it.
+    """
     price = fit_price_only(props)
     if price is None:
         return None
@@ -159,7 +163,8 @@ def fit_correction(
     columns = inputs(decided, price.spreads)
     won = np.array([prop.winner == "over" for prop in decided])
     start = price.logits_over(decided)
-    n_trees = _trees_to_keep(columns, won, start, date_index(decided))
+    if n_trees is None:
+        n_trees = _trees_to_keep(columns, won, start, date_index(decided))
     trees = _grow(columns, won, start, n_trees) if n_trees else None
     return Correction(price, trees, inputs, np.isnan(columns).any(axis=0), frozenset(markets))
 

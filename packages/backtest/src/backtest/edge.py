@@ -93,6 +93,16 @@ class OverModel(Protocol):
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray: ...
 
 
+class KnownOver:
+    """Probabilities worked out once, so that every group of props reads the same ones."""
+
+    def __init__(self, props: Sequence[PricedProp], over: np.ndarray) -> None:
+        self._over = dict(zip((prop.key for prop in props), over.tolist(), strict=True))
+
+    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
+        return np.array([self._over[prop.key] for prop in props])
+
+
 @dataclass(frozen=True, slots=True)
 class PriceModel:
     """Fitted terms on top of the price. ``weight`` is ``None`` when the gap was left out."""
