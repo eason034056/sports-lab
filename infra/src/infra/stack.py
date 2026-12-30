@@ -226,6 +226,7 @@ class SportsLabStack(Stack):
         oidc_provider_arn = self._oidc_provider_arn()
         deploy_role = self._github_deploy_role(oidc_provider_arn, buckets, repository, distribution)
         self._training(oidc_provider_arn, buckets["models"], database, snapshot_logs)
+        self._experiments(oidc_provider_arn, buckets["models"])
         self._budget(email)
         self._outputs(
             deploy_role,
@@ -1083,6 +1084,22 @@ class SportsLabStack(Stack):
                 "MODELS_BUCKET": models.bucket_name,
                 "RDS_SECRET_ID": "sports-lab/rds/credentials",
             },
+        )
+
+    def _experiments(self, oidc_provider_arn: str, models: s3.Bucket) -> None:
+        """Let experiments on ``dev`` read the prepared data and reach nothing else in AWS."""
+        role = self._github_role(
+            "GitHubExperimentRole",
+            branch="dev",
+            description="Read prepared data for experiments in GitHub Actions on the dev branch.",
+            oidc_provider_arn=oidc_provider_arn,
+        )
+        role.add_to_policy(
+            iam.PolicyStatement(
+                sid="ReadPreparedData",
+                actions=["s3:GetObject"],
+                resources=[models.arn_for_objects("prepared/*")],
+            )
         )
 
     def _alert_topic(self, email: str) -> sns.Topic:

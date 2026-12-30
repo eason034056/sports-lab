@@ -198,6 +198,24 @@ def test_the_training_image_role_can_do_nothing_but_push(res: dict[str, Any]) ->
     assert set().union(*grants.values()) == {"sports-lab-train"}
 
 
+def test_an_experiment_can_only_read_the_prepared_data(res: dict[str, Any]) -> None:
+    role_id = _role(res, "GitHubExperimentRole")
+    assert _grants(res, role_id) == {"s3:GetObject": {"models/prepared/*"}}
+    assert "ManagedPolicyArns" not in res[role_id]["Properties"]
+
+
+def test_only_the_dev_branch_can_run_an_experiment(res: dict[str, Any]) -> None:
+    role_id = _role(res, "GitHubExperimentRole")
+    [trust] = res[role_id]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+    assert trust["Action"] == "sts:AssumeRoleWithWebIdentity"
+    assert trust["Condition"] == {
+        "StringEquals": {
+            "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+            "token.actions.githubusercontent.com:sub": f"{REPOSITORY}:ref:refs/heads/dev",
+        }
+    }
+
+
 def test_the_workflow_builds_dev_by_hand_with_the_role_the_stack_creates(
     res: dict[str, Any],
 ) -> None:
