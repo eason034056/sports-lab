@@ -667,3 +667,16 @@ def test_a_combination_with_the_other_markets_still_covers_all_ten() -> None:
     every = {item.name: item for item in run_experiments.tree_experiments(run_experiments.Found())}
     assert len(every["E6"].markets) == 7
     assert run_experiments.combination([every["E4"], every["E6"]]).markets == MARKETS
+
+
+@pytest.mark.parametrize(
+    ("combined", "region"), [(("E2", "E4"), "clean_injury_clock"), (("E4", "E5"), "all")]
+)
+def test_a_combination_is_ranked_on_a_clean_clock_only_when_it_holds_e2(
+    combined: tuple[str, ...], region: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only E8 is in the ranked level. Its parts stay at level 1.
+    levels = {**dict.fromkeys(combined, {1}), "E8": {1, 2}}
+    monkeypatch.setattr(run_experiments, "passes", lambda score: levels.get(score.name, set()))
+    (winner,) = printed(scored.__wrapped__(0.0), "winner")
+    assert (winner["experiment"], winner["region"]) == ("E8", region)
