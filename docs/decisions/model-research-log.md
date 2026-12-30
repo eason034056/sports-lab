@@ -167,18 +167,21 @@ Written before any of these models was fitted on real data. It uses only 2023-24
 
 | Name | Trees | Inputs | Target |
 |---|---|---|---|
-| `more_trees` | 400 slower ones | The same as now, without the three counts of past games | The stat |
+| `more_trees` | 400 new ones | The same as now, without the three counts of past games | The stat |
 | `history` | The same 400 | Also a long history | The stat |
-| `history_by_minute` | The same 400 | Also a long history | Minutes, and output per minute, multiplied |
+| `history_by_minute` | The same 400 | Also a long history | Minutes, and output per minute weighted by minutes, multiplied |
 | `both` | | | The average of the last two |
 
 - **Long history.** Minutes, output, and output per minute over all earlier games of the player in this market, in all seasons. An older game counts less: half as much after 15, 40, or 120 games. Only games at least two days earlier count. The number of these games is an input too, up to 82.
 - **No counts that never start again.** `player_games_played`, `team_games_played`, and `opp_games_played` count from the first stored season. They are the likely cause of the failure of E1, so no new model sees them. The current model keeps them. In the diagnosis of round 2 it hardly changed without them.
+- **The new trees.** They are not only more. They learn slower (0.03 against 0.1), are deeper (6 levels and 31 leaves against 4 and 16), need 200 rows in a leaf instead of 5, and each sees half of the rows and inputs. If `more_trees` wins, we know that this set is better, not which part of it.
 - **Settings.** They are in `packages/backtest/src/backtest/player_model.py`. They were chosen once and will not be tuned on 2023-24.
 - **Rule for registration.** A model may be registered when all of these are true:
   1. its lead over the current model has at least 2 errors in blocks
   2. its lead has at least 1 error in forward, and is above zero in mixed
   3. its lead in blocks is above zero with a clean injury clock
   4. its weight is above zero, so that the reason fits the sign
-- If more than one qualifies, we register at most two: the one with the largest lead in blocks, and the simplest one.
+- The lead is the one of the group `all`. The weight is the one on the line `weight`, fitted on all of 2023-24.
+- If one qualifies, we register it. If more qualify, we register exactly two: the one with the largest lead in blocks, and the simplest of the others. From simple to complex: `more_trees`, `history`, `history_by_minute`, `both`.
+- In blocks and mixed, the averages of a later prop can hold a result of a held-out date. This is true for the current model too. Forward does not have this problem.
 - If none qualifies, we may test another idea in 2023-24 before we register.

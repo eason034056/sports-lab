@@ -1,7 +1,7 @@
 """Stronger predictions of what a player will do, to test against the current ones.
 
 The current player model has 40 small trees on averages of the last 5 and 10 games
-and of the season. The models here have more trees, or see a long history, or both.
+and of the season. Every model here has more and deeper trees, and some also see a long history.
 
 The history weighs the games of a player by their age, over all seasons. It uses
 only games at least two days earlier, because the night before may still be
