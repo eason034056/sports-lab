@@ -194,7 +194,7 @@ def newly_out_minutes(rows: Iterable[LabeledRow]) -> dict[QuoteKey, float]:
             row = by_point.get(point)
             if row is None:
                 continue
-            now = _minutes_out(row)
+            now = minutes_out(row)
             known = earlier is not None and now is not None
             found[prop_key(row)] = max(0.0, now - earlier) if known else 0.0
             earlier = now
@@ -407,7 +407,8 @@ def _share(over_odds: int, under_odds: int) -> float:
     return float(over / (over + under))
 
 
-def _minutes_out(row: LabeledRow) -> float | None:
+def minutes_out(row: LabeledRow) -> float | None:
+    """Return the teammate minutes ruled out, or ``None`` without an injury report."""
     if not row.features["injury_report_available"]:
         return None
     return float(row.features["team_missing_min_out"])
