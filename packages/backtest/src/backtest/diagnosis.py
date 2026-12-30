@@ -5,6 +5,9 @@ every fifth date, as the choice of the number of trees does. ``blocks`` holds
 out one fifth of the season at a time. ``forward`` learns only from the parts
 before. A pattern that lasts a few weeks can help in ``mixed`` and hurt in the
 other two.
+
+``current_gap`` and ``current_side`` compare the line with the prediction of the
+current model, whichever recipe is scored.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 import numpy as np
 
 from backtest.edge import (
-    NEW_ABSENCE_MINUTES,
+    REGIONS,
     Estimate,
     KnownOver,
     OverModel,
@@ -108,12 +111,12 @@ def _groups(
             f"month:{month_of(prop)}",
             f"clock:{'clean' if prop.clean_injury_clock else 'late'}",
             f"price:{'even' if favorite < 0.52 else 'near' if favorite < 0.56 else 'far'}",
-            f"gap:{'small' if gap < 0.1 else 'medium' if gap < 0.3 else 'large'}",
-            f"side:{prop.side}",
+            f"current_gap:{'small' if gap < 0.1 else 'medium' if gap < 0.3 else 'large'}",
+            f"current_side:{prop.side}",
         ):
             found.setdefault(group, []).append(prop)
-        if prop.new_minutes_out >= NEW_ABSENCE_MINUTES:
-            found.setdefault("news:new_absence", []).append(prop)
+        if REGIONS["new_absence"](prop):
+            found.setdefault("new_absence", []).append(prop)
     return dict(sorted(found.items()))
 
 

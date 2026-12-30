@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from backtest.correction import fit_correction
 from backtest.diagnosis import SPLITS, diagnose, held_out, month_of
-from backtest.edge import fit_price_model, fit_price_only
+from backtest.edge import REGIONS, fit_price_model, fit_price_only
 from test_correction import season
 
 
@@ -85,7 +85,16 @@ def test_a_useful_gap_shows_up_in_its_own_market_only() -> None:
     assert gain["market:pts"] > 5
     assert gain["market:stl"] < 2
     kinds = {name.split(":")[0] for name in gain}
-    assert kinds >= {"all", "market", "point", "month", "clock", "price", "gap", "side"}
+    assert kinds >= {
+        "all",
+        "market",
+        "point",
+        "month",
+        "clock",
+        "price",
+        "current_gap",
+        "current_side",
+    }
 
 
 def test_the_bias_of_the_price_is_shown_for_each_part_of_the_season() -> None:
@@ -101,3 +110,13 @@ def test_the_bias_of_the_price_is_shown_for_each_part_of_the_season() -> None:
 def test_a_month_is_its_number() -> None:
     [prop] = season(seed=1, props=1)[:1]
     assert month_of(prop) == "2023-11"
+
+
+def test_new_absences_are_shown_only_where_no_later_news_can_leak_in() -> None:
+    props = [
+        replace(prop, new_minutes_out=25.0 if index % 2 else 0.0, clean_injury_clock=index % 3 == 0)
+        for index, prop in enumerate(season(seed=6, props=2_000))
+    ]
+    rows = [fields(line) for line in diagnose(props, {"current": fit_price_model})]
+    [row] = [r for r in rows if r.get("split") == "blocks" and r.get("group") == "new_absence"]
+    assert int(row["gain_n"]) == sum(map(REGIONS["new_absence"], props))

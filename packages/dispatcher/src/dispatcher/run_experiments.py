@@ -4,7 +4,7 @@ The list, the inputs, and the pass marks are locked in
 ``docs/decisions/model-experiments-2026-27.md``. Run
 ``python -m dispatcher.run_experiments --data-id <id>`` with one of these.
 
-``--trial`` shows whether everything can run, and no result. For each experiment
+``--trial`` shows whether everything can run, and no result of 2024-25. For each experiment
 it prints how many props there are, how many inputs are empty, the time, and the
 most memory the job has used so far. ``empty_share`` is the part of the props at
 each decision time for which E2 does not know the change in absences. ``offers``
@@ -109,7 +109,8 @@ PRICE_NAMES = ("line", "price", "hours")
 # True once the experiments of the current round are in ``model-research-log.md``.
 # Round 1 is scored. A trial of round 2 shows where the recipes win and lose in 2023-24.
 REGISTERED = False
-# What round 1 kept for its trees on every current input.
+# What round 1 kept for its trees on every current input. All of 2023-24 chose it,
+# so the diagnosis of the trees is a little too good.
 ROUND_ONE_TREES = 10
 
 
@@ -595,7 +596,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Try or score the locked experiments on prepared data.",
     )
     parser.add_argument("--data-id", required=True, help="The id given to prepare_data.")
-    parser.add_argument("--trial", action="store_true", help="Check inputs and cost only.")
+    parser.add_argument("--trial", action="store_true", help="Show no score of 2024-25.")
     parser.add_argument("--score", action="store_true", help="Run the locked list for real.")
     parser.add_argument(
         "--markets",
