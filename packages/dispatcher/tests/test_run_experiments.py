@@ -181,7 +181,7 @@ def test_the_trial_hands_only_drawn_results_to_the_score(
     monkeypatch.setattr(
         run_experiments,
         "score_lines",
-        lambda found, others: seen.append(found) or iter(["score x=1"]),
+        lambda found, others, **_: seen.append(found) or iter(["score x=1"]),
     )
     monkeypatch.setattr(
         run_experiments,
