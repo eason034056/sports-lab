@@ -29,7 +29,7 @@ from models.contract import LabeledRow
 from backtest.exam import HOLDOUT_SEASON
 from backtest.roi import QuoteKey
 
-_DATA_FILE = "data.npz"
+DATA_FILE = "data.npz"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
 
@@ -60,9 +60,17 @@ def save_prepared(store: Any, key: str, prepared: PreparedMarket) -> str:
     strangers = sorted(markets - {prepared.market})
     if strangers:
         raise ValueError(f"{prepared.market} data also holds {', '.join(strangers)}")
+    games = {row.game_id for row in prepared.rows}
+    strays = sorted({key[0] for key in (*prepared.lines, *prepared.quotes)} - games)
+    if strays:
+        raise ValueError(f"prices for games without rows: {strays[:5]}")
     buffer = BytesIO()
     np.savez_compressed(
         buffer,
+        market=np.array(prepared.market),
+        code_sha=np.array(prepared.code_sha),
+        read_on=np.array(prepared.read_on, dtype="datetime64[D]"),
+        feature_names=np.array(FEATURE_NAMES),
         **_row_columns(prepared.market, prepared.rows),
         **_key_columns("line", prepared.lines),
         line_value=np.array(list(prepared.lines.values()), dtype=np.float64),
@@ -71,14 +79,11 @@ def save_prepared(store: Any, key: str, prepared: PreparedMarket) -> str:
     payload = buffer.getvalue()
     manifest = {
         "schema_version": 1,
-        "market": prepared.market,
-        "code_sha": prepared.code_sha,
-        "read_on": prepared.read_on.isoformat(),
         "feature_version": FEATURE_VERSION,
-        "checksums": {_DATA_FILE: hashlib.sha256(payload).hexdigest()},
+        "checksums": {DATA_FILE: hashlib.sha256(payload).hexdigest()},
     }
     encoded = json.dumps(manifest, indent=2, sort_keys=True).encode()
-    return store.write_files(key, {_DATA_FILE: payload, "manifest.json": encoded})
+    return store.write_files(key, {DATA_FILE: payload, "manifest.json": encoded})
 
 
 def load_prepared(store: Any, uri: str) -> PreparedMarket:
@@ -89,28 +94,30 @@ def load_prepared(store: Any, uri: str) -> PreparedMarket:
     """
     try:
         files = store.read_files(uri)
+        manifest = json.loads(files["manifest.json"])
+        version, digest = manifest["feature_version"], manifest["checksums"][DATA_FILE]
+    except (KeyError, ValueError) as exc:
+        raise ArtifactIntegrityError(f"no usable manifest at {uri}: {exc}") from exc
     except Exception as exc:
         if not hasattr(exc, "response"):
             raise
-        raise OSError(f"cannot read {uri}: {exc}") from exc
-    try:
-        manifest = json.loads(files["manifest.json"])
-    except (KeyError, json.JSONDecodeError) as exc:
-        raise ArtifactIntegrityError(f"{uri} is missing or not valid JSON") from exc
-    if manifest.get("feature_version") != FEATURE_VERSION:
+        raise OSError(f"cannot read {uri} and its files: {exc}") from exc
+    if version != FEATURE_VERSION:
         raise FeatureVersionError(
-            f"{uri} was built with feature version {manifest.get('feature_version')}, "
+            f"{uri} was built with feature version {version}, "
             f"but this code builds version {FEATURE_VERSION}"
         )
-    payload = files.get(_DATA_FILE, b"")
-    if hashlib.sha256(payload).hexdigest() != manifest["checksums"][_DATA_FILE]:
-        raise ArtifactIntegrityError(f"checksum mismatch for {_DATA_FILE} of {uri}")
-    market = manifest["market"]
+    payload = files.get(DATA_FILE, b"")
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ArtifactIntegrityError(f"checksum mismatch for {DATA_FILE} of {uri}")
     with np.load(BytesIO(payload), allow_pickle=False) as data:
+        if tuple(data["feature_names"].tolist()) != FEATURE_NAMES:
+            raise FeatureVersionError(f"{uri} was built with other feature names")
+        market = data["market"].item()
         return PreparedMarket(
             market=market,
-            code_sha=manifest["code_sha"],
-            read_on=date.fromisoformat(manifest["read_on"]),
+            code_sha=data["code_sha"].item(),
+            read_on=data["read_on"].item(),
             rows=tuple(_rows(market, data)),
             lines=dict(zip(_keys("line", market, data), data["line_value"].tolist(), strict=True)),
             quotes=_quotes(market, data),

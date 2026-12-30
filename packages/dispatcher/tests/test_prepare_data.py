@@ -89,6 +89,35 @@ def test_a_used_id_is_refused_before_any_read(
     assert "first/pts" in capsys.readouterr().err
 
 
+def test_an_id_left_half_stored_is_refused_before_any_read(
+    slate: Any, s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert prepare_data.main(PTS, env=ENV, conn=slate, s3=s3) == 0
+    del s3.objects[(BUCKET, "prepared/first/pts/manifest.json")]
+    assert prepare_data.main(PTS, env=ENV, conn=object(), s3=s3) == 1
+    assert "first/pts" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("data_id", ["", "run#1", "run?1", "a/b", ".."])
+def test_an_id_that_cannot_be_read_back_is_refused(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], data_id: str
+) -> None:
+    argv = ["--data-id", data_id, "--markets", "pts"]
+    assert prepare_data.main(argv, env=ENV, conn=object(), s3=s3) == 1
+    assert "data-id" in capsys.readouterr().err
+
+
+def test_a_market_copied_to_another_name_is_refused(
+    slate: Any, s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert prepare_data.main(PTS, env=ENV, conn=slate, s3=s3) == 0
+    for (bucket, key), payload in list(s3.objects.items()):
+        s3.objects[(bucket, key.replace("/pts/", "/reb/"))] = payload
+    capsys.readouterr()
+    assert measure_edge.main(["--data-id", "first", "--markets", "reb"], env=ENV, s3=s3) == 1
+    assert "first/reb" in capsys.readouterr().err
+
+
 def test_a_run_without_a_bucket_is_refused_before_any_read(
     slate: Any, s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
 ) -> None:

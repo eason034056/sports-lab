@@ -125,6 +125,35 @@ def test_data_built_with_other_features_is_refused(
         load_prepared(store, uri)
 
 
+def test_data_with_features_in_another_order_is_refused(
+    store: LocalArtifactStore, prepared: PreparedMarket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = save_prepared(store, "first/pr", prepared)
+    monkeypatch.setattr("backtest.prepared.FEATURE_NAMES", FEATURE_NAMES[::-1])
+    with pytest.raises(FeatureVersionError):
+        load_prepared(store, uri)
+
+
+@pytest.mark.parametrize("text", ["{", "{}", '{"feature_version": 2, "checksums": {}}'])
+def test_a_broken_manifest_is_refused_by_name(
+    store: LocalArtifactStore, prepared: PreparedMarket, tmp_path: Path, text: str
+) -> None:
+    uri = save_prepared(store, "first/pr", prepared)
+    (path,) = tmp_path.rglob("manifest.json")
+    path.write_text(text)
+    with pytest.raises(ArtifactIntegrityError, match="first/pr"):
+        load_prepared(store, uri)
+
+
+@pytest.mark.parametrize("field", ["lines", "quotes"])
+def test_prices_of_a_game_without_rows_cannot_be_stored(
+    store: LocalArtifactStore, prepared: PreparedMarket, field: str
+) -> None:
+    prices = {**getattr(prepared, field), (99, 101, "pr", "1h"): 27.5 if field == "lines" else []}
+    with pytest.raises(ValueError, match="99"):
+        save_prepared(store, "first/pr", replace(prepared, **{field: prices}))
+
+
 @pytest.mark.parametrize("season", ["2025-26", "2026-27"])
 def test_an_exam_season_cannot_be_stored(
     store: LocalArtifactStore, prepared: PreparedMarket, tmp_path: Path, season: str

@@ -131,9 +131,15 @@ def _stored_reader(
     if not bucket:
         raise ValueError("MODELS_BUCKET is required to read prepared data")
     store = S3ArtifactStore(s3_client() if s3 is None else s3, bucket)
-    return lambda market: load_prepared(
-        store, f"s3://{bucket}/{prepared_key(data_id, market)}/manifest.json"
-    )
+
+    def read(market: str) -> PreparedMarket:
+        uri = f"s3://{bucket}/{prepared_key(data_id, market)}/manifest.json"
+        prepared = load_prepared(store, uri)
+        if prepared.market != market:
+            raise ValueError(f"{uri} holds {prepared.market}, not {market}")
+        return prepared
+
+    return read
 
 
 def _market_lines(

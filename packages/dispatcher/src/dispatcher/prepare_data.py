@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -21,7 +22,7 @@ from typing import Any
 
 from backtest.assemble import lines_from_medians
 from backtest.lines import load_lines_from_db, load_quotes_from_db
-from backtest.prepared import PreparedMarket, save_prepared
+from backtest.prepared import DATA_FILE, PreparedMarket, save_prepared
 from backtest.roi import QuoteKey
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from db.median import VendorQuote
@@ -106,6 +107,8 @@ def market_reader(
 
 def prepared_key(data_id: str, market: str) -> str:
     """Return the S3 key prefix of one stored market."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", data_id):
+        raise ValueError(f"data-id must be letters, digits, dots, dashes, not {data_id!r}")
     return f"prepared/{data_id}/{market}"
 
 
@@ -116,14 +119,15 @@ def s3_client() -> Any:
 
 
 def _require_unused(s3: Any, bucket: str, key: str) -> None:
-    try:
-        s3.get_object(Bucket=bucket, Key=f"{key}/manifest.json")
-    except Exception as exc:
-        response = getattr(exc, "response", {})
-        if response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
-            return
-        raise
-    raise FileExistsError(f"s3://{bucket}/{key} is already stored. Use a new --data-id.")
+    for name in ("manifest.json", DATA_FILE):
+        try:
+            s3.get_object(Bucket=bucket, Key=f"{key}/{name}")
+        except Exception as exc:
+            response = getattr(exc, "response", {})
+            if response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+                raise
+        else:
+            raise FileExistsError(f"s3://{bucket}/{key} is already in use. Use a new --data-id.")
 
 
 def _quotes(conn: Any, market: str, game_ids: Sequence[int]) -> dict[QuoteKey, list[VendorQuote]]:
