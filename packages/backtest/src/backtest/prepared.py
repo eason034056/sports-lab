@@ -89,12 +89,7 @@ def load_prepared(store: Any, uri: str) -> PreparedMarket:
     An S3 client raises its own error type. It becomes an ``OSError`` that
     names ``uri``.
     """
-    try:
-        files = store.read_files(uri)
-    except Exception as exc:
-        if not hasattr(exc, "response"):
-            raise
-        raise OSError(f"cannot read {uri}: {exc}") from exc
+    files = _read_files(store, uri)
     try:
         manifest = json.loads(files["manifest.json"])
     except (KeyError, json.JSONDecodeError) as exc:
@@ -119,6 +114,20 @@ def load_prepared(store: Any, uri: str) -> PreparedMarket:
             lines=dict(zip(_keys("line", market, data), data["line_value"].tolist(), strict=True)),
             quotes=_quotes(market, data),
         )
+
+
+def copy_prepared(source: Any, uri: str, target: Any, key: str) -> str:
+    """Copy one bundle unchanged into ``target`` and return its new manifest URI."""
+    return target.write_files(key, _read_files(source, uri))
+
+
+def _read_files(store: Any, uri: str) -> dict[str, bytes]:
+    try:
+        return store.read_files(uri)
+    except Exception as exc:
+        if not hasattr(exc, "response"):
+            raise
+        raise OSError(f"cannot read {uri}: {exc}") from exc
 
 
 def _row_columns(market: str, rows: Sequence[LabeledRow]) -> dict[str, np.ndarray]:
