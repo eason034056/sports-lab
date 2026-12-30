@@ -58,7 +58,7 @@ The agent may ask for a mock exam when one frozen recipe
 
 A recipe with no player model, such as E7, has no gain. It needs level 3 instead of levels 1 and 2, and its exam looks only at the return.
 
-The recipe is then fitted on 2023-24 and 2024-25 and scored once on 2025-26. It passes when its gain and its return at the best price are both above 2.5 errors, and its return is higher than that of the price alone.
+The recipe is then fitted on 2023-24 and 2024-25 and scored once on 2025-26. It passes when its gain and its return at the best price are both above 2.5 errors, and its return is higher than that of the price alone. All of these look at the recipe's main region, the same region as in its score on 2024-25.
 
 The agent gets back only pass or fail, the total gain, and the total return with their errors. It gets no breakdown, because a breakdown would turn the exam into practice data.
 
