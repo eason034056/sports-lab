@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -11,7 +12,7 @@ from functools import cache
 
 import numpy as np
 import pytest
-from backtest.correction import fit_correction
+from backtest.correction import fit_correction, with_price
 from backtest.edge import PricedProp, fit_price_model, gain_over, price_props, score_holdout
 from db.constants import SNAPSHOT_POINTS
 from db.median import VendorQuote
@@ -148,6 +149,55 @@ def test_a_few_nights_are_too_few_to_learn_from() -> None:
         for index, prop in enumerate(season(seed=20, props=1_000, tired_cost=TIRED_COST))
     ]
     assert fit_correction(props).n_trees == 0
+
+
+def only(name: str) -> Callable[[Sequence[PricedProp], Mapping[str, float]], np.ndarray]:
+    return with_price(lambda props, spreads: np.array([[prop.features[name]] for prop in props]))
+
+
+def test_it_learns_only_from_the_inputs_it_is_given() -> None:
+    first, second = season(seed=1, tired_cost=TIRED_COST), season(seed=2, tired_cost=TIRED_COST)
+    told = fit_correction(first, inputs=only("is_b2b"))
+    score = score_holdout(first, second, fit=lambda props: told)
+    assert score.gain.value > 3 * score.gain.error
+    assert fit_correction(first, inputs=only("is_home")).n_trees == 0
+
+
+def test_new_inputs_come_with_the_line_the_price_and_the_hours_but_no_prediction() -> None:
+    (prop,) = season(seed=1, props=1)[:1]
+    spreads = {prop.market: 4.0}
+    columns = only("is_b2b")([prop, replace(prop, prediction=99.0)], spreads)
+    price = math.log(prop.fair_over / (1 - prop.fair_over))
+    expected = [prop.features["is_b2b"], prop.line / 4.0, price, 12.0]
+    assert columns.tolist() == [pytest.approx(expected)] * 2
+
+
+def test_an_empty_input_is_allowed() -> None:
+    def half_empty(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+        return np.array(
+            [[prop.features["is_b2b"] if prop.market == "pts" else np.nan] for prop in props]
+        )
+
+    first, second = season(seed=1, tired_cost=TIRED_COST), season(seed=2, tired_cost=TIRED_COST)
+    correction = fit_correction(first, inputs=with_price(half_empty))
+    assert correction.n_trees > 0
+    assert np.isfinite(correction.probability_over(second)).all()
+
+
+def test_an_input_that_was_never_empty_in_the_fit_cannot_be_empty_later() -> None:
+    def tired(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+        return np.array([[prop.features["is_b2b"]] for prop in props])
+
+    first = season(seed=1, tired_cost=TIRED_COST)
+    unknown = dict(first[0].features) | {"is_b2b": math.nan}
+    later = [replace(first[0], features=unknown)]
+    for fitted_on in (first, season(seed=3)):
+        with pytest.raises(ValueError, match=r"never empty in the fit: \[0\]"):
+            fit_correction(fitted_on, inputs=with_price(tired)).probability_over(later)
+
+
+def test_a_prop_names_its_game_and_player() -> None:
+    assert season(seed=1, props=2)[4].key == (1, 101, "stl", "12h")
 
 
 def test_too_few_props_give_no_correction() -> None:
