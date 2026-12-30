@@ -20,7 +20,7 @@ def workflow() -> dict[Any, Any]:
 def test_it_runs_only_by_hand_on_dev_with_the_experiment_role(workflow: dict[Any, Any]) -> None:
     # PyYAML 1.1 reads the key ``on`` as True.
     assert list(workflow[True]) == ["workflow_dispatch"]
-    assert list(workflow[True]["workflow_dispatch"]["inputs"]) == ["data_id"]
+    assert list(workflow[True]["workflow_dispatch"]["inputs"]) == ["data_id", "mode"]
     assert workflow["permissions"] == {"id-token": "write", "contents": "read"}
     [job] = workflow["jobs"].values()
     assert job["if"] == "github.ref == 'refs/heads/dev'"
@@ -28,11 +28,18 @@ def test_it_runs_only_by_hand_on_dev_with_the_experiment_role(workflow: dict[Any
     assert role["role-to-assume"] == "arn:aws:iam::031976263011:role/GitHubExperimentRole"
 
 
-def test_it_can_only_do_a_trial(workflow: dict[Any, Any]) -> None:
+def test_it_does_a_trial_unless_a_score_is_chosen(workflow: dict[Any, Any]) -> None:
+    mode = workflow[True]["workflow_dispatch"]["inputs"]["mode"]
+    assert (mode["type"], mode["options"], mode["default"]) == (
+        "choice",
+        ["trial", "score"],
+        "trial",
+    )
     [job] = workflow["jobs"].values()
-    [command] = [step["run"] for step in job["steps"] if "dispatcher." in step.get("run", "")]
-    assert "dispatcher.run_experiments" in command
-    assert "--trial" in command
+    [step] = [step for step in job["steps"] if "dispatcher." in step.get("run", "")]
+    assert "dispatcher.run_experiments" in step["run"]
+    assert '"--$MODE"' in step["run"]
+    assert step["env"]["MODE"] == "${{ inputs.mode }}"
 
 
 def test_what_is_typed_in_never_becomes_part_of_a_command(workflow: dict[Any, Any]) -> None:

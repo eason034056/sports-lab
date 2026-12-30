@@ -7,6 +7,14 @@ on:
         description: The id of the prepared data
         required: true
         type: string
+      mode:
+        description: A trial shows no result. A score runs the locked list for real, once.
+        required: true
+        type: choice
+        options:
+          - trial
+          - score
+        default: trial
 
 concurrency:
   group: sports-lab-experiments
@@ -17,8 +25,8 @@ permissions:
   contents: read
 
 jobs:
-  trial:
-    name: trial
+  experiments:
+    name: experiments
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -45,10 +53,11 @@ jobs:
           role-to-assume: arn:aws:iam::031976263011:role/GitHubExperimentRole
           aws-region: us-east-1
 
-      - name: Try every experiment without printing a result
+      - name: Try or score every experiment
         env:
           DATA_ID: ${{ inputs.data_id }}
+          MODE: ${{ inputs.mode }}
           MODELS_BUCKET: ${{ vars.MODELS_BUCKET }}
           # Rows are predicted one by one. More threads only wait for each other.
           OMP_NUM_THREADS: "1"
-        run: uv run python -m dispatcher.run_experiments --data-id "$DATA_ID" --trial
+        run: uv run python -m dispatcher.run_experiments --data-id "$DATA_ID" "--$MODE"
