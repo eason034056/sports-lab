@@ -1,27 +1,28 @@
-"""Try the locked experiments on prepared data without revealing a result.
+"""Try or score the locked experiments on prepared data.
 
-Run ``python -m dispatcher.run_experiments --data-id <id> --trial``. The list,
-the inputs, and the pass marks are locked in
-``docs/decisions/model-experiments-2026-27.md``. Its fifth rule says that no
-score is read until every experiment has run, so this job can only do a trial.
-Scoring is added when all eight experiments are written.
+The list, the inputs, and the pass marks are locked in
+``docs/decisions/model-experiments-2026-27.md``. Run
+``python -m dispatcher.run_experiments --data-id <id>`` with one of these.
 
-A trial copies the prepared data to a temporary folder first, so a missing
-market stops the job before any training. For each experiment it prints how
-many props there are, how many inputs are empty, the time, and the most memory
-the job has used so far. A market without props in a season stops it.
+``--trial`` shows whether everything can run, and no result. For each experiment
+it prints how many props there are, how many inputs are empty, the time, and the
+most memory the job has used so far. ``empty_share`` is the part of the props at
+each decision time for which E2 does not know the change in absences. ``offers``
+counts the prices that E7 may bet on. E8 is tried with every input together.
 
-``empty_share`` is the part of the props at each decision time for which E2 does
-not know the absences. ``offers`` counts the prices that E7 may bet on.
-``not_tried`` names the experiments that this commit cannot run.
+Before a trial fits anything on the results, a coin flip per prop moves each one
+to the other side of the line, so the time of the fit says nothing about the
+real results. A real fit that keeps trees takes a little longer, because the
+trial usually keeps none. The player models still train on the real earlier
+seasons, as always.
 
-Before anything is fitted on the results, a coin flip per prop moves each one to
-the other side of the line, so the time of the fit says nothing about the real
-results. A real fit that keeps trees takes a little longer, because the trial
-usually keeps none. The player models still train on the real earlier seasons,
-as always.
+``--score`` runs the list for real, once. It fits on 2023-24, judges on 2024-25,
+and prints the scores, the levels, and the winner only after the last experiment
+has run. E8 joins the inputs of the experiments that pass level 1.
 
-The output is public. It holds totals only.
+Both copy the data of every market to a temporary folder first, so a missing one
+stops the job before any training. A market without props in a season stops it
+too. The output is public. It holds totals only.
 """
 
 from __future__ import annotations
@@ -32,9 +33,10 @@ import random
 import resource
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -49,13 +51,17 @@ from backtest.book_disagreement import (
 )
 from backtest.correction import (
     CURRENT_INPUT_NAMES,
+    Correction,
     Inputs,
+    combine_inputs,
     current_inputs,
     fit_correction,
     with_price,
 )
 from backtest.edge import (
+    Estimate,
     PricedProp,
+    clustered_mean,
     fit_price_model,
     fit_price_only,
     newly_out_minutes,
@@ -65,6 +71,14 @@ from backtest.edge import (
 from backtest.line_moves import MOVE_NAMES, Moves, line_moves, move_inputs
 from backtest.market_agreement import AGREEMENT_NAMES, SUMS, agreement_inputs, market_gaps
 from backtest.minutes_rate import predict_minutes_times_rate
+from backtest.pass_marks import (
+    CLEAN,
+    Score,
+    choose,
+    passes,
+    passes_comparison,
+    score_experiment,
+)
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
 from backtest.price_comparison import (
     PriceComparison,
@@ -75,6 +89,7 @@ from backtest.price_comparison import (
 )
 from backtest.roi import QuoteKey
 from db.constants import MARKETS, SNAPSHOT_POINTS
+from features.contract import FEATURE_NAMES
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import LabeledRow, require_market
 from models.history import SELECTION_LINE_SEASONS
@@ -84,17 +99,23 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 PRICE_NAMES = ("line", "price", "hours")
-NOT_TRIED = ("E8",)
 
 
 @dataclass(frozen=True, slots=True)
 class Experiment:
-    """One locked experiment that feeds its own inputs to the shared trees."""
+    """One locked experiment that feeds its own inputs to the shared trees.
+
+    ``region`` is where it is judged. ``new`` gives only the columns that no other
+    experiment has. E1 has none, because it is every input of the current model.
+    """
 
     name: str
     columns: tuple[str, ...]
     inputs: Inputs
     markets: tuple[str, ...] = MARKETS
+    region: str = "all"
+    new_names: tuple[str, ...] = ()
+    new: Inputs | None = None
 
 
 @dataclass(slots=True)
@@ -110,72 +131,171 @@ class Found:
     absences: dict[QuoteKey, float] = field(default_factory=dict)
     moves: dict[QuoteKey, Moves] = field(default_factory=dict)
     disagreements: dict[QuoteKey, Disagreement] = field(default_factory=dict)
+    # The date and profit of each E7 bet on the second season.
+    bets: dict[str, list[tuple[Hashable, float]]] = field(default_factory=dict)
+
+
+class _Known:
+    """Probabilities worked out once, so that every region reads the same ones."""
+
+    def __init__(self, props: Sequence[PricedProp], over: np.ndarray) -> None:
+        self._over = dict(zip((prop.key for prop in props), over.tolist(), strict=True))
+
+    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
+        return np.array([self._over[prop.key] for prop in props])
 
 
 def main(
     argv: list[str] | None = None, *, env: Mapping[str, str] | None = None, s3: Any = None
 ) -> int:
-    """Print the trial. Return 0 on success and 1 on refusal."""
+    """Print the trial or the scores. Return 0 on success and 1 on refusal."""
     args = _parser().parse_args(argv)
     env = os.environ if env is None else env
     try:
-        if not args.trial:
-            raise ValueError("only --trial is allowed until all eight experiments are written")
+        if args.trial == args.score:
+            raise ValueError("choose either --trial or --score")
         markets = tuple(require_market(item.strip()) for item in args.markets.split(","))
+        if len(set(markets)) != len(markets):
+            raise ValueError("a market is named twice")
+        if args.score and set(markets) != set(MARKETS):
+            raise ValueError("--score needs all ten markets")
         bucket = env.get("MODELS_BUCKET", "").strip()
         if not bucket:
             raise ValueError("MODELS_BUCKET is required to read prepared data")
         store = S3ArtifactStore(s3_client() if s3 is None else s3, bucket)
-        with TemporaryDirectory() as folder:
-            for line in _trial(store, LocalArtifactStore(Path(folder)), args.data_id, markets):
-                print(line, flush=True)
+        # The order decides how the days are split for the fit.
+        markets = tuple(sorted(markets, key=MARKETS.index))
+        prepared_key(args.data_id, markets[0])  # Refuses a bad id before it is printed.
+        print(f"run mode={'trial' if args.trial else 'score'} data_id={args.data_id}", flush=True)
+        found, clock = Found(), _Clock()
+        for line in _gather(store, args.data_id, markets, found, clock, made_up=args.trial):
+            print(line, flush=True)
+        # No score is shown until the last experiment has run.
+        for line in _trial(found, clock) if args.trial else list(score_lines(found)):
+            print(line, flush=True)
         return 0
     except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
 
-def _trial(
-    store: S3ArtifactStore, local: LocalArtifactStore, data_id: str, markets: Sequence[str]
-) -> Iterator[str]:
-    clock = _Clock()
-    copies: dict[str, str] = {}
-    with clock.step("read"):
-        for market in markets:
-            uri = f"s3://{store.bucket}/{prepared_key(data_id, market)}/manifest.json"
-            copies[market] = copy_prepared(store, uri, local, market)
-    yield clock.line("read")
-
-    found = Found()
-    for market in markets:
-        with clock.step("props"):
-            prepared = load_prepared(local, copies[market])
-        if prepared.market != market:
-            key = prepared_key(data_id, market)
-            raise ValueError(f"{key} holds {prepared.market}, not {market}")
-        yield from _add_market(prepared, found, clock)
-        del prepared
-    yield clock.line("props")
-    yield clock.line("E7")
-
+def _trial(found: Found, clock: _Clock) -> Iterator[str]:
     first, second = (found.props[season] for season in SELECTION_LINE_SEASONS)
     price = fit_price_only(first)
     spreads = {} if price is None else price.spreads
-    for experiment in tree_experiments(found):
+    single = tree_experiments(found)
+    # The scores decide what E8 combines. A trial takes the largest case.
+    for experiment in (*single, combination(single)):
         with clock.step(experiment.name):
             for season, props in found.props.items():
                 yield from _input_lines(experiment, season, props, spreads)
-            fitted = fit_correction(first, inputs=experiment.inputs, markets=experiment.markets)
-            if fitted is None:
-                raise ValueError(f"too few props to fit {experiment.name}")
-            fitted.probability_over(second)
+            _fit(experiment, first).probability_over(second)
         yield clock.line(experiment.name)
-
     with clock.step("E3"):
-        weighted = fit_price_model(_with_predictions(first, found.minutes_rate))
-        weighted.probability_over(_with_predictions(second, found.minutes_rate))
+        _fit_minutes_rate(found)
     yield clock.line("E3")
-    yield f"not_tried experiments={','.join(NOT_TRIED)}"
+
+
+def score_lines(found: Found) -> Iterator[str]:
+    """Fit every experiment on the first season and judge it on the second."""
+    first, second = (found.props[season] for season in SELECTION_LINE_SEASONS)
+    price_only, current = fit_price_only(first), fit_price_model(first)
+    if price_only is None or current is None:
+        raise ValueError("too few props to fit the price")
+    judge = partial(
+        score_experiment,
+        price_only=_Known(second, price_only.probability_over(second)),
+        current=_Known(second, current.probability_over(second)),
+        props=second,
+    )
+    single = tree_experiments(found)
+    models: dict[str, _Known] = {}
+    levels: dict[str, set[int]] = {}
+    n_inputs: dict[str, int] = {}
+
+    def score(name: str, model: _Known, about: str, region: str, markets: Sequence[str]):
+        found_score = judge(name, model=model, region=region, markets=markets)
+        models[name], levels[name] = model, passes(found_score)
+        yield from _score_text(found_score, about, levels[name])
+
+    for experiment in single:
+        fitted = _fit(experiment, first)
+        n_inputs[experiment.name] = len(experiment.columns)
+        yield from score(
+            experiment.name,
+            _Known(second, fitted.probability_over(second)),
+            f"inputs={len(experiment.columns)} trees={fitted.n_trees}",
+            experiment.region,
+            experiment.markets,
+        )
+    n_inputs["E3"] = len(FEATURE_NAMES)
+    yield from score(
+        "E3",
+        _Known(second, _fit_minutes_rate(found)),
+        f"inputs={n_inputs['E3']}",
+        CLEAN,
+        MARKETS,
+    )
+    passed = [experiment for experiment in single if 1 in levels[experiment.name]]
+    combined = combination(passed)
+    if combined is None:
+        names = ",".join(experiment.name for experiment in passed) or "none"
+        yield f"not_run experiment=E8 passed={names}"
+    else:
+        fitted = _fit(combined, first)
+        n_inputs["E8"] = len(combined.columns)
+        yield from score(
+            "E8",
+            _Known(second, fitted.probability_over(second)),
+            f"inputs={len(combined.columns)} trees={fitted.n_trees} "
+            f"combines={','.join(experiment.name for experiment in passed)}",
+            combined.region,
+            combined.markets,
+        )
+    yield from _comparison_text(found.bets)
+    reference = judge("current", model=judge.keywords["current"], region="all", markets=MARKETS)
+    yield f"reference model=current region=all {_score_numbers(reference)}"
+    clean = {name for name in models if name in ("E2", "E3")}
+    if combined is not None and combined.region == CLEAN:
+        clean.add("E8")
+    best = choose(levels, models, n_inputs, clean, judge.keywords["price_only"], second)
+    if best is None:
+        yield "winner experiment=none"
+    else:
+        yield (
+            f"winner experiment={best.name} level={best.level} region={best.region} "
+            f"second={best.second or 'none'} "
+            f"tie={'yes' if best.tie else 'no'} {_number('lead', best.lead, 6)}"
+        )
+
+
+def _gather(
+    store: S3ArtifactStore,
+    data_id: str,
+    markets: Sequence[str],
+    found: Found,
+    clock: _Clock,
+    *,
+    made_up: bool,
+) -> Iterator[str]:
+    with TemporaryDirectory() as folder:
+        local = LocalArtifactStore(Path(folder))
+        copies: dict[str, str] = {}
+        with clock.step("read"):
+            for market in markets:
+                uri = f"s3://{store.bucket}/{prepared_key(data_id, market)}/manifest.json"
+                copies[market] = copy_prepared(store, uri, local, market)
+        yield clock.line("read")
+        for market in markets:
+            with clock.step("props"):
+                prepared = load_prepared(local, copies[market])
+            if prepared.market != market:
+                key = prepared_key(data_id, market)
+                raise ValueError(f"{key} holds {prepared.market}, not {market}")
+            yield from _add_market(prepared, found, clock, made_up=made_up)
+            del prepared
+    yield clock.line("props")
+    yield clock.line("E7")
 
 
 def tree_experiments(found: Found) -> tuple[Experiment, ...]:
@@ -183,22 +303,61 @@ def tree_experiments(found: Found) -> tuple[Experiment, ...]:
     gaps = market_gaps(found.lines, usual_from=found.fit_games)
     return (
         Experiment("E1", CURRENT_INPUT_NAMES, current_inputs),
-        Experiment(
-            "E2", (*ABSENCE_NAMES, *PRICE_NAMES), with_price(absence_inputs(found.absences))
-        ),
-        Experiment("E4", (*MOVE_NAMES, *PRICE_NAMES), with_price(move_inputs(found.moves))),
-        Experiment(
-            "E5",
-            (*DISAGREEMENT_NAMES, *PRICE_NAMES),
-            with_price(disagreement_inputs(found.disagreements)),
-        ),
-        Experiment(
-            "E6",
-            (*AGREEMENT_NAMES, *PRICE_NAMES),
-            with_price(agreement_inputs(gaps)),
-            markets=tuple(SUMS),
-        ),
+        _with_new("E2", ABSENCE_NAMES, absence_inputs(found.absences), region=CLEAN),
+        _with_new("E4", MOVE_NAMES, move_inputs(found.moves)),
+        _with_new("E5", DISAGREEMENT_NAMES, disagreement_inputs(found.disagreements)),
+        _with_new("E6", AGREEMENT_NAMES, agreement_inputs(gaps), markets=tuple(SUMS)),
     )
+
+
+def combination(passed: Sequence[Experiment]) -> Experiment | None:
+    """Return E8, which joins the inputs of the experiments that passed. It needs two."""
+    if len(passed) < 2:
+        return None
+    new = [experiment for experiment in passed if experiment.new is not None]
+    with_current = len(new) < len(passed)
+    return Experiment(
+        "E8",
+        (
+            *(CURRENT_INPUT_NAMES if with_current else ()),
+            *(name for experiment in new for name in experiment.new_names),
+            *(() if with_current else PRICE_NAMES),
+        ),
+        combine_inputs([experiment.new for experiment in new], with_current=with_current),
+        region=CLEAN if any(experiment.region == CLEAN for experiment in passed) else "all",
+    )
+
+
+def _with_new(
+    name: str,
+    new_names: tuple[str, ...],
+    new: Inputs,
+    *,
+    markets: tuple[str, ...] = MARKETS,
+    region: str = "all",
+) -> Experiment:
+    return Experiment(
+        name, (*new_names, *PRICE_NAMES), with_price(new), markets, region, new_names, new
+    )
+
+
+def _fit(experiment: Experiment, props: Sequence[PricedProp]) -> Correction:
+    fitted = fit_correction(props, inputs=experiment.inputs, markets=experiment.markets)
+    if fitted is None:
+        raise ValueError(f"too few props to fit {experiment.name}")
+    return fitted
+
+
+def _fit_minutes_rate(found: Found) -> np.ndarray:
+    """Fit E3 on the first season and return its probabilities for the second."""
+    first, second = (
+        _with_predictions(found.props[season], found.minutes_rate)
+        for season in SELECTION_LINE_SEASONS
+    )
+    fitted = fit_price_model(first)
+    if fitted is None:
+        raise ValueError("too few props to fit E3")
+    return fitted.probability_over(second)
 
 
 def minutes_rate_predictions(
@@ -215,7 +374,9 @@ def minutes_rate_predictions(
     )
 
 
-def _add_market(prepared: PreparedMarket, found: Found, clock: _Clock) -> Iterator[str]:
+def _add_market(
+    prepared: PreparedMarket, found: Found, clock: _Clock, *, made_up: bool
+) -> Iterator[str]:
     market, lines, quotes = prepared.market, prepared.lines, prepared.quotes
     yield f"data market={market} code_sha={prepared.code_sha} read_on={prepared.read_on}"
     comparison: PriceComparison | None = None
@@ -226,11 +387,11 @@ def _add_market(prepared: PreparedMarket, found: Found, clock: _Clock) -> Iterat
         if not lined:
             raise ValueError(f"no props for {market} in {season}")
         fits = season == SELECTION_LINE_SEASONS[0]
-        made_up = _with_made_up_results(lined, lines)
+        judged = _with_made_up_results(lined, lines) if made_up else lined
         with clock.step("props"):
             model = train_before(season, prepared.rows, market=market, recipe=RECIPE)
             priced = price_props(
-                made_up,
+                judged,
                 model.predict(lined),
                 lines,
                 quotes,
@@ -251,12 +412,12 @@ def _add_market(prepared: PreparedMarket, found: Found, clock: _Clock) -> Iterat
             found.minutes_rate.update(zip(map(prop_key, lined), predictions, strict=True))
         with clock.step("E7"):
             if fits:
-                spread = result_spread(made_up, lines)
-            offers = book_offers(made_up, lines, quotes, spread=spread)
+                spread = result_spread(judged, lines)
+            offers = book_offers(judged, lines, quotes, spread=spread)
             if fits:
                 comparison = fit_price_comparison(offers)
-            elif comparison is not None:
-                best_bets(comparison, offers)
+            else:
+                found.bets[market] = [] if comparison is None else best_bets(comparison, offers)
         yield (
             f"offers experiment=E7 market={market} season={season} "
             f"props={len(np.unique(offers.prop))} n={len(offers.prop)}"
@@ -312,6 +473,49 @@ def _input_lines(
             yield f"empty experiment={experiment.name} season={season} input={name} n={count}"
 
 
+def _score_text(score: Score, about: str, levels: set[int]) -> Iterator[str]:
+    yield f"score experiment={score.name} region={score.region} {about} {_score_numbers(score)}"
+    for market, gain in score.market_gains.items():
+        yield (
+            f"market experiment={score.name} market={market} {_number('gain', gain, 6)} "
+            f"{_number('bets', score.market_bets[market], 4)}"
+        )
+    yield f"levels experiment={score.name} " + " ".join(
+        f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
+    )
+
+
+def _score_numbers(score: Score) -> str:
+    return " ".join(
+        [
+            _number("gain", score.gain, 6),
+            _number("clean_gain", score.clean_gain, 6),
+            _number("lead", score.lead, 6),
+            _number("bets", score.bets, 4),
+            _number("price_only_bets", score.price_only_bets, 4),
+        ]
+    )
+
+
+def _comparison_text(bets: Mapping[str, Sequence[tuple[Hashable, float]]]) -> Iterator[str]:
+    whole = clustered_mean(bet for group in bets.values() for bet in group)
+    by_market = {market: clustered_mean(group) for market, group in bets.items()}
+    yield f"score experiment=E7 region=all {_number('bets', whole, 4)}"
+    for market, estimate in by_market.items():
+        yield f"market experiment=E7 market={market} {_number('bets', estimate, 4)}"
+    level = "pass" if passes_comparison(whole, by_market) else "fail"
+    yield f"levels experiment=E7 level3={level}"
+
+
+def _number(name: str, estimate: Estimate | None, digits: int) -> str:
+    if estimate is None:
+        return f"{name}=none"
+    return (
+        f"{name}={estimate.value:+.{digits}f} {name}_error={estimate.error:.{digits}f} "
+        f"{name}_n={estimate.n}"
+    )
+
+
 class _Clock:
     """Adds up the time of each step, because one step can run once per market."""
 
@@ -334,10 +538,11 @@ class _Clock:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dispatcher.run_experiments",
-        description="Try the locked experiments on prepared data. Prints no result.",
+        description="Try or score the locked experiments on prepared data.",
     )
     parser.add_argument("--data-id", required=True, help="The id given to prepare_data.")
-    parser.add_argument("--trial", action="store_true", help="Required. Check inputs and cost.")
+    parser.add_argument("--trial", action="store_true", help="Check inputs and cost only.")
+    parser.add_argument("--score", action="store_true", help="Run the locked list for real.")
     parser.add_argument(
         "--markets",
         default=",".join(MARKETS),

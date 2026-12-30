@@ -130,6 +130,21 @@ def with_price(new: Inputs) -> Inputs:
     return inputs
 
 
+def combine_inputs(parts: Sequence[Inputs], *, with_current: bool) -> Inputs:
+    """Return the columns of every part together, with the line, the price, and the hours once.
+
+    ``with_current`` adds everything in ``current_inputs``, which holds those three.
+    """
+
+    def new(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+        return np.column_stack([part(props, spreads) for part in parts])
+
+    def with_everything(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+        return np.column_stack([current_inputs(props, spreads), new(props, spreads)])
+
+    return with_everything if with_current else with_price(new)
+
+
 def fit_correction(
     props: Sequence[PricedProp],
     *,
