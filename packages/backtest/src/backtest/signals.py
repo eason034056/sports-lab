@@ -20,7 +20,7 @@ same results. Only a lead on held-out dates counts.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -151,6 +151,20 @@ def lookup(values: Mapping[QuoteKey, float], *, in_spreads: bool = False) -> Ter
 
 def past_misses(props: Sequence[PricedProp]) -> dict[QuoteKey, float]:
     """Return the mean result minus line of the player's last games, pulled toward 0."""
+    found: dict[QuoteKey, float] = {}
+    for key, known in _known_misses(props):
+        last = known[-MISS_GAMES:]
+        found[key] = sum(last) / (len(last) + MISS_PULL)
+    return found
+
+
+def known_games(props: Sequence[PricedProp]) -> dict[QuoteKey, int]:
+    """Return how many earlier games ``past_misses`` can choose from."""
+    return {key: len(known) for key, known in _known_misses(props)}
+
+
+def _known_misses(props: Sequence[PricedProp]) -> Iterator[tuple[QuoteKey, list[float]]]:
+    """Yield the result minus line of each game that was surely over, oldest first."""
     groups: dict[tuple, dict] = defaultdict(dict)
     for prop in props:
         # Times come in any order. The last line before tip has the fewest hours.
@@ -163,14 +177,13 @@ def past_misses(props: Sequence[PricedProp]) -> dict[QuoteKey, float]:
         name: sorted((day, miss) for _, day, miss in games.values())
         for name, games in groups.items()
     }
-    found: dict[QuoteKey, float] = {}
     for prop in props:
         _, player, market, _ = prop.key
         until = prop.game_date_et - timedelta(days=KNOWN_AFTER_DAYS)
-        known = [miss for day, miss in ordered[prop.season, player, market] if day <= until]
-        last = known[-MISS_GAMES:]
-        found[prop.key] = sum(last) / (len(last) + MISS_PULL)
-    return found
+        yield (
+            prop.key,
+            [miss for day, miss in ordered[prop.season, player, market] if day <= until],
+        )
 
 
 def recent_bias(props: Sequence[PricedProp], *, by_market: bool) -> dict[QuoteKey, float]:
