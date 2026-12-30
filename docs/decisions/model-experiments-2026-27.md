@@ -1,136 +1,136 @@
-# 實驗清單與及格標準（已鎖定）
+# Model experiments and pass marks (locked)
 
-2026-12-29 鎖定，當時 8 個實驗都還沒用真實資料跑過。清單、輸入和標準不能再改，只能在最後的「鎖定紀錄」往下加。
+Locked on 2026-12-29, before any of the eight experiments had run on real data. The list, the inputs, and the marks cannot change. Only the lock record at the end may grow.
 
-**要回答的問題：** 哪一種資訊，能讓我們的機率比莊家的價格更準，而且準到扣掉抽成還有賺？
+**The question:** which information makes our probability better than the bookmakers' price, by enough to earn after their margin?
 
-**現在的位置**（實測，2023-24 學、2024-25 考，`mean` 配方，457,413 筆）
+**Where we are now** (measured, fit on 2023-24, tested on 2024-25, `mean` recipe, 457,413 props)
 
-| | 改善（gain） | 最好賠率的報酬 |
+| | Gain | Return at the best price |
 |---|---|---|
-| 只用莊家機率 | 0（基準） | -0.4% ± 0.5% |
-| 莊家機率加一個模型權重（現任） | 0.000168 ± 0.000103，1.6 倍誤差 | +0.3% ± 0.6% |
+| Bookmakers' probability only | 0 (baseline) | -0.4% ± 0.5% |
+| Bookmakers' probability plus one model weight (the current model) | 0.000168 ± 0.000103, 1.6 errors | +0.3% ± 0.6% |
 
-「改善」是每注省下的 log loss。± 後面是一倍誤差，以比賽日分組計算。
+Gain is the log loss saved per prop. The number after ± is one standard error, clustered by game date.
 
-## 所有實驗共用的規則
+## Rules for every experiment
 
-1. **資料：** 用同一份備料檔。2023-24 學，2024-25 考。2025-26 不進備料檔。2026-27 是最後考試。
-2. **基準：** 每個實驗都和「只用莊家機率」比，再和現任比。
-3. **模型輸入一次只換一組。** E1、E2、E4、E5、E6 用同一套程式（`fit_correction` 的小決策樹，設定不變），只換輸入。每一個都另外給它盤口、莊家機率、離開賽幾小時。
-4. **配方固定用 `mean`。** `median` 只印出來參考。
-5. **全部跑完才一起看。** 不能看了前面的成績再改後面的實驗。
-6. **不能重跑到過關為止。** 只有找到程式錯誤，而且有測試能證明，才可以重跑。舊成績要留著，並寫明原因。
-7. **沒跑成的也算一個。** 分母永遠是 8。
+1. **Data.** All experiments use the same prepared data. Fit on 2023-24 and test on 2024-25. The prepared data leaves out 2025-26. The final exam is 2026-27.
+2. **Baseline.** Compare each experiment with the bookmakers' probability alone, then with the current model.
+3. **Change one set of inputs at a time.** E1, E2, E4, E5, and E6 use the same code (the small trees in `fit_correction`, same settings) and differ only in their inputs. Each one also gets the line, the bookmakers' probability, and the hours before tip.
+4. **The recipe is always `mean`.** `median` is printed for reference only.
+5. **Read the results only when all experiments have run.** Do not change a later experiment because of an earlier score.
+6. **Do not rerun until something passes.** A rerun is allowed only for a bug that a test proves. Keep the old score and write down the reason.
+7. **An experiment that could not run still counts.** The number of tries is always 8.
 
-## 8 個實驗
+## The eight experiments
 
-| | 名稱 | 為什麼莊家可能會錯 | 新的輸入或做法 | 主要看哪裡 |
+| | Name | Why the bookmakers may be wrong | New inputs or method | Main region |
 |---|---|---|---|---|
-| E1 | 修正模型 | 價格在某些情況下固定偏一邊，例如背靠背 | 現有 39 個特徵，加上現任預測和盤口的差距。程式已經寫好 | 全部 |
-| E2 | 新缺陣 | 隊友剛缺陣時，近幾場的平均還沒反映出來 | 隊友缺陣分鐘數，減掉這位球員上一場時的數字 | 傷兵時間乾淨的盤口 |
-| E3 | 分鐘 × 效率 | 上場時間比得分手感好預測，也最受缺陣影響 | 把現任的預測換成「預測分鐘 × 預測每分鐘產量」 | 傷兵時間乾淨的盤口 |
-| E4 | 盤口移動 | 盤口可能反應過頭，之後又回來 | 從上一個時間點和從 12 小時前到現在，盤口和機率各動了多少 | 全部 |
-| E5 | 莊家分歧 | 大家意見不同時，平均值比較不可靠 | 各家機率的分散程度、報價家數、DraftKings 和 FanDuel 平均與其他家的差 | 全部 |
-| E6 | 跨市場對帳 | 同一球員的盤口應該兜得起來，沒跟上的那個可能是舊價格 | 例如 pra 盤口減掉 pts、reb、ast 盤口的和，再扣掉 2023-24 的平常差距 | 全部。只有 7 個市場適用，stl、blk、fg3m 不動 |
-| E7 | 純比價 | 有一家的盤口或賠率落後其他家 | 不用球員模型。用其他家的共識算機率，只在某一家的價格划算時下注 | 只看報酬 |
-| E8 | 合併 | 過關的資訊可能互補 | 把 E1、E2、E4、E5、E6 裡過關的輸入合在一起，過關的少於 2 個就不跑 | 全部。含 E2 時看乾淨的盤口 |
+| E1 | Correction | The price leans one way in some situations, such as back-to-backs | The 39 existing features, plus the gap between the current prediction and the line. The code exists | All |
+| E2 | New absences | When a teammate has just gone out, the recent averages do not show it yet | Teammate minutes ruled out, minus the same number at this player's previous game | Clean injury clock |
+| E3 | Minutes × rate | Minutes are easier to predict than shooting form, and absences change them most | Replace the current prediction with predicted minutes × predicted output per minute | Clean injury clock |
+| E4 | Line moves | A line may move too far and then come back | How far the line and the probability moved since the previous decision time, and since 12 hours before tip | All |
+| E5 | Disagreement between books | The average is less reliable when the books disagree | The spread of the books' probabilities, the number of books, and the DraftKings and FanDuel average minus the other books | All |
+| E6 | Agreement across markets | One player's lines should add up. A line that does not may be an old price | For example, the `pra` line minus the sum of the `pts`, `reb`, and `ast` lines, minus the usual difference in 2023-24 | All. It applies to 7 markets. `stl`, `blk`, and `fg3m` stay as they are |
+| E7 | Price comparison only | One book's line or odds are behind the others | No player model. Take the probability from the other books and bet only when one book's price is good enough | Return only |
+| E8 | Combination | Inputs that pass may add to each other | Combine the inputs that pass from E1, E2, E4, E5, and E6. Do not run it if fewer than 2 pass | All, or clean injury clock if E2 is included |
 
-**補充定義**
+**Definitions**
 
-- **傷兵時間乾淨的盤口：** 決策時間落在每小時的後 30 分鐘（程式裡的 `clean_injury_clock`）。2025-12-22 以前的傷兵報告在資料庫裡早存了 30 分鐘，其他盤口可能偷看到還沒公布的消息。2024-25 有 154,709 筆乾淨的。
-- **E2 和之前失敗的 `new_absence` 不同。** 之前看的是同一天兩個時間點之間的新消息，而且只測現任權重在那裡準不準。E2 看的是和上一場比的變化，並且讓模型直接學它。
-  - 「上一場」是同一球季裡他上一次有上場的比賽，取賽前 1 小時的數字。球季第一場留空。
-- **E2、E4、E5、E6 不放現任的預測。** 這樣才看得出新資訊本身有沒有用。
-- **一個標準差：** 該市場在 2023-24 的預測誤差（程式裡的 `spreads`）。E7 不用球員模型，所以改用「賽果減盤口」的標準差。盤口的差距都除以它，讓不同市場可以比。
-- **E3：** 分鐘模型和每分鐘產量模型都用現任的特徵和參數，每分鐘產量以上場分鐘加權。新的預測照現任的方式，用一個權重加到莊家機率上，不用決策樹。
-- **E4 在 12 小時的時間點沒有更早的價格，** 輸入留空。盤口的變化用標準差，機率的變化用 log-odds。
-- **E5 和 E7 的「其他家」：** 至少要有 3 家在同一個盤口上兩邊都有報價，不夠就留空（E5）或不下注（E7）。
-- **E6 的算法：** 用同一時間點其他市場的盤口，算出這個市場「應該」是多少，減掉實際盤口。每個市場再扣掉 2023-24 的平均差距，然後除以標準差。有幾種算法可用就取平均，一種都沒有就留空。
+- **Clean injury clock.** The decision time falls in the last 30 minutes of an hour (`clean_injury_clock` in the code). Before 2025-12-22 our database stores injury reports 30 minutes too early, so other props may see news that was not public yet. In 2024-25, 154,709 props have a clean clock.
+- **E2 is not the `new_absence` region that failed before.** That region looked at news between two decision times on the same day, and only asked whether the current weight worked there. E2 looks at the change since the previous game and lets the model learn from it.
+  - The previous game is the last one that this player played in the same season. Use the number from 1 hour before its tip. Leave it empty for the first game of a season.
+- **E2, E4, E5, and E6 do not get the current prediction.** This shows whether the new information helps by itself.
+- **One SD** is the size of the market's prediction misses in 2023-24 (`spreads` in the code). E7 has no player model, so it uses the SD of the result minus the line. Divide every line difference by it, so that markets can be compared.
+- **E3.** The minutes model and the rate model both use the current features and settings. Weight the rate model by minutes played. Add the new prediction to the bookmakers' probability with one weight, as the current model does. Do not use trees.
+- **E4 has no earlier price at the 12-hour point,** so its inputs are empty there. Measure line moves in SDs and probability moves in log-odds.
+- **The other books in E5 and E7.** At least 3 books must quote both sides at the same line. With fewer, leave the input empty (E5) or do not bet (E7).
+- **How E6 is calculated.** Take the lines of the other markets at the same decision time, work out what this line should be, and subtract the real line. Then subtract the market's average difference in 2023-24 and divide by the SD. If several of the sums below are available, average them. If none is, leave the input empty.
 
-  | 市場 | 應該等於 |
+  | Market | Should equal |
   |---|---|
-  | pts | pr − reb、pa − ast、pra − ra |
-  | reb | pr − pts、ra − ast、pra − pa |
-  | ast | pa − pts、ra − reb、pra − pr |
-  | pr | pts + reb、pra − ast |
-  | pa | pts + ast、pra − reb |
-  | ra | reb + ast、pra − pts |
-  | pra | pts + reb + ast、pr + ast、pa + reb、ra + pts |
+  | pts | pr − reb, pa − ast, pra − ra |
+  | reb | pr − pts, ra − ast, pra − pa |
+  | ast | pa − pts, ra − reb, pra − pr |
+  | pr | pts + reb, pra − ast |
+  | pa | pts + ast, pra − reb |
+  | ra | reb + ast, pra − pts |
+  | pra | pts + reb + ast, pr + ast, pa + reb, ra + pts |
 
-- **E7 的機率：** 從其他家在中位數盤口上的平均機率出發，用 2023-24 的賽果，每個市場學三個數字：起點、斜率、盤口差一個標準差值多少。期望值大於 0 才下注。
-- **E7 防錯價：** 盤口離中位數超過 0.5 個標準差的不算。同一家兩邊機率加起來不到 100% 的不算。每個球員、市場、時間點最多下一注，選期望值最高的。
+- **The probability in E7.** Start from the average probability of the other books at the median line. For each market, learn three numbers from the 2023-24 results: an intercept, a slope, and the value of one SD of line difference. Bet only when the expected return is above 0.
+- **Wrong prices in E7.** Ignore a line more than 0.5 SD from the median. Ignore a book whose two sides add up to less than 100%. Make at most one bet per player, market, and decision time, on the highest expected return.
 
-## 及格標準
+## Pass marks
 
-**門檻是 2.5 倍誤差。** 8 個實驗都用 2 倍的話，全部沒用也有約 17% 的機率至少一個碰巧過關。用 2.5 倍，這個機率壓到 5% 以下。
+**The mark is 2.5 errors.** With a mark of 2, eight useless experiments have about a 17% chance that at least one passes by luck. A mark of 2.5 keeps that at 5% or less.
 
-### 第一關：有沒有學到莊家不知道的事（E7 不用考這關）
-三項都要成立。
-1. 主要區域的 `gain` 大於 2.5 倍誤差。
-2. 傷兵時間乾淨的盤口裡，`gain` 是正的。
-3. 適用的市場有超過一半 `gain` 是正的（10 個裡至少 6 個，E6 是 7 個裡至少 4 個）。
+### Level 1: it learned something the bookmakers do not know (E7 skips this)
+All three must hold.
+1. `gain` in the main region is above 2.5 errors.
+2. `gain` is positive on props with a clean injury clock.
+3. `gain` is positive in more than half of the markets it applies to (at least 6 of 10, or 4 of 7 for E6).
 
-`trees=0` 代表模型自己決定不動價格，直接算沒過。
+`trees=0` means that the model chose not to move the price. That is a fail.
 
-### 第二關：能不能取代現任（E7 不用考這關）
-過了第一關，而且在同一個區域比現任多出來的改善大於 2.5 倍誤差。
+### Level 2: it can replace the current model (E7 skips this)
+It passes level 1, and its lead over the current model in the same region is above 2.5 errors.
 
-### 第三關：值不值得下注
-1. `bets` 的報酬大於 2.5 倍誤差。照現在的誤差，大約要 **+1.4%** 以上。
-2. 同時高於 `price_only_bets`。不然賺的是比價，不是模型。E7 本身就是比價，不用這一項。
-3. 適用的市場有超過一半報酬是正的。
+### Level 3: it is worth betting on
+1. The `bets` return is above 2.5 errors. With today's error, that is about **+1.4%** or more.
+2. The return is also higher than `price_only_bets`. If it is not, the profit comes from comparing prices, not from the model. E7 is itself a price comparison, so it skips this check.
+3. The return is positive in more than half of the markets it applies to.
 
-E1 到 E6 和 E8 要先過第一關，才看第三關。
+E1 to E6 and E8 must pass level 1 before level 3 counts.
 
-`measure_edge.py` 裡寫好的 2 倍規則照樣印出來，但這份清單的結論只看 2.5 倍。
+`measure_edge.py` keeps its own mark of 2 errors and still prints those results. The conclusions of this list use only 2.5.
 
-### 怎麼選冠軍
-1. 先比過了第三關的，再比過了第二關的。同一關裡，`gain` 最大的贏。只要有 E2 或 E3 參與，雙方都用乾淨的盤口比。
-2. 領先第二名不到 2.5 倍誤差，就算平手，選輸入比較少的那個。
-3. E7 沒有 `gain`，過關就單獨列出，不和模型排名。
-4. **沒有人過關，結論就是「還沒有值得下注的模型」。** 不能改選「最接近過關的」。
+### How the winner is chosen
+1. Experiments that pass level 3 come first, then those that pass level 2. Within a level, the largest `gain` wins. If E2 or E3 is compared, use props with a clean injury clock for both sides.
+2. If the lead over second place is not above 2.5 errors, it is a tie. Choose the one with fewer inputs.
+3. E7 has no `gain`. If it passes, report it separately and do not rank it with the models.
+4. **If nothing passes, the answer is that no model is worth betting on yet.** The nearest miss does not win.
 
-## 這份清單看得到多小的差別
+## How small a difference this list can see
 
-| 我們的機率平均比莊家準多少 | 全部盤口能過第一項 | 乾淨盤口能過第一項 |
+| How much better our probability is, on average | Chance to pass the first check, all props | Chance to pass the first check, clean injury clock |
 |---|---|---|
-| 1.0 個百分點 | 29% | 9% |
-| 1.5 個百分點 | 97% | 53% |
-| 2.0 個百分點 | 幾乎一定 | 98% |
+| 1.0 points | 29% | 9% |
+| 1.5 points | 97% | 53% |
+| 2.0 points | almost certain | 98% |
 
-這是用現任的誤差推算的，新模型的誤差可能不同。現任大約是 0.9 個百分點。所以沒過關代表「就算有，也很小」，不代表「完全沒有」。E2 和 E3 要大一點的效果才看得到。
+These chances assume the current model's error. A new model may have a different one. The current model is about 0.9 points better. So a fail means that any effect is small, not that there is none. E2 and E3 need a larger effect to be seen.
 
-## 這次不做的
+## What we will not do now
 
-| 想法 | 原因 |
+| Idea | Reason |
 |---|---|
-| 每個時間點各用一個權重 | 已經有答案。用上次的結果加總，改善是 0.000176，和現任的 0.000168 幾乎一樣 |
-| 每個市場各用一個權重 | 同上，0.000172 |
-| 只押 12 小時前 | 上次已經看過 2024-25 的成績（3.2 倍誤差，報酬 +0.9% ± 0.75%），再考一次不算新證據。照樣印出來，只當參考 |
-| 調更多參數、換神經網路 | 輸入的資訊沒變，只會增加碰巧過關的機會 |
-| 用報酬挑模型 | 報酬雜訊太大，要用 `gain` 挑，報酬只當最後一關 |
-| 每週或每月重新訓練 | 等有東西過關再做，屬於第二輪 |
-| 傷兵消息出來後幾分鐘內的盤口 | 一天只存 4 個時間點，現有資料答不出來 |
+| One weight per decision time | Already answered. Adding up the last results gives a gain of 0.000176, almost the same as the current 0.000168 |
+| One weight per market | Same, 0.000172 |
+| Bet only 12 hours before tip | We have already seen its 2024-25 score (3.2 errors, return +0.9% ± 0.75%), so testing it again is not new evidence. It is still printed, for reference |
+| More settings to tune, or neural networks | They add no information, only more chances to pass by luck |
+| Choose a model by its return | Return is too noisy. Choose by `gain` and use return only as the last level |
+| Retrain every week or month | Only useful after something passes. Second round |
+| Prices in the minutes after injury news | We store only 4 decision times a day, so this data cannot answer it |
 
-## 已知的弱點
+## Known weaknesses
 
-- **2024-25 不是全新的考卷。** 現任的成績已經看過，E4 到 E7 也是看過結果之後才想的。所以過關只代表「有資格考 2026-27」，不代表可以下注。
-- **E7 的報酬可能高估。** 存下來的價格不一定真的買得到。過關後，要先用即時資料確認價格還在。
-- **盤口比決策時間晚最多 10 分鐘。** 所有實驗都一樣，所以比較是公平的，但實際下注時的價格可能不同。
+- **The 2024-25 test is not new.** We have seen the current model's score on it, and E4 to E7 were chosen after that. Passing earns a place in the 2026-27 exam. It does not mean that we can bet.
+- **The return of E7 may be too high.** A stored price may not have been available to bet. If E7 passes, first check with live data that such prices last.
+- **Lines are stamped up to 10 minutes after the decision time.** This is the same for every experiment, so the comparison is fair, but the price of a real bet may differ.
 
-## 跑完之後
+## After the run
 
-- **有人過第三關：** 鎖定配方，記錄 2026-27 鎖定日之後的每一注。最後考試的規則另外寫，也要在開始前鎖定。
-- **只過第一或第二關：** 鎖定它當新的機率模型，但不下注。第二輪從它開始。
-- **全部沒過：** 停止用這批資料改模型。下一步是換資料，例如更密的盤口時間點，不是加更多實驗。
+- **Something passes level 3.** Freeze the recipe and record every 2026-27 bet after the freeze date. The rules of the final exam go in a separate document, also locked before it starts.
+- **Something passes only level 1 or 2.** Freeze it as the new probability model, but do not bet. The second round starts from it.
+- **Nothing passes.** Stop changing models on this data. The next step is different data, such as more decision times, not more experiments.
 
-## 鎖定紀錄
+## Lock record
 
-只能往下加，不能改舊的。
+Add rows only. Do not edit old ones.
 
-| 日期 | 事項 |
+| Date | Event |
 |---|---|
-| 2026-12-29 | 清單鎖定 |
+| 2026-12-29 | List locked |
 
-開跑前要補上備料檔的 `data-id` 和程式的 commit。
+Before the first run, add the `data-id` of the prepared data and the commit of the code.
