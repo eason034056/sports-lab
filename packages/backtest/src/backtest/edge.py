@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from types import MappingProxyType
 from typing import Protocol
 
@@ -170,7 +171,7 @@ def price_props(
                 line=line,
                 actual=row.actual,
                 prediction=float(prediction),
-                fair_over=_fair_over(quotes[key], line),
+                fair_over=fair_over(quotes[key], line),
                 mean=mean,
                 best=best,
                 clean_injury_clock=_clean_injury_clock(row),
@@ -379,15 +380,28 @@ def _rms(misses: Sequence[float]) -> float:
     return math.sqrt(sum(miss * miss for miss in misses) / len(misses))
 
 
-def _fair_over(quotes: Sequence[VendorQuote], line: float) -> float:
-    shares: list[float] = []
-    for quote in quotes:
-        if float(quote.line) != line or quote.over_odds is None or quote.under_odds is None:
-            continue
-        over = american_implied_probability(quote.over_odds)
-        under = american_implied_probability(quote.under_odds)
-        shares.append(float(over / (over + under)))
-    return sum(shares) / len(shares)
+def fair_over(quotes: Sequence[VendorQuote], line: float) -> float | None:
+    """Average P(over) of the books that price both sides at ``line``, without their margin."""
+    shares = [share for _, share in fair_shares(quotes, line)]
+    return sum(shares) / len(shares) if shares else None
+
+
+def fair_shares(quotes: Sequence[VendorQuote], line: float) -> list[tuple[str, float]]:
+    """Return each book that prices both sides at ``line`` with its own P(over)."""
+    return [
+        (quote.vendor, _share(quote.over_odds, quote.under_odds))
+        for quote in quotes
+        if float(quote.line) == line
+        and quote.over_odds is not None
+        and quote.under_odds is not None
+    ]
+
+
+@cache
+def _share(over_odds: int, under_odds: int) -> float:
+    over = american_implied_probability(over_odds)
+    under = american_implied_probability(under_odds)
+    return float(over / (over + under))
 
 
 def _minutes_out(row: LabeledRow) -> float | None:
