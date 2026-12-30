@@ -26,6 +26,14 @@ from test_correction import season
 START = date(2023, 11, 1)
 
 
+class Zeros(dict):
+    def __missing__(self, key):
+        return 0.0
+
+
+MISSES = Zeros()
+
+
 def prop(day: int, **changed):
     first = season(seed=1, props=1)[0]
     game = changed.pop("game", day)
@@ -56,8 +64,8 @@ def test_a_term_that_knows_the_result_gets_a_weight_and_a_gain() -> None:
         "tired": lambda props, scales: np.array([p.features["is_b2b"] for p in props]),
     }
     fitted = fit_terms(first, terms)
-    assert fitted.weights["tired"].value == pytest.approx(-1.0, abs=0.2)
-    assert abs(fitted.weights["gap"].value) < 3 * fitted.weights["gap"].error
+    assert fitted.weights["tired"] == pytest.approx(-1.0, abs=0.2)
+    assert abs(fitted.weights["gap"]) < 0.2
     lead = gain_over(fitted, fit_price_model(first), second)
     assert lead.value > 3 * lead.error
 
@@ -70,6 +78,26 @@ def test_the_chance_is_that_of_a_count_with_the_same_mean_and_spread(line, mean)
     counts = rng.poisson(rng.gamma(1 / extra, mean * extra, 400_000))
     over, under = (counts > line).mean(), (counts < line).mean()
     assert found == pytest.approx(math.log(over / under), abs=0.03)
+
+
+def test_a_market_without_props_in_the_fit_gets_no_term() -> None:
+    fitted = fit_terms(
+        season(seed=1, markets=("pts",)),
+        {
+            "gap": gap,
+            "chance": chance,
+            "misses": lookup(MISSES, in_spreads=True),
+        },
+    )
+    new = prop(1, market="reb", line=5.5, prediction=9.0, fair_over=0.4)
+    MISSES[new.key] = 3.0
+    assert fitted.probability_over([new]) == pytest.approx([0.4])
+
+
+def test_the_size_of_a_term_does_not_change_the_fit() -> None:
+    props = season(seed=1, props=400)
+    small = fit_terms(props, {"gap": lambda p, s: gap(p, s) / 1000}).probability_over(props)
+    assert small == pytest.approx(fit_terms(props, {"gap": gap}).probability_over(props), abs=1e-4)
 
 
 def test_the_early_gap_is_zero_near_tip() -> None:

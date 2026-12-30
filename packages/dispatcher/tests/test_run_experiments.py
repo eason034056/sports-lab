@@ -742,9 +742,6 @@ def test_the_diagnosis_compares_new_terms_with_the_current_model() -> None:
     ]
     assert all(float(row["gain"]) > 3 * float(row["gain_error"]) for row in rows)
     assert float(rows[0]["lead"]) == 0.0
-    weights = {(r["recipe"], r["term"]): float(r["weight"]) for r in printed(out, "weight")}
-    assert weights["gap", "gap"] > 0.5 and weights["chance", "chance"] > 0
-    assert abs(weights["gap_early", "early_gap"]) < 0.2
 
 
 def test_the_small_trees_see_four_inputs() -> None:

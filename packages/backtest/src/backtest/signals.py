@@ -12,7 +12,9 @@ the line in SDs. The terms here can replace the gap or stand next to it.
   the last month, in this market and in all markets.
 
 The last two read results only up to two days before the game. The night before
-could still be playing 12 hours before an early tip.
+could still be playing 12 hours before an early tip. A fitted weight of
+``recent_bias`` is too low, because the price of the market in the same fit holds the
+same results. Only a lead on held-out dates counts.
 """
 
 from __future__ import annotations
@@ -26,7 +28,6 @@ import numpy as np
 
 from backtest.edge import (
     MIN_PROPS,
-    Estimate,
     PricedProp,
     PriceModel,
     date_index,
@@ -64,12 +65,12 @@ class TermModel:
     price: PriceModel
     scales: Scales
     terms: Mapping[str, Term]
-    weights: Mapping[str, Estimate]
+    weights: Mapping[str, float]
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
         logits = self.price.logits_over(props)
         for name, term in self.terms.items():
-            logits = logits + self.weights[name].value * term(props, self.scales)
+            logits = logits + self.weights[name] * term(props, self.scales)
         return sigmoid(logits)
 
 
@@ -89,11 +90,11 @@ def fit_terms(props: Sequence[PricedProp], terms: Mapping[str, Term]) -> TermMod
     columns = [term(decided, scales)[:, None] for term in terms.values()]
     design = np.hstack([member, member * price[:, None], *columns])
     won = np.array([prop.winner == "over" for prop in decided], float)
-    fitted, covariance = fit_logistic(
-        design, won, price, np.ones(design.shape[1]), date_index(decided)
-    )
+    # The prices are pulled toward the posted ones. A term is not, because the pull would
+    # depend on its unit. The tiny value only keeps a term that is always 0 solvable.
+    pull = np.r_[np.ones(2 * len(markets)), np.full(len(terms), 1e-9)]
+    fitted, _ = fit_logistic(design, won, price, pull, date_index(decided))
     n = len(markets)
-    errors = np.sqrt(np.diag(covariance))
     return TermModel(
         price=PriceModel(
             spreads=price_only.spreads,
@@ -104,10 +105,7 @@ def fit_terms(props: Sequence[PricedProp], terms: Mapping[str, Term]) -> TermMod
         ),
         scales=scales,
         terms=dict(terms),
-        weights={
-            name: Estimate(float(fitted[2 * n + i]), float(errors[2 * n + i]), len(decided))
-            for i, name in enumerate(terms)
-        },
+        weights={name: float(fitted[2 * n + i]) for i, name in enumerate(terms)},
     )
 
 
@@ -120,10 +118,13 @@ def early_gap(props: Sequence[PricedProp], scales: Scales) -> np.ndarray:
 
 
 def chance(props: Sequence[PricedProp], scales: Scales) -> np.ndarray:
-    """Return the log-odds of the over from a negative binomial around the prediction."""
+    """Return the log-odds of the over from a negative binomial around the prediction.
+
+    A market without props in the fit gets 0, as its gap does.
+    """
     mean = np.maximum([prop.prediction for prop in props], 0.05)
     line = np.array([prop.line for prop in props])
-    shape = 1 / np.array([scales.extra[prop.market] for prop in props])
+    shape = 1 / np.array([scales.extra.get(prop.market, 1.0) for prop in props])
     below, equal = np.zeros(len(props)), np.zeros(len(props))
     ratio = mean / (mean + shape)
     now = np.exp(shape * np.log(shape / (mean + shape)))
@@ -132,7 +133,8 @@ def chance(props: Sequence[PricedProp], scales: Scales) -> np.ndarray:
         equal += np.where(count == line, now, 0.0)
         now = now * (count + shape) / (count + 1) * ratio
     over = np.clip((1 - below - equal) / (1 - equal), 0.01, 0.99)
-    return np.log(over / (1 - over))
+    known = np.array([prop.market in scales.extra for prop in props])
+    return np.where(known, np.log(over / (1 - over)), 0.0)
 
 
 def lookup(values: Mapping[QuoteKey, float], *, in_spreads: bool = False) -> Term:
@@ -141,7 +143,7 @@ def lookup(values: Mapping[QuoteKey, float], *, in_spreads: bool = False) -> Ter
     def term(props: Sequence[PricedProp], scales: Scales) -> np.ndarray:
         found = np.array([values[prop.key] for prop in props])
         if in_spreads:
-            found = found / np.array([scales.spreads[prop.market] for prop in props])
+            found = found / np.array([scales.spreads.get(prop.market, np.inf) for prop in props])
         return found
 
     return term

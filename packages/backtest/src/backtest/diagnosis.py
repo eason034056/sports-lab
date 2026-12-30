@@ -1,10 +1,11 @@
 """Find where a recipe wins or loses against the price inside one season.
 
-Each prop is predicted by a fit that did not see its date. ``mixed`` holds out
-every fifth date, as the choice of the number of trees does. ``blocks`` holds
+Each prop is predicted by a fit without the props of its date. ``mixed`` holds
+out every fifth date, as the choice of the number of trees does. ``blocks`` holds
 out one fifth of the season at a time. ``forward`` learns only from the parts
 before. A pattern that lasts a few weeks can help in ``mixed`` and hurt in the
-other two.
+other two. In ``mixed`` and ``blocks``, an input made from past results may carry
+a held-out result into the fit through a later prop.
 
 ``current_gap`` and ``current_side`` compare the line with the prediction of the
 current model, whichever recipe is scored. The gain is over a price that is fitted again on the

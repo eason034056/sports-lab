@@ -224,12 +224,6 @@ def diagnosis_lines(found: Found) -> Iterator[str]:
             **bias,
         },
     }
-    for name, terms in recipes.items():
-        fitted = fit_terms(props, terms)
-        if fitted is None:
-            raise ValueError("too few props to diagnose")
-        for term, weight in fitted.weights.items():
-            yield f"weight recipe={name} term={term} {_number('weight', weight, 4)}"
     yield from diagnose(
         props,
         {
@@ -246,7 +240,7 @@ def diagnosis_lines(found: Found) -> Iterator[str]:
 
 
 def _gap_and_price(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
-    """Return four inputs, so that trees can only change how much the gap counts."""
+    """Return the gap and the price inputs. The trees may correct the price alone too."""
     return with_price(lambda chosen, scale: line_gaps(chosen, scale)[:, None])(props, spreads)
 
 
