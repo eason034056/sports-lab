@@ -26,8 +26,9 @@ CLEAN = "clean_injury_clock"
 class Score:
     """What one experiment did on the test season.
 
-    ``lead`` is its gain over the current model. The per-market numbers cover
-    the markets that the experiment applies to. A missing one counts as not
+    ``lead`` is its gain over the current model. ``gain`` and ``lead`` cover every
+    market. The returns and the per-market numbers cover only the markets that
+    the experiment applies to. A missing one counts as not
     positive.
     """
 
@@ -55,6 +56,7 @@ class Choice:
     lead: Estimate | None
     tie: bool
     region: str
+    level: int
 
 
 def score_experiment(
@@ -69,7 +71,8 @@ def score_experiment(
 ) -> Score:
     """Score a fitted model on props it has not seen."""
     main = _inside(props, region)
-    whole = score_model(model, price_only, main)
+    applies = [prop for prop in main if prop.market in markets]
+    returns = score_model(model, price_only, applies)
     by_market = {
         market: score_model(model, price_only, [prop for prop in main if prop.market == market])
         for market in markets
@@ -77,11 +80,11 @@ def score_experiment(
     return Score(
         name=name,
         region=region,
-        gain=None if whole is None else whole.gain,
+        gain=gain_over(model, price_only, main),
         clean_gain=gain_over(model, price_only, _inside(props, CLEAN)),
         lead=gain_over(model, current, main),
-        bets=None if whole is None else whole.bets,
-        price_only_bets=None if whole is None else whole.price_only_bets,
+        bets=None if returns is None else returns.bets,
+        price_only_bets=None if returns is None else returns.price_only_bets,
         market_gains={m: None if s is None else s.gain for m, s in by_market.items()},
         market_bets={m: None if s is None else s.bets for m, s in by_market.items()},
     )
@@ -138,14 +141,14 @@ def choose(
     gains = {name: gain_over(models[name], price_only, compared) for name in group}
     ranked = sorted(group, key=lambda name: gains[name].value, reverse=True)
     if len(ranked) == 1:
-        return Choice(ranked[0], None, None, tie=False, region=region)
+        return Choice(ranked[0], None, None, tie=False, region=region, level=level)
     first, second = ranked[:2]
     lead = gain_over(models[first], models[second], compared)
     tie = not _clear(lead)
     if tie and n_inputs[second] < n_inputs[first]:
         first, second = second, first
         lead = gain_over(models[first], models[second], compared)
-    return Choice(first, second, lead, tie, region)
+    return Choice(first, second, lead, tie, region, level)
 
 
 def _inside(props: Sequence[PricedProp], region: str) -> list[PricedProp]:
