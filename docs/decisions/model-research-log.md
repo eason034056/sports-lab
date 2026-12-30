@@ -23,6 +23,9 @@ A gain is how much better the probability is than one made from the price alone,
 | E8 combination | | | | | | | Not run: fewer than 2 passed |
 | Current model, for reference | All | None used | +0.000168 ± 0.000103 | 1.6 | +0.31% ± 0.56% | -0.43% ± 0.52% | |
 
+- "All" for E6 means a gain over all ten markets and returns over its 7 markets. E7 covers only props with enough other books.
+- E3 must be compared with the current model on the same props. With a clean injury clock the current model has a gain of +0.000260 ± 0.000190. The lead of E3 is +0.000159 ± 0.000081, or 2.0 errors.
+
 ### What we learned
 
 - **E2, E4, E5, and E6 never moved the price.** On held-out dates of 2023-24 their inputs did not help enough to keep one tree. Their returns are those of the price alone, not of an idea that lost money.
@@ -33,7 +36,9 @@ A gain is how much better the probability is than one made from the price alone,
 ### Checks
 
 - The scored run has the same number of props and offers as the trial.
-- No return is above +5% and no gain is more than 5 times that of the current model, so nothing looks like a leak.
+- The totals do not trigger the check for a leak: no total return is above +5%, and no total gain is more than 5 times that of the current model.
+- Three single markets have a return above +5%: E3 in `ra` (+6.57% ± 2.36%), E7 in `blk` (+5.44% ± 3.42%), and E2 in `ra` (+5.07% ± 2.48%). E2 kept no trees, so its return in `ra` is that of the price alone. With so many small groups a few such values can be noise. No test has shown that they are not a leak. None of them is used for a decision.
+- Not done, because nothing passed: a fit on made-up results, and a second run to compare the scores.
 - E1 fails far below zero, which is a surprise. Round 2 starts by looking for its cause in 2023-24.
 
 ### For the stop rule
