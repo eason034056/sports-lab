@@ -1,14 +1,14 @@
 """Try or score the experiments of the current round on prepared data.
 
 The experiments, their inputs, and the decision rules are registered in
-``docs/decisions/model-research-log.md`` before this runs. The pass marks are those of
+``docs/decisions/model-research-log-2.md`` before this runs. The pass marks are those of
 ``docs/decisions/model-experiments-2026-27.md``. Run
 ``python -m dispatcher.run_experiments --data-id <id>`` with one of these.
 
 ``--trial`` shows no real result of 2024-25. It draws every result from the bookmakers'
 probability, and then fits and scores as ``--score`` does. The bookmakers are right
 in those results, so an experiment that passes level 1 shows an error in the code. Then the
-trial fails. The player models still train on the real earlier seasons, as always.
+trial fails. The player models still read the real earlier games, as always.
 
 ``--score`` runs for real, once. It fits on 2023-24, judges on 2024-25, and prints the
 scores and the levels only after everything has run.
@@ -52,11 +52,10 @@ from backtest.edge import (
     prop_key,
 )
 from backtest.made_up import with_drawn_results
-from backtest.pass_marks import Score, passes, score_experiment
+from backtest.pass_marks import Score, choose, passes, score_experiment
 from backtest.player_model import predict_players
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
 from backtest.roi import QuoteKey
-from backtest.signals import fit_terms, gap, known_games, lookup, past_misses
 from db.constants import MARKETS
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import require_market
@@ -66,12 +65,11 @@ from dispatcher.measure_edge import train_before
 from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
-# True once the experiments of the current round are in ``model-research-log.md``. E9, below,
-# is scored. A trial of round 3 compares stronger player models in 2023-24.
-REGISTERED = False
-EXPERIMENT = "E9"
+# True once the experiments of the current round are in ``model-research-log-2.md``.
+REGISTERED = True
+# The player model of each experiment, from the simplest to the most complex.
+EXPERIMENTS = {"E10": "history", "E11": "both"}
 DRAW = 1
-MANY_GAMES = 10
 
 
 Props = dict[str, list[PricedProp]]
@@ -110,10 +108,10 @@ def main(
         if not REGISTERED:
             lines = diagnosis_lines(found, others)
         elif args.trial:
-            lines = trial_lines(found)
+            lines = trial_lines(found, others)
         else:
             # No score is shown until everything has run.
-            lines = list(score_lines(found))
+            lines = list(score_lines(found, others))
         for line in lines:
             print(line, flush=True)
         return 0
@@ -128,10 +126,7 @@ def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
     recipes = {
         "current": {prop.key: prop.prediction for prop in props},
         **others,
-        "both": {
-            prop.key: (others["history"][prop.key] + others["history_by_minute"][prop.key]) / 2
-            for prop in props
-        },
+        "both": _average(others),
     }
     for name, predictions in recipes.items():
         fitted = fit_price_model(_with_predictions(props, predictions))
@@ -149,6 +144,7 @@ class _OtherPrediction:
 
     def __init__(self, model: PriceModel, predictions: Mapping[QuoteKey, float]) -> None:
         self._model, self._predictions = model, predictions
+        self.weight = model.weight
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
         return self._model.probability_over(_with_predictions(props, self._predictions))
@@ -167,56 +163,92 @@ def _with_predictions(
     return [replace(prop, prediction=predictions[prop.key]) for prop in props]
 
 
-def trial_lines(found: Props) -> Iterator[str]:
+def trial_lines(found: Props, others: Predictions) -> Iterator[str]:
     """Score everything on drawn results. An experiment that passes level 1 is an error."""
     drawn = {season: with_drawn_results(props, seed=DRAW) for season, props in found.items()}
     passed = False
-    for line in score_lines(drawn):
+    for line in score_lines(drawn, others, show_misses=False):
         yield f"drawn {line}"
         passed = passed or "level1=pass" in line
     if passed:
         raise ValueError("an experiment passes on drawn results, so do not score it")
 
 
-def score_lines(found: Props) -> Iterator[str]:
-    """Fit E9 on the first season and judge it on the second."""
+def score_lines(found: Props, others: Predictions, *, show_misses: bool = True) -> Iterator[str]:
+    """Fit E10 and E11 on the first season and judge them on the second.
+
+    A drawn result keeps its distance to the line. So a trial must not show the
+    squared misses, which would tell something about the real results.
+    """
     first, second = (found[season] for season in SELECTION_LINE_SEASONS)
-    misses = lookup(past_misses(first) | past_misses(second), in_spreads=True)
+    predictions = {**others, "both": _average(others)}
     price_only, current = fit_price_only(first), fit_price_model(first)
-    fitted = fit_terms(first, {"gap": gap, "misses": misses})
-    if price_only is None or current is None or fitted is None:
+    if price_only is None or current is None:
         raise ValueError("too few props to fit")
+    price_over = KnownOver(second, price_only.probability_over(second))
     current_over = KnownOver(second, current.probability_over(second))
-    model = KnownOver(second, fitted.probability_over(second))
     judge = partial(
         score_experiment,
-        price_only=KnownOver(second, price_only.probability_over(second)),
+        price_only=price_over,
         current=current_over,
         props=second,
         region="all",
         markets=MARKETS,
     )
-    score = judge(EXPERIMENT, model=model)
-    levels = passes(score)
-    weight = fitted.weights["misses"]
-    yield f"score experiment={EXPERIMENT} weight={weight:+.4f} {_score_numbers(score)}"
-    for market, gain in score.market_gains.items():
-        lead = gain_over(model, current_over, [prop for prop in second if prop.market == market])
+    kept: dict[str, set[int]] = {}
+    models: dict[str, KnownOver] = {}
+    for experiment, name in EXPERIMENTS.items():
+        fitted = _fit_other(predictions[name], first)
+        if fitted is None:
+            raise ValueError("too few props to fit")
+        model = KnownOver(second, fitted.probability_over(second))
+        score = judge(experiment, model=model)
+        levels = passes(score)
         yield (
-            f"market experiment={EXPERIMENT} market={market} {_number('gain', gain, 6)} "
-            f"{_number('lead', lead, 6)} {_number('bets', score.market_bets[market], 4)}"
+            f"score experiment={experiment} {_number('weight', fitted.weight, 4)} "
+            f"{_score_numbers(score)}"
         )
-    games = known_games(second)
-    for name, many in ((f"at_least_{MANY_GAMES}", True), (f"under_{MANY_GAMES}", False)):
-        chosen = [prop for prop in second if (games[prop.key] >= MANY_GAMES) == many]
-        lead = gain_over(model, current_over, chosen)
-        yield f"known_games experiment={EXPERIMENT} group={name} {_number('lead', lead, 6)}"
-    yield f"levels experiment={EXPERIMENT} " + " ".join(
-        f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
-    )
-    keep = 2 in levels and weight > 0
-    yield f"decision experiment={EXPERIMENT} result={'keep' if keep else 'drop'}"
+        for market, gain in score.market_gains.items():
+            chosen = [prop for prop in second if prop.market == market]
+            misses = ""
+            if show_misses:
+                better = _with_predictions(chosen, predictions[name])
+                misses = (
+                    f" squared_miss={_squared_miss(better):.4f} "
+                    f"current_squared_miss={_squared_miss(chosen):.4f}"
+                )
+            yield (
+                f"market experiment={experiment} market={market} {_number('gain', gain, 6)} "
+                f"{_number('lead', gain_over(model, current_over, chosen), 6)} "
+                f"{_number('bets', score.market_bets[market], 4)}{misses}"
+            )
+        yield f"levels experiment={experiment} " + " ".join(
+            f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
+        )
+        keep = 2 in levels and fitted.weight.value > 0
+        yield f"decision experiment={experiment} result={'keep' if keep else 'drop'}"
+        if keep:
+            kept[experiment], models[experiment] = levels, model
     yield f"reference model=current {_score_numbers(judge('current', model=current_over))}"
+    order = {name: place for place, name in enumerate(EXPERIMENTS)}
+    best = choose(kept, models, order, (), price_over, second)
+    if best is None:
+        yield "winner experiment=none"
+    else:
+        yield (
+            f"winner experiment={best.name} level={best.level} second={best.second or 'none'} "
+            f"tie={'yes' if best.tie else 'no'} {_number('lead', best.lead, 6)}"
+        )
+
+
+def _average(others: Predictions) -> dict[QuoteKey, float]:
+    """Return the player model ``both``."""
+    by_minute = others["history_by_minute"]
+    return {key: (value + by_minute[key]) / 2 for key, value in others["history"].items()}
+
+
+def _squared_miss(props: Sequence[PricedProp]) -> float:
+    return float(np.mean([(prop.actual - prop.prediction) ** 2 for prop in props]))
 
 
 def _gather(
@@ -244,8 +276,7 @@ def _gather(
             yield from _add_market(prepared, found, others, clock)
             del prepared
     yield clock.line("props")
-    if not REGISTERED:
-        yield clock.line("players")
+    yield clock.line("players")
 
 
 def _add_market(
@@ -268,11 +299,10 @@ def _add_market(
                 newly_out=newly_out_minutes(in_season),
             )
         props.extend(priced.props)
-        if not REGISTERED:
-            with clock.step("players"):
-                keys = [prop_key(row) for row in lined]
-                for name, values in predict_players(season, prepared.rows, lined).items():
-                    others.setdefault(name, {}).update(zip(keys, values.tolist(), strict=True))
+        with clock.step("players"):
+            keys = [prop_key(row) for row in lined]
+            for name, values in predict_players(season, prepared.rows, lined).items():
+                others.setdefault(name, {}).update(zip(keys, values.tolist(), strict=True))
         yield (
             f"props market={market} season={season} "
             f"n={len(priced.props)} unpriced={priced.n_unpriced}"
