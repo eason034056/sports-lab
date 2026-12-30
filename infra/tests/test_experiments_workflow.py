@@ -57,3 +57,9 @@ def test_every_action_is_pinned_like_the_other_workflows() -> None:
     pins = [line.split("uses: ")[1] for line in lines if "uses: " in line]
     assert pins
     assert [pin for pin in pins if pin not in others] == []
+
+
+def test_a_busy_machine_does_not_slow_the_predictions() -> None:
+    [job] = yaml.safe_load(WORKFLOW.read_text())["jobs"].values()
+    [run] = [step for step in job["steps"] if "run_experiments" in step.get("run", "")]
+    assert run["env"]["OMP_NUM_THREADS"] == "1"

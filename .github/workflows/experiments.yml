@@ -49,4 +49,6 @@ jobs:
         env:
           DATA_ID: ${{ inputs.data_id }}
           MODELS_BUCKET: ${{ vars.MODELS_BUCKET }}
+          # Rows are predicted one by one. More threads only wait for each other.
+          OMP_NUM_THREADS: "1"
         run: uv run python -m dispatcher.run_experiments --data-id "$DATA_ID" --trial
