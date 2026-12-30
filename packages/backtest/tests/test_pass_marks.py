@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from backtest.correction import combine_inputs, current_inputs, fit_correction, with_price
 from backtest.edge import Estimate, PricedProp, fit_price_model, fit_price_only, gain_over
+from backtest.market_agreement import SUMS
 from backtest.pass_marks import Score, choose, passes, passes_comparison, score_experiment
 from test_correction import TIRED_COST, season
 
@@ -217,3 +218,57 @@ def test_the_choice_says_which_props_were_compared() -> None:
     clean = choose(levels, models, inputs, {"E2"}, Fixed(0.5), won_overs())
     whole = choose(levels, models, inputs, set(), Fixed(0.5), won_overs())
     assert (clean.region, whole.region) == ("clean_injury_clock", "all")
+
+
+def test_the_return_covers_only_the_markets_of_the_experiment() -> None:
+    # Overs win in pts and lose in stl.
+    props = [
+        replace(prop, actual=prop.line + (1 if prop.market == "pts" else -1))
+        for prop in season(seed=1, props=400)
+    ]
+    models = {"model": Fixed(0.6), "price_only": Fixed(0.6), "current": Fixed(0.55)}
+    found = score_experiment("E6", props=props, region="all", markets=("pts",), **models)
+    assert found.bets == found.market_bets["pts"]
+    assert found.price_only_bets == found.bets
+    assert found.bets.value > 0
+    # The gain and the lead still cover every market.
+    assert found.gain.n == found.lead.n == len(props)
+
+
+def test_the_choice_says_which_level_it_passed() -> None:
+    models = {"E1": Fixed(0.9), "E4": Fixed(0.55)}
+    inputs = {"E1": 43, "E4": 7}
+    worth_betting = {"E1": {1, 2}, "E4": {1, 3}}
+    better_model = {"E1": {1, 2}, "E4": {1}}
+    assert choose(worth_betting, models, inputs, set(), Fixed(0.5), won_overs()).level == 3
+    assert choose(better_model, models, inputs, set(), Fixed(0.5), won_overs()).level == 2
+
+
+def test_markets_that_e6_does_not_move_cannot_change_its_return() -> None:
+    untouched = ("stl", "blk", "fg3m")
+    names = (*SUMS, *untouched)
+    assert len(names) == 10
+    props = [
+        replace(prop, market=names[index % 10])
+        for index, prop in enumerate(season(seed=1, props=2_000, markets=("pts",)))
+    ]
+    other = [
+        replace(prop, actual=2 * prop.line - prop.actual) if prop.market in untouched else prop
+        for prop in props
+    ]
+    models = {"model": Fixed(0.6), "price_only": Fixed(0.58), "current": Fixed(0.55)}
+
+    def scored(name: str, props: list[PricedProp], markets: tuple[str, ...]) -> Score:
+        return score_experiment(name, props=props, region="all", markets=markets, **models)
+
+    before, after = (scored("E6", each, tuple(SUMS)) for each in (props, other))
+    assert (after.bets, after.price_only_bets) == (before.bets, before.price_only_bets)
+    assert after.market_bets == before.market_bets
+    assert set(before.market_bets) == set(SUMS)
+    assert (after.gain, after.clean_gain, after.lead) != (
+        before.gain,
+        before.clean_gain,
+        before.lead,
+    )
+    assert before.gain.n == before.lead.n == len(props)
+    assert scored("E8", other, names).bets != scored("E8", props, names).bets

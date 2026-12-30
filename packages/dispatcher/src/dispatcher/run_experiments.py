@@ -163,6 +163,10 @@ def main(
         if not bucket:
             raise ValueError("MODELS_BUCKET is required to read prepared data")
         store = S3ArtifactStore(s3_client() if s3 is None else s3, bucket)
+        # The order decides how the days are split for the fit.
+        markets = tuple(sorted(markets, key=MARKETS.index))
+        prepared_key(args.data_id, markets[0])  # Refuses a bad id before it is printed.
+        print(f"run mode={'trial' if args.trial else 'score'} data_id={args.data_id}", flush=True)
         found, clock = Found(), _Clock()
         for line in _gather(store, args.data_id, markets, found, clock, made_up=args.trial):
             print(line, flush=True)
@@ -259,7 +263,8 @@ def score_lines(found: Found) -> Iterator[str]:
         yield "winner experiment=none"
     else:
         yield (
-            f"winner experiment={best.name} region={best.region} second={best.second or 'none'} "
+            f"winner experiment={best.name} level={best.level} region={best.region} "
+            f"second={best.second or 'none'} "
             f"tie={'yes' if best.tie else 'no'} {_number('lead', best.lead, 6)}"
         )
 

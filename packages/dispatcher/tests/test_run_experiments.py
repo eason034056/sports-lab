@@ -92,6 +92,7 @@ def test_a_trial_prints_no_result(s3: WriteOnceS3, capsys: pytest.CaptureFixture
     out = capsys.readouterr().out
     kinds = {line.split()[0] for line in out.splitlines()}
     assert kinds <= {
+        "run",
         "data",
         "props",
         "inputs",
@@ -502,6 +503,7 @@ def test_the_experiments_that_know_something_pass_and_are_combined() -> None:
     (winner,) = printed(out, "winner")
     assert winner["experiment"] in {"E1", "E2", "E4", "E8"}
     assert winner["region"] == "clean_injury_clock"
+    assert winner["level"] in {"2", "3"}
 
 
 def test_minutes_times_rate_is_scored_with_its_own_prediction() -> None:
@@ -632,3 +634,36 @@ def test_a_market_named_twice_is_refused(
     assert run_experiments.main(argv, env=ENV, s3=s3) == 1
     captured = capsys.readouterr()
     assert "twice" in captured.err and captured.out == ""
+
+
+def test_a_run_names_its_data_and_reads_the_markets_in_a_fixed_order(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orders: list[tuple[str, ...]] = []
+
+    def gather(store: Any, data_id: str, markets: Any, *rest: Any, **options: Any) -> Any:
+        orders.append(tuple(markets))
+        return iter(())
+
+    monkeypatch.setattr(run_experiments, "_gather", gather)
+    monkeypatch.setattr(run_experiments, "score_lines", lambda found: iter(()))
+    capsys.readouterr()
+    argv = ["--data-id", "first", "--markets", ",".join(reversed(MARKETS)), "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
+    assert orders == [MARKETS]
+    assert printed(capsys.readouterr().out, "run") == [{"mode": "score", "data_id": "first"}]
+
+
+def test_a_bad_data_id_is_never_printed(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    argv = ["--data-id", "first\nwinner experiment=E1", "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_a_combination_with_the_other_markets_still_covers_all_ten() -> None:
+    every = {item.name: item for item in run_experiments.tree_experiments(run_experiments.Found())}
+    assert len(every["E6"].markets) == 7
+    assert run_experiments.combination([every["E4"], every["E6"]]).markets == MARKETS
