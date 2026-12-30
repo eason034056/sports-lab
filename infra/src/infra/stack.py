@@ -948,6 +948,7 @@ class SportsLabStack(Stack):
                     "**/pregame.py",
                     "**/train_job.py",
                     "**/measure_edge.py",
+                    "**/prepare_data.py",
                     "**/__pycache__/**",
                     "**/*.pyc",
                 ],
