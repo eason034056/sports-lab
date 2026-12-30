@@ -167,15 +167,19 @@ def trial_lines(found: Props, others: Predictions) -> Iterator[str]:
     """Score everything on drawn results. An experiment that passes level 1 is an error."""
     drawn = {season: with_drawn_results(props, seed=DRAW) for season, props in found.items()}
     passed = False
-    for line in score_lines(drawn, others):
+    for line in score_lines(drawn, others, show_misses=False):
         yield f"drawn {line}"
         passed = passed or "level1=pass" in line
     if passed:
         raise ValueError("an experiment passes on drawn results, so do not score it")
 
 
-def score_lines(found: Props, others: Predictions) -> Iterator[str]:
-    """Fit E10 and E11 on the first season and judge them on the second."""
+def score_lines(found: Props, others: Predictions, *, show_misses: bool = True) -> Iterator[str]:
+    """Fit E10 and E11 on the first season and judge them on the second.
+
+    A drawn result keeps its distance to the line. So a trial must not show the
+    squared misses, which would tell something about the real results.
+    """
     first, second = (found[season] for season in SELECTION_LINE_SEASONS)
     predictions = {**others, "both": _average(others)}
     price_only, current = fit_price_only(first), fit_price_model(first)
@@ -206,13 +210,17 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
         )
         for market, gain in score.market_gains.items():
             chosen = [prop for prop in second if prop.market == market]
-            better = _with_predictions(chosen, predictions[name])
+            misses = ""
+            if show_misses:
+                better = _with_predictions(chosen, predictions[name])
+                misses = (
+                    f" squared_miss={_squared_miss(better):.4f} "
+                    f"current_squared_miss={_squared_miss(chosen):.4f}"
+                )
             yield (
                 f"market experiment={experiment} market={market} {_number('gain', gain, 6)} "
                 f"{_number('lead', gain_over(model, current_over, chosen), 6)} "
-                f"{_number('bets', score.market_bets[market], 4)} "
-                f"squared_miss={_squared_miss(better):.4f} "
-                f"current_squared_miss={_squared_miss(chosen):.4f}"
+                f"{_number('bets', score.market_bets[market], 4)}{misses}"
             )
         yield f"levels experiment={experiment} " + " ".join(
             f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)

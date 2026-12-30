@@ -1,4 +1,4 @@
-"""Trying and scoring the registered experiment: the numbers and what stays hidden."""
+"""Trying and scoring the registered experiments: the numbers and what stays hidden."""
 
 from __future__ import annotations
 
@@ -161,6 +161,8 @@ def test_the_trial_draws_the_tired_players_away() -> None:
     out = "\n".join(run_experiments.trial_lines(*tired_seasons()))
     assert all(line.startswith("drawn ") for line in out.splitlines())
     assert "result=drop" in out and "result=keep" not in out and "level1=pass" not in out
+    # A drawn result keeps its distance to the line, so a squared miss would show a real one.
+    assert "squared_miss" not in out
 
 
 def test_an_experiment_that_passes_on_drawn_results_fails_the_trial(
