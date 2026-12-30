@@ -62,17 +62,15 @@ from backtest.correction import (
     fit_correction,
     with_price,
 )
-from backtest.counters import inputs_without_counters, one_season_later, without_counters
 from backtest.diagnosis import diagnose
 from backtest.edge import (
     Estimate,
     KnownOver,
-    OverModel,
     PricedProp,
-    PriceModel,
     clustered_mean,
     fit_price_model,
     fit_price_only,
+    line_gaps,
     newly_out_minutes,
     price_props,
     prop_key,
@@ -97,6 +95,16 @@ from backtest.price_comparison import (
     result_spread,
 )
 from backtest.roi import QuoteKey
+from backtest.signals import (
+    Term,
+    chance,
+    early_gap,
+    fit_terms,
+    gap,
+    lookup,
+    past_misses,
+    recent_bias,
+)
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from features.contract import FEATURE_NAMES
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
@@ -111,9 +119,7 @@ PRICE_NAMES = ("line", "price", "hours")
 # True once the experiments of the current round are in ``model-research-log.md``.
 # Round 1 is scored. A trial of round 2 shows where the recipes win and lose in 2023-24.
 REGISTERED = False
-# What round 1 kept for its trees on every current input. All of 2023-24 chose it,
-# so the diagnosis of the trees is a little too good.
-ROUND_ONE_TREES = 10
+SMALL_TREES = (10, 40)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,8 +152,6 @@ class Found:
     absences: dict[QuoteKey, float] = field(default_factory=dict)
     moves: dict[QuoteKey, Moves] = field(default_factory=dict)
     disagreements: dict[QuoteKey, Disagreement] = field(default_factory=dict)
-    # Predictions of player models that do not see the counters. Only a diagnosis fills it.
-    no_counters: dict[str, dict[QuoteKey, float]] | None = None
     # The date and profit of each E7 bet on the second season.
     bets: dict[str, list[tuple[Hashable, float]]] = field(default_factory=dict)
 
@@ -179,7 +183,6 @@ def main(
         found, clock = Found(), _Clock()
         if not REGISTERED:
             found.props = {SELECTION_LINE_SEASONS[0]: []}
-            found.no_counters = {"current": {}, "minutes_rate": {}}
         made_up = args.trial and REGISTERED
         for line in _gather(store, args.data_id, markets, found, clock, made_up=made_up):
             print(line, flush=True)
@@ -199,61 +202,46 @@ def main(
 
 
 def diagnosis_lines(found: Found) -> Iterator[str]:
-    """Show where the recipes of round 1 win and lose on held-out dates of the first season."""
+    """Compare new terms with the current model on held-out dates of the first season."""
     [props] = found.props.values()
-    rate = found.minutes_rate
-    both = {prop.key: (prop.prediction + rate[prop.key]) / 2 for prop in props}
-    trees = partial(fit_correction, n_trees=ROUND_ONE_TREES)
+    misses = lookup(past_misses(props), in_spreads=True)
+    bias = {
+        "market_bias": lookup(recent_bias(props, by_market=True)),
+        "league_bias": lookup(recent_bias(props, by_market=False)),
+    }
+    recipes: dict[str, Mapping[str, Term]] = {
+        "gap": {"gap": gap},
+        "chance": {"chance": chance},
+        "gap_chance": {"gap": gap, "chance": chance},
+        "gap_early": {"gap": gap, "early_gap": early_gap},
+        "gap_misses": {"gap": gap, "misses": misses},
+        "gap_bias": {"gap": gap, **bias},
+        "everything": {
+            "gap": gap,
+            "chance": chance,
+            "early_gap": early_gap,
+            "misses": misses,
+            **bias,
+        },
+    }
     yield from diagnose(
         props,
         {
-            "posted_price": lambda chosen: _PostedPrice(),
             "current": fit_price_model,
-            "minutes_rate": partial(_fit_other, rate),
-            "average": partial(_fit_other, both),
-            "trees": trees,
-            "trees_later": lambda chosen: _OneSeasonLater(trees(chosen)),
-            "trees_no_counters": partial(trees, inputs=inputs_without_counters),
+            **{name: partial(fit_terms, terms=terms) for name, terms in recipes.items()},
             **{
-                f"{name}_no_counters": partial(_fit_other, predictions)
-                for name, predictions in (found.no_counters or {}).items()
+                f"small_trees_{count}": partial(
+                    fit_correction, inputs=_gap_and_price, n_trees=count
+                )
+                for count in SMALL_TREES
             },
         },
     )
 
 
-class _PostedPrice:
-    """The bookmakers' probability without any fitted term."""
-
-    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
-        return np.array([prop.fair_over for prop in props])
-
-
-class _OneSeasonLater:
-    """A fitted model that meets the same props with the counters of the next season."""
-
-    def __init__(self, model: OverModel) -> None:
-        self._model = model
-
-    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
-        return self._model.probability_over(one_season_later(props))
-
-
-class _OtherPrediction:
-    """A fitted price model that reads another prediction than the one in the prop."""
-
-    def __init__(self, model: PriceModel, predictions: Mapping[QuoteKey, float]) -> None:
-        self._model, self._predictions = model, predictions
-
-    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
-        return self._model.probability_over(_with_predictions(props, self._predictions))
-
-
-def _fit_other(
-    predictions: Mapping[QuoteKey, float], props: Sequence[PricedProp]
-) -> _OtherPrediction | None:
-    fitted = fit_price_model(_with_predictions(props, predictions))
-    return None if fitted is None else _OtherPrediction(fitted, predictions)
+def _gap_and_price(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+    """Return the gap and the price inputs. The trees may correct the price alone too."""
+    return with_price(lambda chosen, scale: line_gaps(chosen, scale)[:, None])(props, spreads)
 
 
 def _trial(found: Found, clock: _Clock) -> Iterator[str]:
@@ -372,7 +360,8 @@ def _gather(
             yield from _add_market(prepared, found, clock, made_up=made_up)
             del prepared
     yield clock.line("props")
-    yield clock.line("E7")
+    if REGISTERED:
+        yield clock.line("E7")
 
 
 def tree_experiments(found: Found) -> tuple[Experiment, ...]:
@@ -479,6 +468,8 @@ def _add_market(
             f"props market={market} season={season} "
             f"n={len(priced.props)} unpriced={priced.n_unpriced}"
         )
+        if not REGISTERED:
+            continue
         if fits:
             found.fit_games.update(row.game_id for row in lined)
         found.lines.update((prop_key(row), lines[prop_key(row)]) for row in lined)
@@ -487,9 +478,6 @@ def _add_market(
         with clock.step("E3"):
             predictions = minutes_rate_predictions(season, prepared.rows, lined, market=market)
             found.minutes_rate.update(zip(map(prop_key, lined), predictions, strict=True))
-        if found.no_counters is not None:
-            with clock.step("no_counters"):
-                _predict_without_counters(found.no_counters, prepared, season, lined)
         with clock.step("E7"):
             if fits:
                 spread = result_spread(judged, lines)
@@ -502,25 +490,12 @@ def _add_market(
             f"offers experiment=E7 market={market} season={season} "
             f"props={len(np.unique(offers.prop))} n={len(offers.prop)}"
         )
+    if not REGISTERED:
+        return
     with clock.step("E4"):
         found.moves.update(line_moves(lines, quotes))
     with clock.step("E5"):
         found.disagreements.update(disagreements(lines, quotes))
-
-
-def _predict_without_counters(
-    found: dict[str, dict[QuoteKey, float]],
-    prepared: PreparedMarket,
-    season: str,
-    lined: Sequence[LabeledRow],
-) -> None:
-    market = prepared.market
-    past = without_counters([row for row in prepared.rows if row.season < season])
-    upcoming, keys = without_counters(lined), [prop_key(row) for row in lined]
-    model = train_before(season, past, market=market, recipe=RECIPE)
-    found["current"].update(zip(keys, model.predict(upcoming), strict=True))
-    rate = minutes_rate_predictions(season, past, upcoming, market=market)
-    found["minutes_rate"].update(zip(keys, rate, strict=True))
 
 
 def _with_made_up_results(

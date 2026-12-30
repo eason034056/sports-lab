@@ -1,13 +1,15 @@
 """Find where a recipe wins or loses against the price inside one season.
 
-Each prop is predicted by a fit that did not see its date. ``mixed`` holds out
-every fifth date, as the choice of the number of trees does. ``blocks`` holds
+Each prop is predicted by a fit without the props of its date. ``mixed`` holds
+out every fifth date, as the choice of the number of trees does. ``blocks`` holds
 out one fifth of the season at a time. ``forward`` learns only from the parts
 before. A pattern that lasts a few weeks can help in ``mixed`` and hurt in the
-other two.
+other two. In ``mixed`` and ``blocks``, an input made from past results may carry
+a held-out result into the fit through a later prop.
 
 ``current_gap`` and ``current_side`` compare the line with the prediction of the
-current model, whichever recipe is scored.
+current model, whichever recipe is scored. The gain is over a price that is fitted again on the
+same training dates. The lead is over the recipe named ``current``.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from backtest.edge import (
     PricedProp,
     clustered_mean,
     fit_price_only,
+    gain_over,
     line_gaps,
     score_model,
 )
@@ -67,14 +70,16 @@ def diagnose(props: Sequence[PricedProp], recipes: Mapping[str, Fit]) -> Iterato
         tested, price = held_out(props, fit_price_only, split)
         chosen = [prop for part in tested for prop in part]
         groups = _groups(chosen, gaps)
-        for name, fit in recipes.items():
-            _, model = held_out(props, fit, split)
+        models = {name: held_out(props, fit, split)[1] for name, fit in recipes.items()}
+        for name, model in models.items():
             for group, members in groups.items():
                 score = score_model(model, price, members)
                 if score is not None:
+                    lead = gain_over(model, models.get("current", price), members)
                     yield (
                         f"diagnosis recipe={name} split={split} group={group} "
-                        f"{_number('gain', score.gain, 6)} {_number('bets', score.bets, 4)} "
+                        f"{_number('gain', score.gain, 6)} "
+                        f"{_number('lead', lead, 6)} {_number('bets', score.bets, 4)} "
                         f"{_number('price_only_bets', score.price_only_bets, 4)}"
                     )
 
