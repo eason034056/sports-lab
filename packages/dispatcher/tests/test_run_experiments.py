@@ -79,8 +79,8 @@ def test_a_trial_counts_the_props_and_the_empty_inputs(
         (offers,) = printed(out, "offers", experiment="E7", season=season)
         assert (offers["props"], offers["n"]) == ("0", "0")
     steps = {row["step"] for row in printed(out, "cost")}
-    assert steps == {"read", "props", "E1", "E3", "E4", "E5", "E6", "E7"}
-    assert printed(out, "not_tried") == [{"experiments": "E2,E8"}]
+    assert steps == {"read", "props", "E1", "E2", "E3", "E4", "E5", "E6", "E7"}
+    assert printed(out, "not_tried") == [{"experiments": "E8"}]
     assert all({"seconds", "peak_so_far_gb"} <= set(row) for row in printed(out, "cost"))
 
 
@@ -89,7 +89,16 @@ def test_a_trial_prints_no_result(s3: WriteOnceS3, capsys: pytest.CaptureFixture
     assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
     out = capsys.readouterr().out
     kinds = {line.split()[0] for line in out.splitlines()}
-    assert kinds <= {"data", "props", "inputs", "empty", "offers", "not_tried", "cost"}
+    assert kinds <= {
+        "data",
+        "props",
+        "inputs",
+        "empty",
+        "offers",
+        "empty_share",
+        "not_tried",
+        "cost",
+    }
     for word in ("gain", "bets", "return", "trees", "weight", "error", "lead"):
         assert not re.search(rf"(?<![a-z]){word}(?![a-z])", out)
 
@@ -123,11 +132,48 @@ def test_a_trial_never_fits_on_the_real_results(
         S3ArtifactStore(s3, "models"), "s3://models/prepared/first/pts/manifest.json"
     )
     real = {row.game_id: row.actual for row in prepared.rows}
-    assert len(seen) == 5
+    assert len(seen) == 6
     for props in seen:
         changed = [prop.actual != real[prop.key[0]] for prop in props]
         assert len(changed) == N
         assert 0 < sum(changed) < N
+
+
+def test_the_trial_shows_how_often_new_absences_are_empty_at_each_time(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every team has a list, except 12 hours before tip. A game without a line is used too."""
+    store = S3ArtifactStore(s3, "models")
+    prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
+    rows = tuple(
+        replace(
+            row,
+            features=dict(row.features)
+            | {
+                "injury_report_available": 1.0,
+                "team_teammates_out": float(row.snapshot_point != "12h"),
+            },
+        )
+        for row in prepared.rows
+    )
+    opener = min((r for r in rows if r.season == "2024-25"), key=lambda r: r.tip_utc).game_id
+    lines = {key: line for key, line in prepared.lines.items() if key[0] != opener}
+    save_prepared(store, "prepared/listed/pts", replace(prepared, rows=rows, lines=lines))
+    capsys.readouterr()
+    argv = ["--data-id", "listed", "--markets", "pts", "--trial"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
+    out = capsys.readouterr().out
+    shares = {
+        (row["season"], row["point"]): (row["n"], row["empty"], row["share"])
+        for row in printed(out, "empty_share", experiment="E2")
+    }
+    # The first game of 2023-24 has no previous game. That of 2024-25 has no line, but it counts.
+    late = {("2023-24", p): (str(GAMES), "1", "0.167") for p in ("6h", "3h", "1h")}
+    late |= {("2024-25", p): (str(GAMES - 1), "0", "0.000") for p in ("6h", "3h", "1h")}
+    assert shares == late | {
+        ("2023-24", "12h"): (str(GAMES), str(GAMES), "1.000"),
+        ("2024-25", "12h"): (str(GAMES - 1), str(GAMES - 1), "1.000"),
+    }
 
 
 def test_made_up_results_are_a_fair_coin_per_player_and_game() -> None:
@@ -227,7 +273,7 @@ def test_the_markets_without_a_sum_are_left_out_of_that_experiment() -> None:
     by_name = {
         experiment.name: experiment for experiment in run_experiments.tree_experiments(found)
     }
-    assert set(by_name) == {"E1", "E4", "E5", "E6"}
+    assert set(by_name) == {"E1", "E2", "E4", "E5", "E6"}
     assert set(by_name["E6"].markets) == {"pts", "reb", "ast", "pr", "pa", "ra", "pra"}
     assert set(by_name["E4"].markets) == set(MARKETS)
 

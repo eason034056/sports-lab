@@ -11,13 +11,15 @@ market stops the job before any training. For each experiment it prints how
 many props there are, how many inputs are empty, the time, and the most memory
 the job has used so far. A market without props in a season stops it.
 
-``offers`` counts the prices that E7 may bet on. ``not_tried`` names the
-experiments that this commit cannot run.
+``empty_share`` is the part of the props at each decision time for which E2 does
+not know the absences. ``offers`` counts the prices that E7 may bet on.
+``not_tried`` names the experiments that this commit cannot run.
 
 Before anything is fitted on the results, a coin flip per prop moves each one to
-the other side of the line, so the time of the fit says nothing about the real results. A real fit
-that keeps trees takes a little longer, because the trial usually keeps none.
-The player models still train on the real earlier seasons, as always.
+the other side of the line, so the time of the fit says nothing about the real
+results. A real fit that keeps trees takes a little longer, because the trial
+usually keeps none. The player models still train on the real earlier seasons,
+as always.
 
 The output is public. It holds totals only.
 """
@@ -38,6 +40,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
+from backtest.absences import ABSENCE_NAMES, absence_changes, absence_inputs
 from backtest.book_disagreement import (
     DISAGREEMENT_NAMES,
     Disagreement,
@@ -71,7 +74,7 @@ from backtest.price_comparison import (
     result_spread,
 )
 from backtest.roi import QuoteKey
-from db.constants import MARKETS
+from db.constants import MARKETS, SNAPSHOT_POINTS
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import LabeledRow, require_market
 from models.history import SELECTION_LINE_SEASONS
@@ -81,7 +84,7 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 PRICE_NAMES = ("line", "price", "hours")
-NOT_TRIED = ("E2", "E8")
+NOT_TRIED = ("E8",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +107,7 @@ class Found:
     lines: dict[QuoteKey, float] = field(default_factory=dict)
     fit_games: set[int] = field(default_factory=set)
     minutes_rate: dict[QuoteKey, float] = field(default_factory=dict)
+    absences: dict[QuoteKey, float] = field(default_factory=dict)
     moves: dict[QuoteKey, Moves] = field(default_factory=dict)
     disagreements: dict[QuoteKey, Disagreement] = field(default_factory=dict)
 
@@ -179,6 +183,9 @@ def tree_experiments(found: Found) -> tuple[Experiment, ...]:
     gaps = market_gaps(found.lines, usual_from=found.fit_games)
     return (
         Experiment("E1", CURRENT_INPUT_NAMES, current_inputs),
+        Experiment(
+            "E2", (*ABSENCE_NAMES, *PRICE_NAMES), with_price(absence_inputs(found.absences))
+        ),
         Experiment("E4", (*MOVE_NAMES, *PRICE_NAMES), with_price(move_inputs(found.moves))),
         Experiment(
             "E5",
@@ -237,6 +244,8 @@ def _add_market(prepared: PreparedMarket, found: Found, clock: _Clock) -> Iterat
         if fits:
             found.fit_games.update(row.game_id for row in lined)
         found.lines.update((prop_key(row), lines[prop_key(row)]) for row in lined)
+        with clock.step("E2"):
+            found.absences.update(absence_changes(in_season))
         with clock.step("E3"):
             predictions = minutes_rate_predictions(season, prepared.rows, lined, market=market)
             found.minutes_rate.update(zip(map(prop_key, lined), predictions, strict=True))
@@ -289,6 +298,15 @@ def _input_lines(
         f"inputs experiment={experiment.name} season={season} n={len(props)} "
         f"columns={empty.shape[1]} with_empty={int(empty.any(axis=1).sum())}"
     )
+    if experiment.name == "E2":
+        # A team without an injury list is most likely long before tip.
+        for point in SNAPSHOT_POINTS:
+            at_point = empty[[prop.snapshot_point == point for prop in props]].any(axis=1)
+            if len(at_point):
+                yield (
+                    f"empty_share experiment=E2 season={season} point={point} n={len(at_point)} "
+                    f"empty={int(at_point.sum())} share={at_point.mean():.3f}"
+                )
     for name, count in zip(experiment.columns, empty.sum(axis=0).tolist(), strict=True):
         if count:
             yield f"empty experiment={experiment.name} season={season} input={name} n={count}"
