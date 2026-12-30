@@ -31,40 +31,32 @@ import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
-from backtest.correction import fit_correction, with_price
 from backtest.diagnosis import diagnose
 from backtest.edge import (
     Estimate,
     KnownOver,
     PricedProp,
+    PriceModel,
     fit_price_model,
     fit_price_only,
     gain_over,
-    line_gaps,
     newly_out_minutes,
     price_props,
     prop_key,
 )
 from backtest.made_up import with_drawn_results
 from backtest.pass_marks import Score, passes, score_experiment
+from backtest.player_model import predict_players
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
-from backtest.signals import (
-    Term,
-    chance,
-    early_gap,
-    fit_terms,
-    gap,
-    known_games,
-    lookup,
-    past_misses,
-    recent_bias,
-)
+from backtest.roi import QuoteKey
+from backtest.signals import fit_terms, gap, known_games, lookup, past_misses
 from db.constants import MARKETS
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import require_market
@@ -74,15 +66,16 @@ from dispatcher.measure_edge import train_before
 from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
-# True once the experiments of the current round are in ``model-research-log.md``.
-REGISTERED = True
+# True once the experiments of the current round are in ``model-research-log.md``. E9, below,
+# is scored. A trial of round 3 compares stronger player models in 2023-24.
+REGISTERED = False
 EXPERIMENT = "E9"
 DRAW = 1
 MANY_GAMES = 10
-SMALL_TREES = (10, 40)
 
 
 Props = dict[str, list[PricedProp]]
+Predictions = dict[str, dict[QuoteKey, float]]
 
 
 def main(
@@ -111,10 +104,11 @@ def main(
         print(f"run mode={'trial' if args.trial else 'score'} data_id={args.data_id}", flush=True)
         seasons = SELECTION_LINE_SEASONS if REGISTERED else SELECTION_LINE_SEASONS[:1]
         found: Props = {season: [] for season in seasons}
-        for line in _gather(store, args.data_id, markets, found, _Clock()):
+        others: Predictions = {}
+        for line in _gather(store, args.data_id, markets, found, others, _Clock()):
             print(line, flush=True)
         if not REGISTERED:
-            lines = diagnosis_lines(found)
+            lines = diagnosis_lines(found, others)
         elif args.trial:
             lines = trial_lines(found)
         else:
@@ -128,47 +122,49 @@ def main(
         return 1
 
 
-def diagnosis_lines(found: Props) -> Iterator[str]:
-    """Compare new terms with the current model on held-out dates of the first season."""
+def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
+    """Compare stronger player models with the current one on held-out dates of one season."""
     [props] = found.values()
-    misses = lookup(past_misses(props), in_spreads=True)
-    bias = {
-        "market_bias": lookup(recent_bias(props, by_market=True)),
-        "league_bias": lookup(recent_bias(props, by_market=False)),
-    }
-    recipes: dict[str, Mapping[str, Term]] = {
-        "gap": {"gap": gap},
-        "chance": {"chance": chance},
-        "gap_chance": {"gap": gap, "chance": chance},
-        "gap_early": {"gap": gap, "early_gap": early_gap},
-        "gap_misses": {"gap": gap, "misses": misses},
-        "gap_bias": {"gap": gap, **bias},
-        "everything": {
-            "gap": gap,
-            "chance": chance,
-            "early_gap": early_gap,
-            "misses": misses,
-            **bias,
+    recipes = {
+        "current": {prop.key: prop.prediction for prop in props},
+        **others,
+        "both": {
+            prop.key: (others["history"][prop.key] + others["history_by_minute"][prop.key]) / 2
+            for prop in props
         },
     }
+    for name, predictions in recipes.items():
+        fitted = fit_price_model(_with_predictions(props, predictions))
+        if fitted is None:
+            raise ValueError("too few props to diagnose")
+        yield f"weight recipe={name} {_number('weight', fitted.weight, 4)}"
     yield from diagnose(
         props,
-        {
-            "current": fit_price_model,
-            **{name: partial(fit_terms, terms=terms) for name, terms in recipes.items()},
-            **{
-                f"small_trees_{count}": partial(
-                    fit_correction, inputs=_gap_and_price, n_trees=count
-                )
-                for count in SMALL_TREES
-            },
-        },
+        {name: partial(_fit_other, predictions) for name, predictions in recipes.items()},
     )
 
 
-def _gap_and_price(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
-    """Return the gap and the price inputs. The trees may correct the price alone too."""
-    return with_price(lambda chosen, scale: line_gaps(chosen, scale)[:, None])(props, spreads)
+class _OtherPrediction:
+    """A fitted price model that reads another prediction than the one in the prop."""
+
+    def __init__(self, model: PriceModel, predictions: Mapping[QuoteKey, float]) -> None:
+        self._model, self._predictions = model, predictions
+
+    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
+        return self._model.probability_over(_with_predictions(props, self._predictions))
+
+
+def _fit_other(
+    predictions: Mapping[QuoteKey, float], props: Sequence[PricedProp]
+) -> _OtherPrediction | None:
+    fitted = fit_price_model(_with_predictions(props, predictions))
+    return None if fitted is None else _OtherPrediction(fitted, predictions)
+
+
+def _with_predictions(
+    props: Sequence[PricedProp], predictions: Mapping[QuoteKey, float]
+) -> list[PricedProp]:
+    return [replace(prop, prediction=predictions[prop.key]) for prop in props]
 
 
 def trial_lines(found: Props) -> Iterator[str]:
@@ -228,6 +224,7 @@ def _gather(
     data_id: str,
     markets: Sequence[str],
     found: Props,
+    others: Predictions,
     clock: _Clock,
 ) -> Iterator[str]:
     with TemporaryDirectory() as folder:
@@ -244,12 +241,16 @@ def _gather(
             if prepared.market != market:
                 key = prepared_key(data_id, market)
                 raise ValueError(f"{key} holds {prepared.market}, not {market}")
-            yield from _add_market(prepared, found, clock)
+            yield from _add_market(prepared, found, others, clock)
             del prepared
     yield clock.line("props")
+    if not REGISTERED:
+        yield clock.line("players")
 
 
-def _add_market(prepared: PreparedMarket, found: Props, clock: _Clock) -> Iterator[str]:
+def _add_market(
+    prepared: PreparedMarket, found: Props, others: Predictions, clock: _Clock
+) -> Iterator[str]:
     market, lines = prepared.market, prepared.lines
     yield f"data market={market} code_sha={prepared.code_sha} read_on={prepared.read_on}"
     for season, props in found.items():
@@ -267,6 +268,11 @@ def _add_market(prepared: PreparedMarket, found: Props, clock: _Clock) -> Iterat
                 newly_out=newly_out_minutes(in_season),
             )
         props.extend(priced.props)
+        if not REGISTERED:
+            with clock.step("players"):
+                keys = [prop_key(row) for row in lined]
+                for name, values in predict_players(season, prepared.rows, lined).items():
+                    others.setdefault(name, {}).update(zip(keys, values.tolist(), strict=True))
         yield (
             f"props market={market} season={season} "
             f"n={len(priced.props)} unpriced={priced.n_unpriced}"

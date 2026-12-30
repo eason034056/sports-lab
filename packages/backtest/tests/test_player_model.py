@@ -1,0 +1,153 @@
+"""A stronger player model, checked on made-up players."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+
+import numpy as np
+import pytest
+from backtest.player_model import (
+    COUNTERS,
+    HISTORY_NAMES,
+    MODELS,
+    long_history,
+    predict_players,
+)
+from rows import labeled_row
+
+START = date(2022, 11, 1)
+UTC = UTC
+
+
+def played(day: int, *, player: int = 1, actual: float, minutes: float, point: str = "1h", **more):
+    when = START + timedelta(days=day)
+    tip = datetime(when.year, when.month, when.day, 23, tzinfo=UTC)
+    row = labeled_row(market="pts")
+    return replace(
+        row,
+        game_id=1000 * day + player,
+        player_id=player,
+        snapshot_point=point,
+        game_date_et=when,
+        tip_utc=tip,
+        as_of=tip - timedelta(hours=int(point[:-1])),
+        actual=actual,
+        minutes=minutes,
+        **more,
+    )
+
+
+def column(rows, name: str) -> list[float]:
+    return long_history(rows)[:, HISTORY_NAMES.index(name)].tolist()
+
+
+def test_the_history_weighs_games_by_age_and_keeps_players_apart() -> None:
+    rows = [
+        played(0, actual=10.0, minutes=20.0),
+        played(3, actual=30.0, minutes=30.0),
+        played(3, player=2, actual=99.0, minutes=40.0),
+        played(6, actual=0.0, minutes=10.0),
+    ]
+    old = 0.5 ** (1 / 40)
+    assert column(rows, "minutes_40")[3] == pytest.approx((old * 20 + 30) / (old + 1))
+    assert column(rows, "output_40")[3] == pytest.approx((old * 10 + 30) / (old + 1))
+    assert column(rows, "rate_40")[3] == pytest.approx((old * 10 + 30) / (old * 20 + 30))
+    assert column(rows, "games") == [0.0, 1.0, 0.0, 2.0]
+    assert np.isnan(long_history(rows)[0, HISTORY_NAMES.index("rate_40")])
+
+
+def test_a_game_of_the_day_before_is_not_used_and_one_game_counts_once() -> None:
+    rows = [
+        *(played(0, actual=10.0, minutes=20.0, point=point) for point in ("12h", "6h", "1h")),
+        played(1, actual=50.0, minutes=20.0),
+        played(2, actual=50.0, minutes=20.0),
+    ]
+    assert column(rows, "games") == [0.0, 0.0, 0.0, 0.0, 1.0]
+    assert column(rows, "output_40")[4] == pytest.approx(10.0)
+
+
+def test_the_number_of_games_stops_at_one_season() -> None:
+    rows = [played(2 * number, actual=10.0, minutes=20.0) for number in range(90)]
+    assert column(rows, "games") == [float(min(number, 82)) for number in range(90)]
+
+
+def test_the_counts_that_never_start_again_reach_no_model() -> None:
+    rows = league(seed=3)
+    counted = [
+        replace(row, features={**row.features, **{name: float(row.game_id) for name in COUNTERS}})
+        for row in rows
+    ]
+    plain, other = (
+        predict_players("2023-24", chosen, [row for row in chosen if row.season == "2023-24"])
+        for chosen in (rows, counted)
+    )
+    for name in MODELS:
+        assert np.array_equal(plain[name], other[name])
+
+
+def test_a_later_result_changes_no_earlier_history_whatever_the_order() -> None:
+    rng = np.random.default_rng(0)
+    rows = [
+        played(day, player=player, actual=float(rng.poisson(12)), minutes=30.0)
+        for day in range(0, 60, 2)
+        for player in (1, 2, 3)
+    ]
+    changed = [
+        replace(row, actual=99.0, minutes=5.0) if row.game_date_et > START + timedelta(30) else row
+        for row in rows
+    ]
+    until = [i for i, row in enumerate(rows) if row.game_date_et <= START + timedelta(32)]
+    before, after = long_history(rows), long_history(changed)
+    assert np.array_equal(before[until], after[until], equal_nan=True)
+    assert not np.array_equal(before, after, equal_nan=True)
+    assert np.array_equal(long_history(rows[::-1])[::-1], before, equal_nan=True)
+
+
+def league(*, seed: int):
+    """Players with a lasting skill that the short averages in the features do not show."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for player in range(60):
+        skill = rng.normal(15.0, 4.0)
+        for number in range(100):
+            season = "2022-23" if number < 60 else "2023-24"
+            minutes = float(rng.uniform(20, 36))
+            actual = float(max(0.0, skill * minutes / 28 + rng.normal(0, 3)))
+            rows.append(
+                played(3 * number, player=player, actual=actual, minutes=minutes, season=season)
+            )
+    return rows
+
+
+@pytest.mark.parametrize("name", [name for name in MODELS if "history" in name])
+def test_the_history_finds_a_lasting_skill(name: str) -> None:
+    rows = league(seed=0)
+    found = predict_players(
+        "2023-24", rows, [r for r in rows if r.season == "2023-24"], names=[name]
+    )
+    actual = np.array([row.actual for row in rows if row.season == "2023-24"])
+    assert np.corrcoef(found[name], actual)[0, 1] > 0.6
+
+
+def test_no_result_of_the_predicted_season_reaches_the_fit() -> None:
+    rows = league(seed=1)
+    upcoming = [row for row in rows if row.season == "2023-24"]
+    last = max(row.game_date_et for row in upcoming)
+    changed = [
+        replace(row, actual=row.actual + 50.0) if row.game_date_et == last else row for row in rows
+    ]
+    first = predict_players("2023-24", rows, upcoming)
+    second = predict_players("2023-24", changed, upcoming)
+    assert set(first) == set(MODELS)
+    for name in MODELS:
+        assert np.array_equal(first[name], second[name])
+
+
+def test_the_plain_model_does_not_see_the_history() -> None:
+    rows = league(seed=2)
+    upcoming = [row for row in rows if row.season == "2023-24"]
+    # Every feature is the same for every player, so only the history can tell them apart.
+    found = predict_players("2023-24", rows, upcoming, names=["more_trees", "history"])
+    assert np.ptp(found["more_trees"]) == pytest.approx(0.0, abs=1e-9)
+    assert np.ptp(found["history"]) > 1.0
