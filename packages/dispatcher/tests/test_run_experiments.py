@@ -30,6 +30,12 @@ TRIAL = ["--data-id", "first", "--markets", "pts", "--trial"]
 N = GAMES * len(SNAPSHOT_POINTS)
 
 
+@pytest.fixture(autouse=True)
+def registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests are about a round whose experiments are registered."""
+    monkeypatch.setattr(run_experiments, "REGISTERED", True)
+
+
 @pytest.fixture
 def s3(slate: Any, monkeypatch: pytest.MonkeyPatch) -> WriteOnceS3:
     monkeypatch.setattr("backtest.edge.MIN_PROPS", N)
@@ -680,3 +686,50 @@ def test_a_combination_is_ranked_on_a_clean_clock_only_when_it_holds_e2(
     monkeypatch.setattr(run_experiments, "passes", lambda score: levels.get(score.name, set()))
     (winner,) = printed(scored.__wrapped__(0.0), "winner")
     assert (winner["experiment"], winner["region"]) == ("E8", region)
+
+
+def test_nothing_is_scored_before_the_experiments_are_registered(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_experiments, "REGISTERED", False)
+    capsys.readouterr()
+    assert run_experiments.main(["--data-id", "first", "--score"], env=ENV, s3=s3) == 1
+    captured = capsys.readouterr()
+    assert "registered" in captured.err and captured.out == ""
+
+
+def test_before_that_a_trial_reads_only_the_first_season(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_experiments, "REGISTERED", False)
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        run_experiments, "diagnosis_lines", lambda found: seen.append(found) or iter(["bias x=1"])
+    )
+    store = S3ArtifactStore(s3, "models")
+    prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
+    real = {prop_key(row): row.actual for row in prepared.rows}
+    capsys.readouterr()
+    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
+    out = capsys.readouterr().out
+    assert "bias x=1" in out and "2024-25" not in out
+    [found] = seen
+    assert list(found.props) == ["2023-24"]
+    assert all(prop.actual == real[prop.key] for prop in found.props["2023-24"])
+
+
+def test_the_diagnosis_compares_the_recipes_of_round_one() -> None:
+    found = run_experiments.Found()
+    del found.props["2024-25"]
+    found.props["2023-24"] = list(made_up_season(seed=1, tired_cost=1.0))
+    for prop in found.props["2023-24"]:
+        found.minutes_rate[prop.key] = prop.line - 6 * prop.features["is_b2b"]
+    rows = printed("\n".join(run_experiments.diagnosis_lines(found)), "diagnosis")
+    names = {row["recipe"] for row in rows}
+    assert names == {"posted_price", "current", "minutes_rate", "average", "trees"}
+    gain = {
+        row["recipe"]: float(row["gain"])
+        for row in rows
+        if (row["split"], row["group"]) == ("forward", "all")
+    }
+    assert gain["minutes_rate"] > gain["average"] > gain["current"]

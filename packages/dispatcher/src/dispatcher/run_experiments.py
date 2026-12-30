@@ -20,8 +20,12 @@ seasons, as always.
 and prints the scores, the levels, and the winner only after the last experiment
 has run. E8 joins the inputs of the experiments that pass level 1.
 
-Both copy the data of every market to a temporary folder first, so a missing one
-stops the job before any training. A market without props in a season stops it
+Between two rounds ``--score`` is refused. ``--trial`` then reads only 2023-24 and
+prints, with its real results, where the recipes win and lose on held-out dates.
+Those results are practice data under ``docs/decisions/model-research-rounds.md``.
+
+Every mode copies the data of every market to a temporary folder first, so a
+missing one stops the job before any training. A market without props in a season stops it
 too. The output is public. It holds totals only.
 """
 
@@ -58,9 +62,12 @@ from backtest.correction import (
     fit_correction,
     with_price,
 )
+from backtest.diagnosis import diagnose
 from backtest.edge import (
     Estimate,
+    KnownOver,
     PricedProp,
+    PriceModel,
     clustered_mean,
     fit_price_model,
     fit_price_only,
@@ -99,6 +106,11 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 PRICE_NAMES = ("line", "price", "hours")
+# True once the experiments of the current round are in ``model-research-log.md``.
+# Round 1 is scored. A trial of round 2 shows where the recipes win and lose in 2023-24.
+REGISTERED = False
+# What round 1 kept for its trees on every current input.
+ROUND_ONE_TREES = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,16 +147,6 @@ class Found:
     bets: dict[str, list[tuple[Hashable, float]]] = field(default_factory=dict)
 
 
-class _Known:
-    """Probabilities worked out once, so that every region reads the same ones."""
-
-    def __init__(self, props: Sequence[PricedProp], over: np.ndarray) -> None:
-        self._over = dict(zip((prop.key for prop in props), over.tolist(), strict=True))
-
-    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
-        return np.array([self._over[prop.key] for prop in props])
-
-
 def main(
     argv: list[str] | None = None, *, env: Mapping[str, str] | None = None, s3: Any = None
 ) -> int:
@@ -157,6 +159,8 @@ def main(
         markets = tuple(require_market(item.strip()) for item in args.markets.split(","))
         if len(set(markets)) != len(markets):
             raise ValueError("a market is named twice")
+        if args.score and not REGISTERED:
+            raise ValueError("the experiments of this round are not registered yet")
         if args.score and set(markets) != set(MARKETS):
             raise ValueError("--score needs all ten markets")
         bucket = env.get("MODELS_BUCKET", "").strip()
@@ -168,15 +172,65 @@ def main(
         prepared_key(args.data_id, markets[0])  # Refuses a bad id before it is printed.
         print(f"run mode={'trial' if args.trial else 'score'} data_id={args.data_id}", flush=True)
         found, clock = Found(), _Clock()
-        for line in _gather(store, args.data_id, markets, found, clock, made_up=args.trial):
+        if not REGISTERED:
+            found.props = {SELECTION_LINE_SEASONS[0]: []}
+        made_up = args.trial and REGISTERED
+        for line in _gather(store, args.data_id, markets, found, clock, made_up=made_up):
             print(line, flush=True)
-        # No score is shown until the last experiment has run.
-        for line in _trial(found, clock) if args.trial else list(score_lines(found)):
+        if not REGISTERED:
+            lines = diagnosis_lines(found)
+        elif args.trial:
+            lines = _trial(found, clock)
+        else:
+            # No score is shown until the last experiment has run.
+            lines = list(score_lines(found))
+        for line in lines:
             print(line, flush=True)
         return 0
     except (OSError, RuntimeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+
+
+def diagnosis_lines(found: Found) -> Iterator[str]:
+    """Show where the recipes of round 1 win and lose on held-out dates of the first season."""
+    [props] = found.props.values()
+    rate = found.minutes_rate
+    both = {prop.key: (prop.prediction + rate[prop.key]) / 2 for prop in props}
+    yield from diagnose(
+        props,
+        {
+            "posted_price": lambda chosen: _PostedPrice(),
+            "current": fit_price_model,
+            "minutes_rate": partial(_fit_other, rate),
+            "average": partial(_fit_other, both),
+            "trees": partial(fit_correction, n_trees=ROUND_ONE_TREES),
+        },
+    )
+
+
+class _PostedPrice:
+    """The bookmakers' probability without any fitted term."""
+
+    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
+        return np.array([prop.fair_over for prop in props])
+
+
+class _OtherPrediction:
+    """A fitted price model that reads another prediction than the one in the prop."""
+
+    def __init__(self, model: PriceModel, predictions: Mapping[QuoteKey, float]) -> None:
+        self._model, self._predictions = model, predictions
+
+    def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
+        return self._model.probability_over(_with_predictions(props, self._predictions))
+
+
+def _fit_other(
+    predictions: Mapping[QuoteKey, float], props: Sequence[PricedProp]
+) -> _OtherPrediction | None:
+    fitted = fit_price_model(_with_predictions(props, predictions))
+    return None if fitted is None else _OtherPrediction(fitted, predictions)
 
 
 def _trial(found: Found, clock: _Clock) -> Iterator[str]:
@@ -204,16 +258,16 @@ def score_lines(found: Found) -> Iterator[str]:
         raise ValueError("too few props to fit the price")
     judge = partial(
         score_experiment,
-        price_only=_Known(second, price_only.probability_over(second)),
-        current=_Known(second, current.probability_over(second)),
+        price_only=KnownOver(second, price_only.probability_over(second)),
+        current=KnownOver(second, current.probability_over(second)),
         props=second,
     )
     single = tree_experiments(found)
-    models: dict[str, _Known] = {}
+    models: dict[str, KnownOver] = {}
     levels: dict[str, set[int]] = {}
     n_inputs: dict[str, int] = {}
 
-    def score(name: str, model: _Known, about: str, region: str, markets: Sequence[str]):
+    def score(name: str, model: KnownOver, about: str, region: str, markets: Sequence[str]):
         found_score = judge(name, model=model, region=region, markets=markets)
         models[name], levels[name] = model, passes(found_score)
         yield from _score_text(found_score, about, levels[name])
@@ -223,7 +277,7 @@ def score_lines(found: Found) -> Iterator[str]:
         n_inputs[experiment.name] = len(experiment.columns)
         yield from score(
             experiment.name,
-            _Known(second, fitted.probability_over(second)),
+            KnownOver(second, fitted.probability_over(second)),
             f"inputs={len(experiment.columns)} trees={fitted.n_trees}",
             experiment.region,
             experiment.markets,
@@ -231,7 +285,7 @@ def score_lines(found: Found) -> Iterator[str]:
     n_inputs["E3"] = len(FEATURE_NAMES)
     yield from score(
         "E3",
-        _Known(second, _fit_minutes_rate(found)),
+        KnownOver(second, _fit_minutes_rate(found)),
         f"inputs={n_inputs['E3']}",
         CLEAN,
         MARKETS,
@@ -246,7 +300,7 @@ def score_lines(found: Found) -> Iterator[str]:
         n_inputs["E8"] = len(combined.columns)
         yield from score(
             "E8",
-            _Known(second, fitted.probability_over(second)),
+            KnownOver(second, fitted.probability_over(second)),
             f"inputs={len(combined.columns)} trees={fitted.n_trees} "
             f"combines={','.join(experiment.name for experiment in passed)}",
             combined.region,
