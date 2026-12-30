@@ -180,6 +180,20 @@ def retire_model_version(conn, version: str) -> dict:
     return row
 
 
+def add_metrics(conn, version: str, extra: Mapping) -> None:
+    """Merge ``extra`` into the metrics of ``version``. A key it already has is replaced."""
+    updated = conn.execute(
+        """
+        UPDATE model_versions
+        SET metrics = metrics || %(extra)s
+        WHERE version = %(version)s
+        """,
+        {"extra": Jsonb(json_ready(extra)), "version": version},
+    )
+    if updated.rowcount != 1:
+        raise ValueError(f"unknown model version {version}")
+
+
 def load_registered_model(conn, version: str, store) -> TrainedModel:
     """Load the bundle stored at the version's URI."""
     row = get_model_version(conn, version)

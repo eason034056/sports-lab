@@ -17,6 +17,8 @@ Daily ingest and game-log publish run in the Fargate task started by EventBridge
 
 After it uploads the game logs, the daily job waits 75 seconds for the CloudFront cache and runs `publish verify` against the public site. A mismatch has to show up twice before the job fails. A run that finished every stage ends with the line `daily ok`.
 
+Before that check, it writes how the live predictions did to `reports/forward-test/<season>.json` in the raw bucket. See [Read the live results](#read-the-live-results).
+
 ## What each alert means
 
 Every alert emails the `sports-lab-alerts` topic.
@@ -50,6 +52,32 @@ rule=$(aws events list-rules --region us-east-1 --query "Rules[?starts_with(Name
 aws events disable-rule --region us-east-1 --name "$rule"
 aws events enable-rule --region us-east-1 --name "$rule"
 ```
+
+## Read the live results
+
+The daily job grades every prediction of the season against the box scores and the prices that books posted. The file is private. Each run rebuilds it from the database, so a failed run or a corrected box score needs no repair.
+
+Results by day:
+
+```bash
+raw=$(aws ssm get-parameter --region us-east-1 --name /sports-lab/buckets/raw --query Parameter.Value --output text)
+aws s3 cp "s3://$raw/reports/forward-test/2026-27.json" - | jq -r '["model","date","bets","roi","favorite_roi","hit_rate"], (.models[] | .model as $m | .days[] | [$m, .date, .bets, .roi, .favorite_roi, .hit_rate]) | @tsv' | column -t
+```
+
+Each model has a `total`, its `days`, and its `cells` (market and snapshot point). They hold the same fields:
+
+| Field | Meaning |
+| --- | --- |
+| `bets` | Predictions with a line, a side, a result, and a posted price for both sides of that line |
+| `no_line`, `no_side`, `no_result`, `unpriced` | Why the other predictions are not bets. A player who did not play has no result, because books return that stake |
+| `roi` | Profit per unit staked, at the average posted price. `-0.045` is a loss of 4.5% |
+| `roi_ci_low` | The lower bound of `roi` when whole days are resampled. Above 0 means the profit is unlikely to be luck. Empty until there are two days |
+| `favorite_roi` | The same bets, always on the side that pays less. A model with skill beats this |
+| `hit_rate` | Share of bets won. Pushes are left out |
+| `clv` | How far the line moved toward our side by the last snapshot. Always 0 at `1h` |
+| `mae`, `line_mae` | Average miss of the prediction, and of the line |
+
+The four snapshot points of one prop are four bets on the same result, so `bets` overstates how much evidence there is. Read `roi_ci_low`, not only `roi`. Days without predictions are not listed.
 
 ## Failure triage
 
@@ -114,13 +142,13 @@ for market in pts reb ast fg3m stl blk pr pa ra pra; do
 done
 ```
 
-3. Read the result in `/ecs/sports-lab-snapshot`, in the log streams that start with `train/`. A finished run prints `gate`, `candidates registered=` and `returns` lines. A failed run emails `sports-lab-alerts`. The model stays a candidate either way.
+3. Read the result in `/ecs/sports-lab-snapshot`, in the log streams that start with `train/`. A finished run prints `gate`, `candidates registered=` and `returns` lines, and stores the market's return on the holdout season with the model. A failed run emails `sports-lab-alerts`. The model stays a candidate either way.
 
 ```bash
 aws logs tail /ecs/sports-lab-snapshot --region us-east-1 --since 12h --log-stream-name-prefix train/
 ```
 
-4. Promote one version on the production task. That image is the one that will load the model, so it refuses a model it cannot use.
+4. Promote one version on the production task. That image is the one that will load the model, so it refuses a model it cannot use. It prints the stored returns of the candidate and the live model of that market.
 
 ```bash
 version="$experiment:pts:holdout"
@@ -130,6 +158,11 @@ aws ecs run-task --region us-east-1 --cluster sports-lab --launch-type FARGATE \
   --query "tasks[0].taskArn" --output text
 ```
 
+The promotion is refused when the candidate's return is below the live model's, when either return is missing, or when the two were not scored on the same bets. A loss is not a reason to refuse, because no model makes a profit yet. The rule is in `packages/backtest/src/backtest/promotion.py`.
+
+- A return is missing or the bets differ: run step 2 again with the experiment id of that model. It loads the stored model, does not train, and stores the return. This also works for a live model, and it stays live.
+- Promote anyway: add `"--reason","<why>"` after the version in the command. The reason, both returns and the replaced version are stored in `model_versions.metrics` under `promotion`. A reason does not promote a model that cannot load.
+
 ## A model was trained on another feature version
 
 A pre-game task that stops with `was trained on feature version 1, but this code builds version 2` has a live model that does not match the deployed code. Odds are still recorded. No predictions are written for that run. `--promote-version` refuses the same models.
@@ -138,7 +171,7 @@ A pre-game task that stops with `was trained on feature version 1, but this code
 
 1. Merge the change to `dev` and train every market on it, as above. The result stays a candidate.
 2. Deploy between the last tip of the day and the next 12h point. A game keeps the model version of its first prediction, so a game that already has one cannot be scored by the new code.
-3. Promote each new version on the `sports-lab-snapshot` task, as above.
+3. Promote each new version on the `sports-lab-snapshot` task, as above. The old model cannot run on the new code, so a market whose return went down still needs its new version. Promote it with `--reason`.
 
 To go back, deploy the previous code first. Then roll the models back as below.
 

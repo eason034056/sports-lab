@@ -57,6 +57,7 @@ def prop(
     paid = payout or Payout(over=0.9, under=0.9)
     actual = {"over": LINE + MISS, "under": LINE - MISS, "push": LINE}[winner]
     return PricedProp(
+        key=(day, 101, market, snapshot_point),
         market=market,
         snapshot_point=snapshot_point,
         season="2023-24",
@@ -69,6 +70,7 @@ def prop(
         best=best or paid,
         clean_injury_clock=clean_injury_clock,
         new_minutes_out=new_minutes_out,
+        features=zero_features(),
     )
 
 

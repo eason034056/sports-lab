@@ -3,67 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 
 import psycopg
 import pytest
 from db.constants import SNAPSHOT_POINTS
 from dispatcher.measure_edge import main, train_before
-from history_seed import HOURS, seed_history_slate
+from priced_slate import GAMES, printed
 from rows import signal_rows
 
-SEASONS = (
-    ("2022-23", date(2022, 11, 1), False),
-    ("2023-24", date(2023, 11, 1), True),
-    ("2024-25", date(2024, 11, 1), True),
-    ("2025-26", date(2025, 11, 1), True),
-)
-GAMES = 6
 WRITTEN_BY_TRAINING = ("experiment_ledger", "model_versions", "market_gate", "prediction_snapshots")
-
-
-@pytest.fixture
-def slate(conn: Any) -> Any:
-    """Three seasons of lines, each stamped ten minutes after the decision time."""
-    seed_history_slate(conn, seasons=SEASONS, games_per_season=GAMES, with_all_snapshots=True)
-    conn.execute("DELETE FROM odds_median")
-    for point in SNAPSHOT_POINTS:
-        stamp = f"tip_utc - interval '{HOURS[point]} hours' + interval '10 minutes'"
-        for vendor, over, under in (("DraftKings", -110, -110), ("FanDuel", 105, -130)):
-            conn.execute(
-                f"""
-                INSERT INTO odds_raw (
-                    game_id, player_id, market, vendor, line, observed_at,
-                    over_odds, under_odds, snapshot_point, market_type, available_at
-                )
-                SELECT game_id, 101, 'pts', %s, 19.5, {stamp}, %s, %s, %s, 'over_under', {stamp}
-                FROM games WHERE season >= '2023-24'
-                """,
-                (vendor, over, under, point),
-            )
-        conn.execute(
-            f"""
-            INSERT INTO odds_median (
-                game_id, player_id, market, snapshot_point, tip_utc,
-                line, book_count, bdl_overlap_book_count, vendors, available_at
-            )
-            SELECT game_id, 101, 'pts', %s, tip_utc, 19.5, 2, 2,
-                   ARRAY['DraftKings', 'FanDuel'], {stamp}
-            FROM games WHERE season >= '2023-24'
-            """,
-            (point,),
-        )
-    return conn
-
-
-def fields(line: str) -> dict[str, str]:
-    return dict(item.split("=", 1) for item in line.split()[1:])
-
-
-def printed(out: str, kind: str, **wanted: str) -> list[dict[str, str]]:
-    found = [fields(line) for line in out.splitlines() if line.startswith(f"{kind} ")]
-    return [item for item in found if wanted.items() <= item.items()]
 
 
 def test_the_job_prices_both_development_seasons_and_leaves_the_exam_alone(
@@ -93,6 +43,30 @@ def test_the_job_prices_both_development_seasons_and_leaves_the_exam_alone(
     assert float(by_price["best"]["under"]) == pytest.approx(
         share * 100 / 110 - (1 - share), abs=1e-4
     )
+
+
+def test_the_job_reports_what_a_learned_correction_adds(
+    slate: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    n_props = GAMES * len(SNAPSHOT_POINTS)
+    monkeypatch.setattr("backtest.edge.MIN_PROPS", n_props)
+    # A model that is right every time has no finite weight, so the last game is an upset.
+    slate.execute(
+        """
+        UPDATE player_game_stats SET pts = 39 - pts
+        WHERE game_id = (SELECT max(game_id) FROM games WHERE season = '2024-25')
+        """
+    )
+    assert main(["--markets", "pts"], conn=slate) == 0
+    out = capsys.readouterr().out
+    for recipe in ("mean", "median"):
+        (whole,) = printed(out, "correction", recipe=recipe, region="all")
+        assert whole["n"] == str(n_props)
+        assert whole["trees"] == "0"
+        assert {"gain_error", "lead_over_weight_error", "bets", "price_only_bets"} <= set(whole)
+        for point in SNAPSHOT_POINTS:
+            (part,) = printed(out, "correction", recipe=recipe, region=point)
+            assert part["n"] == str(GAMES)
 
 
 def test_the_job_cannot_write_to_the_database(slate: Any) -> None:

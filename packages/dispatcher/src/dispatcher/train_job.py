@@ -5,12 +5,15 @@ split, scores the 40 go-live gates, uploads versioned artifacts, and registers
 ``candidate`` rows. It runs on the ``sports-lab-train`` task and never changes
 what the site serves.
 
-``--promote-version`` makes one registered version live after its S3 bundle
-loads. It runs on the ``sports-lab-snapshot`` task, because that is the code
-that will load the model. Nothing here opens an EventBridge schedule.
-
 A training run also prints one ``returns`` line per gate with the return at
-posted prices and the CLV. Those numbers do not decide a gate or a promotion.
+posted prices and the CLV. It stores each market's pooled return with the model,
+also for a model that is already live when its experiment runs again.
+
+``--promote-version`` makes one registered version live. It runs on the
+``sports-lab-snapshot`` task, because that is the code that will load the model.
+That task is too small to score a season, so it compares the stored returns of
+the candidate and the live model by the rule in ``backtest.promotion``.
+``--reason`` overrides that rule, never a bundle that does not load.
 """
 
 from __future__ import annotations
@@ -19,13 +22,16 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Any
 
 from backtest.assemble import assemble_scored_rows, lines_from_medians
 from backtest.gate import gate_combos
 from backtest.lines import load_lines_from_db, load_quotes_from_db
+from backtest.promotion import HoldoutReturn, objection, pool_return
 from backtest.report import ComboResult, build_combo_results
-from backtest.roi import score_roi
+from backtest.roi import RoiScore, score_roi
 from backtest.rows import ScoredRow
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from models.artifacts import ArtifactIntegrityError, S3ArtifactStore
@@ -39,16 +45,19 @@ from models.history import (
 )
 from models.model import load_model
 from models.registry import (
+    add_metrics,
     get_model_version,
+    list_model_versions,
     load_registered_model,
-    promote_model_version,
     register_model,
 )
+from models.retrain import switch_live_model
 
 from dispatcher.snapshot_task import connect
 
 DEFAULT_EXPERIMENT_ID = "manual-train"
 GATE_TOTAL = len(gate_combos())
+HOLDOUT_RETURN = "holdout_return"
 
 
 def main(
@@ -62,6 +71,8 @@ def main(
     """Parse flags and run candidate training or an approved promotion."""
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.reason is not None and not (args.promote_version and args.reason.strip()):
+        parser.error("--reason needs --promote-version and some words")
     runtime_env = os.environ if env is None else env
     return run_from_environment(
         runtime_env,
@@ -94,7 +105,7 @@ def run_from_environment(
             s3 = _s3_client()
         store = S3ArtifactStore(s3, models_bucket)
         if args.promote_version:
-            return _promote(conn, env, store, args.promote_version)
+            return _promote(conn, env, store, args.promote_version, reason=args.reason)
         return _train(conn, env, store, args)
     except (ArtifactIntegrityError, RuntimeError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
@@ -136,7 +147,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--promote-version",
         metavar="VERSION",
-        help="Promote one registered version after verifying its S3 bundle. Does not retrain.",
+        help=(
+            "Promote one registered version when its bundle loads and its return is not "
+            "below the live model's. Does not retrain."
+        ),
+    )
+    parser.add_argument(
+        "--reason",
+        help="Promote in spite of the returns. The reason is stored with the model.",
     )
     return parser
 
@@ -176,11 +194,21 @@ def _train(
     results = build_combo_results(scored)
     _print_summary(results, registered)
     _commit(conn)
-    _print_returns(conn, scored, results)
+    returns = _score_returns(conn, scored, results)
+    _print_returns(returns)
+    _store_returns(conn, registered, returns)
+    _commit(conn)
     return 0
 
 
-def _promote(conn: Any, env: Mapping[str, str], store: S3ArtifactStore, version: str) -> int:
+def _promote(
+    conn: Any,
+    env: Mapping[str, str],
+    store: S3ArtifactStore,
+    version: str,
+    *,
+    reason: str | None,
+) -> int:
     if env.get("SERVES_LIVE_MODELS") != "true":
         print(
             f"promotion refused: {version} must be loaded by the code that will serve it. "
@@ -200,10 +228,46 @@ def _promote(conn: Any, env: Mapping[str, str], store: S3ArtifactStore, version:
             file=sys.stderr,
         )
         return 1
-    promoted = promote_model_version(conn, version, approved=True)
+    if row["status"] == "live":
+        print(f"{version} is already live")
+        return 0
+    live = next(iter(list_model_versions(conn, market=row["market"], status="live")), None)
+    candidate_return, live_return = _stored_return(row), _stored_return(live)
+    print(f"candidate version={version} {_return_text(candidate_return)}")
+    print(f"live version={live['version'] if live else 'none'} {_return_text(live_return)}")
+    problem = objection(candidate_return, live_return) if live else None
+    if problem and reason is None:
+        print(
+            f"promotion refused: {version}: {problem}. Pass --reason to promote it anyway.",
+            file=sys.stderr,
+        )
+        return 1
+    switch_live_model(conn, version, approved=True)
+    record = {
+        "at": datetime.now(UTC).isoformat(),
+        "reason": reason and reason.strip(),
+        HOLDOUT_RETURN: candidate_return and asdict(candidate_return),
+        "live_version": live and live["version"],
+        "live_holdout_return": live_return and asdict(live_return),
+    }
+    add_metrics(conn, version, {"promotion": record})
     _commit(conn)
-    print(f"promoted version={promoted['version']} market={promoted['market']} status=live")
+    print(f"promoted version={version} market={row['market']} status=live")
     return 0
+
+
+def _stored_return(row: Mapping[str, Any] | None) -> HoldoutReturn | None:
+    stored = row["metrics"].get(HOLDOUT_RETURN) if row else None
+    return HoldoutReturn(**stored) if stored else None
+
+
+def _return_text(result: HoldoutReturn | None) -> str:
+    if result is None:
+        return "return=none"
+    return (
+        f"season={result.season} bets={result.bets} roi={result.roi:+.4f} "
+        f"gates_passed={result.gates_passed}"
+    )
 
 
 def _ensure_candidates(
@@ -254,10 +318,13 @@ def _print_summary(results: Sequence[ComboResult], registered: Sequence[Mapping[
     print(f"candidates registered={len(registered)} versions={versions} status={statuses}")
 
 
-def _print_returns(conn: Any, scored: Sequence[ScoredRow], results: Sequence[ComboResult]) -> None:
+def _score_returns(
+    conn: Any, scored: Sequence[ScoredRow], results: Sequence[ComboResult]
+) -> list[tuple[ComboResult, RoiScore]]:
     by_combo: dict[tuple[str, str], list[ScoredRow]] = {}
     for row in scored:
         by_combo.setdefault((row.market, row.snapshot_point), []).append(row)
+    returns: list[tuple[ComboResult, RoiScore]] = []
     for item in results:
         rows = by_combo.get((item.market, item.snapshot_point), [])
         quotes = load_quotes_from_db(
@@ -266,7 +333,26 @@ def _print_returns(conn: Any, scored: Sequence[ScoredRow], results: Sequence[Com
             snapshot_point=item.snapshot_point,
             game_ids=sorted({row.game_id for row in rows}),
         )
-        score = score_roi(rows, quotes)
+        returns.append((item, score_roi(rows, quotes)))
+    return returns
+
+
+def _store_returns(
+    conn: Any,
+    registered: Sequence[Mapping[str, Any]],
+    returns: Sequence[tuple[ComboResult, RoiScore]],
+) -> None:
+    for row in registered:
+        pooled = pool_return(
+            HOLDOUT_SEASON,
+            [(score, item.passed) for item, score in returns if item.market == row["market"]],
+        )
+        if pooled is not None:
+            add_metrics(conn, row["version"], {HOLDOUT_RETURN: asdict(pooled)})
+
+
+def _print_returns(returns: Sequence[tuple[ComboResult, RoiScore]]) -> None:
+    for item, score in returns:
         # The last snapshot is the close, so its picks have no later line to beat.
         has_later_line = item.snapshot_point != SNAPSHOT_POINTS[-1]
         mean_clv = item.clv.mean_clv if has_later_line else None

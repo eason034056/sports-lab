@@ -1,4 +1,4 @@
-"""Daily Fargate job: schedule, yesterday boxes, settle, publish game logs, check the site.
+"""Daily Fargate job: schedule, yesterday boxes, game logs, forward report, site check.
 
 Run ``python -m dispatcher.daily_job``. It runs twice a day: once after the
 last game ends, and again later for games that ran long and for stat
@@ -10,11 +10,15 @@ still exits 0 after the schedule and box-score stages succeed. Database, API,
 and ingest failures exit non-zero so the ECS task-failure alert can fire, and
 so does a public site whose files disagree. Only a run that finished every
 stage prints ``DAILY_OK``. An alarm counts that line.
+
+The forward report grades every live prediction of the season. It is private:
+it goes to the raw bucket, not to the public one.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -22,6 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from backtest.forward import build_forward_report
 from ingest.bdl_client import BdlClient, BdlError, MissingApiKey, resolve_api_key
 from ingest.box_scores import ingest_box_scores
 from ingest.checks import publish_schedule, run_checks
@@ -36,48 +41,13 @@ BDL_API_KEY_SECRET = "sports-lab/bdl-api-key"
 DAILY_OK = "daily ok"
 CACHE_WAIT_SECONDS = 75
 VERIFY_ATTEMPTS = 2
-MARKET_COMPONENTS: dict[str, tuple[str, ...]] = {
-    "pts": ("pts",),
-    "reb": ("reb",),
-    "ast": ("ast",),
-    "fg3m": ("fg3m",),
-    "stl": ("stl",),
-    "blk": ("blk",),
-    "pr": ("pts", "reb"),
-    "pa": ("pts", "ast"),
-    "ra": ("reb", "ast"),
-    "pra": ("pts", "reb", "ast"),
-}
+REPORT_PREFIX = "reports/forward-test"
 
 _LIVE_MODELS_SQL = """
 SELECT version
 FROM model_versions
 WHERE status = 'live'
 ORDER BY market, version
-"""
-
-_YESTERDAY_PREDICTIONS_SQL = """
-SELECT ps.game_id,
-       ps.player_id,
-       ps.market,
-       ps.snapshot_point,
-       ps.prediction,
-       ps.line,
-       pgs.pts,
-       pgs.reb,
-       pgs.ast,
-       pgs.fg3m,
-       pgs.stl,
-       pgs.blk
-FROM prediction_snapshots ps
-JOIN games g ON g.game_id = ps.game_id
-LEFT JOIN player_game_stats pgs
-  ON pgs.game_id = ps.game_id
- AND pgs.player_id = ps.player_id
-WHERE g.game_date_et = %(yesterday)s
-  AND ps.status = 'active'
-  AND ps.tip_utc = g.tip_utc
-ORDER BY ps.game_id, ps.player_id, ps.market, ps.snapshot_point
 """
 
 
@@ -94,46 +64,6 @@ def live_model_count(conn: Any) -> int:
     return len(rows)
 
 
-def settle_yesterday_predictions(conn: Any, *, now: datetime) -> int:
-    """Score yesterday's active predictions against stored box scores.
-
-    ``prediction_snapshots`` has no grade column. This stage joins yesterday's
-    active rows to ``player_game_stats``, labels over/under with the same
-    comparison the gate uses, and logs the counts. Zero matching rows is a
-    successful no-op.
-    """
-    yesterday = yesterday_et(now)
-    rows = conn.execute(_YESTERDAY_PREDICTIONS_SQL, {"yesterday": yesterday}).fetchall()
-    if not rows:
-        print(f"settle yesterday={yesterday.isoformat()} predictions=0 graded=0")
-        return 0
-    graded = 0
-    hits = 0
-    pushes = 0
-    skipped = 0
-    for row in rows:
-        actual = _actual_for_market(row, str(row["market"]))
-        line = row.get("line")
-        if actual is None or line is None:
-            skipped += 1
-            continue
-        graded += 1
-        prediction = float(row["prediction"])
-        line_value = float(line)
-        if prediction == line_value or float(actual) == line_value:
-            pushes += 1
-            continue
-        picked_over = prediction > line_value
-        won_over = float(actual) > line_value
-        if picked_over == won_over:
-            hits += 1
-    print(
-        f"settle yesterday={yesterday.isoformat()} predictions={len(rows)} "
-        f"graded={graded} hits={hits} pushes={pushes} skipped={skipped}"
-    )
-    return graded
-
-
 def run_from_environment(
     env: Mapping[str, str],
     *,
@@ -144,8 +74,8 @@ def run_from_environment(
     now: datetime | None = None,
     sync_schedule: Callable[..., Any] | None = None,
     ingest_boxes: Callable[..., Any] | None = None,
-    settle: Callable[..., Any] | None = None,
     publish: Callable[..., Any] | None = None,
+    report: Callable[..., Any] | None = None,
     verify: Callable[[str], bool] | None = None,
 ) -> int:
     """Run the five stages. Return 0 on success and 1 on failure."""
@@ -170,8 +100,8 @@ def run_from_environment(
             s3 = _s3_client()
         schedule_fn = sync_schedule or _sync_schedule
         boxes_fn = ingest_boxes or _ingest_yesterday_boxes
-        settle_fn = settle or settle_yesterday_predictions
         publish_fn = publish or publish_game_logs
+        report_fn = report or upload_forward_report
         verify_fn = verify or verify_site
 
         games = schedule_fn(conn, client, now=clock, s3=s3, bucket=bucket)
@@ -187,8 +117,6 @@ def run_from_environment(
         if int(counts.get("rejected", 0) or 0):
             print("box-scores rejected rows", file=sys.stderr)
             return 1
-        graded = settle_fn(conn, now=clock)
-        print(f"settle graded={graded}")
         public_bucket = env.get("PUBLIC_DATA_BUCKET", "").strip()
         if not public_bucket:
             print("publish skipped: PUBLIC_DATA_BUCKET is unset")
@@ -199,6 +127,10 @@ def run_from_environment(
             return 0
         uploaded = publish_fn(conn, now=clock, s3=s3, bucket=public_bucket)
         print(f"publish uploaded={uploaded}")
+        if not bucket:
+            print("report skipped: SCHEDULE_BUCKET is unset")
+            return 0
+        report_fn(conn, now=clock, s3=s3, bucket=bucket)
         site_url = env.get("SITE_URL", "").strip()
         if not site_url:
             print("verify skipped: SITE_URL is unset")
@@ -227,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="dispatcher.daily_job",
-        description="Sync the schedule, ingest yesterday's box scores, settle, publish, and check.",
+        description="Sync the schedule, ingest yesterday's box scores, publish, grade, and check.",
     )
     parser.parse_args(argv)
     return run_from_environment(os.environ)
@@ -310,6 +242,25 @@ def publish_game_logs(conn: Any, *, now: datetime, s3: Any, bucket: str) -> int:
     return len(NBA_TEAMS)
 
 
+def upload_forward_report(conn: Any, *, now: datetime, s3: Any, bucket: str) -> None:
+    """Replace the season's report in the raw bucket, and log one line per model."""
+    report = build_forward_report(conn, through=yesterday_et(now))
+    key = f"{REPORT_PREFIX}/{report['season']}.json"
+    s3.put_object(
+        Bucket=bucket,
+        Key=key,
+        Body=(json.dumps(report, indent=2) + "\n").encode("utf-8"),
+        ContentType="application/json",
+    )
+    print(f"report uploaded={key} through={report['through']}")
+    for model in report["models"]:
+        total = model["total"]
+        rates = " ".join(
+            f"{name}={total[name]}" for name in ("bets", "roi", "roi_ci_low", "favorite_roi")
+        )
+        print(f"report model={model['model']} days={len(model['days'])} {rates}")
+
+
 def verify_site(
     site_url: str,
     *,
@@ -327,20 +278,6 @@ def verify_site(
         if check(["--base-url", site_url]) == 0:
             return True
     return False
-
-
-def _actual_for_market(row: Mapping[str, Any], market: str) -> float | None:
-    """Sum the box-score columns for ``market``. A missing component is unknown."""
-    columns = MARKET_COMPONENTS.get(market)
-    if columns is None:
-        return None
-    total = 0.0
-    for column in columns:
-        value = row.get(column)
-        if value is None:
-            return None
-        total += float(value)
-    return total
 
 
 def _s3_client() -> Any:
