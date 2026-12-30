@@ -107,3 +107,10 @@ Warnings about the lead of past misses:
 ### For the stop rule
 
 This is the second of three rounds if it keeps nothing.
+
+### Additions before the score of E9 (2026-12-30)
+
+- **The draw.** Python's `random.Random` starts from the text `1:game:player:market`, and its first number is the draw. So the order of the props does not matter. The bookmakers' probability is the posted one (`fair_over`), not a fitted one. `--trial` runs this check, and it fails when E9 passes level 1.
+- **What the score prints.** It prints the weight, the lead in every market, and the lead for props with at least 10 known games and with fewer.
+- **Two corrections to the entry above.** Without the three counts, the current model hardly changes, which is more exact than "does not change". A new season lies above almost every value in the fit for the two team counts. The count of a player varies more, so many of its values lie inside the old range.
+- **Returns by side.** The price alone returns -1.0% where the prediction is above the line and +2.2% where it is below. So most of the +2.6% does not come from the model.

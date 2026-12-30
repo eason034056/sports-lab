@@ -17,6 +17,7 @@ from backtest.signals import (
     early_gap,
     fit_terms,
     gap,
+    known_games,
     lookup,
     past_misses,
     recent_bias,
@@ -137,6 +138,12 @@ def test_past_misses_forget_games_before_the_last_twenty() -> None:
     now = prop(40)
     found = past_misses([*old, *recent, now])[now.key]
     assert found == pytest.approx(2 * MISS_GAMES / (MISS_GAMES + MISS_PULL))
+
+
+def test_known_games_count_the_games_and_not_the_lines() -> None:
+    props = [prop(day, point=point) for day in (1, 2, 5, 6) for point in ("12h", "1h")]
+    found = known_games(props)
+    assert {key[0]: count for key, count in found.items()} == {1: 0, 2: 0, 5: 2, 6: 2}
 
 
 def test_a_later_result_changes_no_earlier_value() -> None:

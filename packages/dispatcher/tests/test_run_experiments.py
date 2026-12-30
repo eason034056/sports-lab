@@ -1,39 +1,26 @@
-"""The trial of the locked experiments: what it reports and what it must not reveal."""
+"""Trying and scoring the registered experiment: the numbers and what stays hidden."""
 
 from __future__ import annotations
 
-import re
+import random
 from dataclasses import replace
-from datetime import date
-from decimal import Decimal
-from functools import cache
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
-from backtest.correction import fit_correction
-from backtest.edge import fit_price_model, prop_key
+from backtest.edge import prop_key
 from backtest.prepared import load_prepared, save_prepared
-from backtest.price_comparison import fit_price_comparison, result_spread
+from backtest.signals import past_misses
 from db.constants import MARKETS, SNAPSHOT_POINTS
-from db.median import VendorQuote
-from dispatcher import measure_edge, prepare_data, run_experiments
-from features.contract import MARKET_COMPONENTS
+from dispatcher import prepare_data, run_experiments
 from models.artifacts import S3ArtifactStore
-from models.model import fit_model
 from priced_slate import GAMES, printed
-from rows import labeled_row, signal_rows
 from test_correction import season as made_up_season
 from write_once_s3 import S3Error, WriteOnceS3
 
 ENV = {"MODELS_BUCKET": "models", "CODE_SHA": "abc123"}
 TRIAL = ["--data-id", "first", "--markets", "pts", "--trial"]
 N = GAMES * len(SNAPSHOT_POINTS)
-
-
-@pytest.fixture(autouse=True)
-def registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Most tests are about a round whose experiments are registered."""
-    monkeypatch.setattr(run_experiments, "REGISTERED", True)
 
 
 @pytest.fixture
@@ -45,245 +32,183 @@ def s3(slate: Any, monkeypatch: pytest.MonkeyPatch) -> WriteOnceS3:
     return stored
 
 
-def flip_results(s3: WriteOnceS3) -> WriteOnceS3:
-    """Store the same data with every 2024-25 result on the other side of 19.5."""
-    prepared = load_prepared(
-        S3ArtifactStore(s3, "models"), "s3://models/prepared/first/pts/manifest.json"
+def slow_lines(name: str, *, seed: int, follow: float, player_change: float = 0.8) -> list[Any]:
+    """A season of ten markets whose lines miss half of a lasting change in each player.
+
+    ``follow`` is the log-odds of the over for a player who changed by one. The
+    prediction is noise. Every player has two games a week for 16 weeks.
+    """
+    rng = random.Random(f"{name}:{seed}")
+    [template] = made_up_season(seed=1, props=1)[:1]
+    props = []
+    for player in range(150):
+        market = MARKETS[player % 10]
+        change = rng.gauss(0.0, player_change)
+        for number in range(32):
+            fair = rng.uniform(0.4, 0.6)
+            logit = 4 * (fair - 0.5) + follow * change
+            over = rng.random() < 1 / (1 + 2.718281828**-logit)
+            line, miss = 10.5, abs(rng.gauss(0.0, 3.0)) + 0.5
+            day = date(int(name[:4]), 11, 1) + timedelta(days=number * 7 // 2)
+            game = int(name[:4]) * 100_000 + player * 100 + number
+            guess = line + rng.gauss(0.0, 1.0)
+            for point in ("12h", "1h"):
+                props.append(
+                    replace(
+                        template,
+                        key=(game, player, market, point),
+                        market=market,
+                        snapshot_point=point,
+                        season=name,
+                        game_date_et=day,
+                        line=line,
+                        actual=line + miss if over else line - miss,
+                        prediction=guess,
+                        fair_over=fair,
+                        clean_injury_clock=point == "1h",
+                    )
+                )
+    return props
+
+
+def two_seasons(*, follow: float) -> dict[str, list[Any]]:
+    return {
+        name: slow_lines(name, seed=seed, follow=follow)
+        for seed, name in enumerate(("2023-24", "2024-25"))
+    }
+
+
+def test_slow_lines_are_found_and_kept() -> None:
+    out = "\n".join(run_experiments.score_lines(two_seasons(follow=1.0)))
+    (score,) = printed(out, "score", experiment="E9")
+    assert float(score["weight"]) > 0
+    assert float(score["lead"]) > 2.5 * float(score["lead_error"])
+    (levels,) = printed(out, "levels")
+    assert (levels["level1"], levels["level2"]) == ("pass", "pass")
+    assert printed(out, "decision") == [{"experiment": "E9", "result": "keep"}]
+    assert [row["market"] for row in printed(out, "market")] == list(MARKETS)
+    many, few = (float(row["lead"]) for row in printed(out, "known_games"))
+    assert many > few
+    (reference,) = printed(out, "reference")
+    assert float(reference["lead"]) == 0.0
+
+
+def test_lines_that_follow_well_are_dropped() -> None:
+    out = "\n".join(run_experiments.score_lines(two_seasons(follow=0.0)))
+    assert printed(out, "decision") == [{"experiment": "E9", "result": "drop"}]
+    assert printed(out, "levels")[0]["level1"] == "fail"
+
+
+def test_a_weight_below_zero_is_never_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A player ends on the other side of the line than before, so the lines follow too fast.
+    found = two_seasons(follow=1.0)
+    monkeypatch.setattr(
+        run_experiments,
+        "past_misses",
+        lambda props: {key: -miss for key, miss in past_misses(props).items()},
     )
-    rows = tuple(
-        replace(row, actual=39.0 - row.actual) if row.season == "2024-25" else row
-        for row in prepared.rows
+    out = "\n".join(run_experiments.score_lines(found))
+    assert float(printed(out, "score")[0]["weight"]) < 0
+    assert printed(out, "levels")[0]["level2"] == "pass"
+    assert printed(out, "decision")[0]["result"] == "drop"
+
+
+def test_level_one_alone_is_not_enough_to_keep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 3})
+    out = "\n".join(run_experiments.score_lines(two_seasons(follow=1.0)))
+    assert printed(out, "decision")[0]["result"] == "drop"
+
+
+def test_no_result_of_the_second_season_reaches_the_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    found = two_seasons(follow=1.0)
+    for name in ("fit_price_only", "fit_price_model", "fit_terms"):
+        real_fit = getattr(run_experiments, name)
+
+        def fit(props: Any, *rest: Any, real_fit: Any = real_fit) -> Any:
+            assert {prop.season for prop in props} == {"2023-24"}
+            return real_fit(props, *rest)
+
+        monkeypatch.setattr(run_experiments, name, fit)
+    flipped = {
+        name: [replace(p, actual=2 * p.line - p.actual) for p in props]
+        if name == "2024-25"
+        else props
+        for name, props in found.items()
+    }
+    real, other = (
+        printed("\n".join(run_experiments.score_lines(props)), "score")[0]
+        for props in (found, flipped)
     )
-    flipped = WriteOnceS3()
-    save_prepared(
-        S3ArtifactStore(flipped, "models"), "prepared/first/pts", replace(prepared, rows=rows)
-    )
-    return flipped
+    assert real["weight"] == other["weight"]
+    assert real["gain"] != other["gain"]
 
 
-def without_costs(out: str) -> list[str]:
-    return [line for line in out.splitlines() if not line.startswith("cost ")]
+def test_known_games_are_split_at_ten() -> None:
+    found = two_seasons(follow=0.0)
+    out = "\n".join(run_experiments.score_lines(found))
+    counts = {row["group"]: int(row["lead_n"]) for row in printed(out, "known_games")}
+    # Games are 3 or 4 days apart, so the first 10 of 32 have fewer than 10 before them.
+    assert counts == {"at_least_10": 150 * 22 * 2, "under_10": 150 * 10 * 2}
 
 
-def test_a_trial_counts_the_props_and_the_empty_inputs(
-    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+def test_the_trial_draws_the_slow_lines_away() -> None:
+    out = "\n".join(run_experiments.trial_lines(two_seasons(follow=1.0)))
+    assert all(line.startswith("drawn ") for line in out.splitlines())
+    assert "result=drop" in out and "level1=fail" in out
+
+
+def test_an_experiment_that_passes_on_drawn_results_fails_the_trial(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(run_experiments, "with_drawn_results", lambda props, *, seed: props)
+    lines = run_experiments.trial_lines(two_seasons(follow=1.0))
+    with pytest.raises(ValueError, match="passes on drawn results"):
+        list(lines)
+
+
+def test_the_trial_hands_only_drawn_results_to_the_score(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        run_experiments, "score_lines", lambda found: seen.append(found) or iter(["score x=1"])
+    )
+    monkeypatch.setattr(
+        run_experiments,
+        "with_drawn_results",
+        lambda props, *, seed: [replace(prop, actual=-float(seed)) for prop in props],
+    )
     capsys.readouterr()
     assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
     out = capsys.readouterr().out
-    (data,) = printed(out, "data", market="pts")
-    assert data["code_sha"] == "abc123"
+    assert "drawn score x=1" in out
     for season in ("2023-24", "2024-25"):
         (props,) = printed(out, "props", market="pts", season=season)
         assert (props["n"], props["unpriced"]) == (str(N), "0")
-        (first,) = printed(out, "inputs", experiment="E1", season=season)
-        assert (first["n"], first["with_empty"]) == (str(N), "0")
-        (moves,) = printed(out, "inputs", experiment="E4", season=season)
-        assert (moves["columns"], moves["with_empty"]) == ("7", str(GAMES))
-        empty = {row["input"]: row["n"] for row in printed(out, "empty", season=season)}
-        assert empty["line_since_first"] == str(GAMES)
-        assert "line" not in empty and "price" not in empty
-        # Two books are too few for E5, and one market has no other line for E6.
-        assert empty["book_sd"] == empty["other_lines_minus_line"] == str(N)
-        (offers,) = printed(out, "offers", experiment="E7", season=season)
-        assert (offers["props"], offers["n"]) == ("0", "0")
-    steps = {row["step"] for row in printed(out, "cost")}
-    assert steps == {"read", "props", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"}
-    assert all({"seconds", "peak_so_far_gb"} <= set(row) for row in printed(out, "cost"))
+        assert [prop.actual for prop in seen[0][season]] == [-1.0] * N
+    assert {row["step"] for row in printed(out, "cost")} == {"read", "props"}
 
 
-def test_a_trial_prints_no_result(s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]) -> None:
-    capsys.readouterr()
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    out = capsys.readouterr().out
-    kinds = {line.split()[0] for line in out.splitlines()}
-    assert kinds <= {
-        "run",
-        "data",
-        "props",
-        "inputs",
-        "empty",
-        "offers",
-        "empty_share",
-        "cost",
-    }
-    for word in ("gain", "bets", "return", "trees", "weight", "error", "lead"):
-        assert not re.search(rf"(?<![a-z]){word}(?![a-z])", out)
-
-
-def test_other_results_give_the_same_trial(
-    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
-) -> None:
-    capsys.readouterr()
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    real = without_costs(capsys.readouterr().out)
-    assert run_experiments.main(TRIAL, env=ENV, s3=flip_results(s3)) == 0
-    assert without_costs(capsys.readouterr().out) == real
-
-
-def test_a_trial_never_fits_on_the_real_results(
-    s3: WriteOnceS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[Any] = []
-    monkeypatch.setattr(
-        run_experiments,
-        "fit_correction",
-        lambda props, **how: seen.append(props) or fit_correction(props, **how),
-    )
-    monkeypatch.setattr(
-        run_experiments,
-        "fit_price_model",
-        lambda props: seen.append(props) or fit_price_model(props),
-    )
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    prepared = load_prepared(
-        S3ArtifactStore(s3, "models"), "s3://models/prepared/first/pts/manifest.json"
-    )
-    real = {row.game_id: row.actual for row in prepared.rows}
-    assert len(seen) == 7
-    for props in seen:
-        changed = [prop.actual != real[prop.key[0]] for prop in props]
-        assert len(changed) == N
-        assert 0 < sum(changed) < N
-
-
-def test_the_trial_shows_how_often_new_absences_are_empty_at_each_time(
-    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Every team has a list, except 12 hours before tip. A game without a line is used too."""
-    store = S3ArtifactStore(s3, "models")
-    prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
-    rows = tuple(
-        replace(
-            row,
-            features=dict(row.features)
-            | {
-                "injury_report_available": 1.0,
-                "team_teammates_out": float(row.snapshot_point != "12h"),
-            },
-        )
-        for row in prepared.rows
-    )
-    opener = min((r for r in rows if r.season == "2024-25"), key=lambda r: r.tip_utc).game_id
-    lines = {key: line for key, line in prepared.lines.items() if key[0] != opener}
-    save_prepared(store, "prepared/listed/pts", replace(prepared, rows=rows, lines=lines))
-    capsys.readouterr()
-    argv = ["--data-id", "listed", "--markets", "pts", "--trial"]
-    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
-    out = capsys.readouterr().out
-    shares = {
-        (row["season"], row["point"]): (row["n"], row["empty"], row["share"])
-        for row in printed(out, "empty_share", experiment="E2")
-    }
-    # The first game of 2023-24 has no previous game. That of 2024-25 has no line, but it counts.
-    late = {("2023-24", p): (str(GAMES), "1", "0.167") for p in ("6h", "3h", "1h")}
-    late |= {("2024-25", p): (str(GAMES - 1), "0", "0.000") for p in ("6h", "3h", "1h")}
-    assert shares == late | {
-        ("2023-24", "12h"): (str(GAMES), str(GAMES), "1.000"),
-        ("2024-25", "12h"): (str(GAMES - 1), str(GAMES - 1), "1.000"),
-    }
-
-
-def test_made_up_results_are_a_fair_coin_per_player_and_game() -> None:
-    rows = [
-        labeled_row(game_id=game, snapshot_point=point, actual=25.0)
-        for game in range(1_000)
-        for point in SNAPSHOT_POINTS
-    ]
-    lines = {prop_key(row): 20.5 for row in rows}
-    changed = run_experiments._with_made_up_results(rows, lines)
-    assert {row.actual for row in changed} == {25.0, 16.0}
-    flipped = {row.game_id for row in changed if row.actual == 16.0}
-    assert len(flipped) == pytest.approx(500, abs=60)
-    assert sum(row.actual == 16.0 for row in changed) == 4 * len(flipped)
-    losing = [replace(row, actual=16.0) for row in rows]
-    again = run_experiments._with_made_up_results(losing, lines)
-    assert {row.game_id for row in again if row.actual == 25.0} == flipped
-
-
-def with_more_books(s3: WriteOnceS3) -> S3ArtifactStore:
-    """Store the slate again as ``third``, with three more books and one lower line."""
-    store = S3ArtifactStore(s3, "models")
-    prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
-    more = [
-        VendorQuote(name, Decimal(line), -110, -110, True)
-        for name, line in (("A", "19.5"), ("B", "19.5"), ("C", "19.0"))
-    ]
-    quotes = {key: [*group, *more] for key, group in prepared.quotes.items()}
-    save_prepared(store, "prepared/third/pts", replace(prepared, quotes=quotes))
-    return store
-
-
-THIRD = ["--data-id", "third", "--markets", "pts", "--trial"]
-
-
-def test_the_price_comparison_sees_every_book_and_no_real_result(
+def test_a_score_uses_the_real_results(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = with_more_books(s3)
-    monkeypatch.setattr("backtest.price_comparison.MIN_PROPS", N)
+    monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))
     seen: list[Any] = []
     monkeypatch.setattr(
-        run_experiments,
-        "fit_price_comparison",
-        lambda offers: seen.append(offers) or fit_price_comparison(offers),
+        run_experiments, "score_lines", lambda found: seen.append(found) or iter(["score x=1"])
     )
+    store = S3ArtifactStore(s3, "models")
+    prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
+    real = {prop_key(row): row.actual for row in prepared.rows}
     capsys.readouterr()
-    assert run_experiments.main(THIRD, env=ENV, s3=s3) == 0
+    argv = ["--data-id", "first", "--markets", "pts", "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
     out = capsys.readouterr().out
-    for season in ("2023-24", "2024-25"):
-        (offers,) = printed(out, "offers", experiment="E7", market="pts", season=season)
-        assert (offers["props"], offers["n"]) == (str(N), str(5 * N))
-        empty = {row["input"] for row in printed(out, "empty", season=season)}
-        assert "book_sd" not in empty and "leaders_minus_others" in empty
-    prepared = load_prepared(store, "s3://models/prepared/third/pts/manifest.json")
-    real = [
-        row.actual
-        for row in prepared.rows
-        if row.season == "2023-24" and prop_key(row) in prepared.lines
-    ]
-    [offers] = seen
-    assert offers.actual.tolist() != [actual for actual in real for _ in range(5)]
-
-
-def test_minutes_times_rate_replaces_only_the_prediction(
-    s3: WriteOnceS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: dict[str, Any] = {}
-    monkeypatch.setattr(
-        run_experiments,
-        "fit_correction",
-        lambda props, **how: seen.setdefault("E1", props) and fit_correction(props, **how),
-    )
-    monkeypatch.setattr(
-        run_experiments,
-        "fit_price_model",
-        lambda props: seen.setdefault("E3", props) and fit_price_model(props),
-    )
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    assert [prop.key for prop in seen["E3"]] == [prop.key for prop in seen["E1"]]
-    assert [prop.prediction for prop in seen["E3"]] != [prop.prediction for prop in seen["E1"]]
-    assert [replace(prop, prediction=0.0) for prop in seen["E3"]] == [
-        replace(prop, prediction=0.0) for prop in seen["E1"]
-    ]
-
-
-def test_minutes_times_rate_works_with_the_real_model_of_a_combo_market() -> None:
-    rows = signal_rows(60, market="pra", season="2022-23")
-    # The rate is close to one half, so the product is close to half the minutes.
-    rows = [replace(row, minutes=30.0, actual=15.0) for row in rows]
-    predicted = run_experiments.minutes_rate_predictions("2023-24", rows, rows[:3], market="pra")
-    assert predicted == pytest.approx([15.0] * 3, rel=0.01)
-
-
-def test_the_markets_without_a_sum_are_left_out_of_that_experiment() -> None:
-    found = run_experiments.Found()
-    by_name = {
-        experiment.name: experiment for experiment in run_experiments.tree_experiments(found)
-    }
-    assert set(by_name) == {"E1", "E2", "E4", "E5", "E6"}
-    assert set(by_name["E6"].markets) == {"pts", "reb", "ast", "pr", "pa", "ra", "pra"}
-    assert set(by_name["E4"].markets) == set(MARKETS)
+    assert "score x=1" in out and "drawn" not in out
+    assert list(seen[0]) == ["2023-24", "2024-25"]
+    for props in seen[0].values():
+        assert len(props) == N
+        assert all(prop.actual == real[prop.key] for prop in props)
 
 
 def test_a_run_that_would_print_results_is_refused(
@@ -355,184 +280,6 @@ def test_a_run_without_a_bucket_is_refused(
     assert "MODELS_BUCKET" in capsys.readouterr().err
 
 
-def test_the_lines_of_every_market_meet_in_the_agreement_experiment(
-    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
-) -> None:
-    store = S3ArtifactStore(s3, "models")
-    points = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
-    for market, line in (("reb", 5.5), ("pr", 25.5)):
-        parts = dict.fromkeys(MARKET_COMPONENTS[market], 1.0)
-        save_prepared(
-            store,
-            f"prepared/first/{market}",
-            replace(
-                points,
-                market=market,
-                rows=tuple(
-                    replace(row, market=market, components=parts, component_features={})
-                    for row in points.rows
-                ),
-                lines={(g, p, market, point): line for g, p, _, point in points.lines},
-                quotes={
-                    (g, p, market, point): [replace(q, line=Decimal(str(line))) for q in group]
-                    for (g, p, _, point), group in points.quotes.items()
-                },
-            ),
-        )
-    capsys.readouterr()
-    argv = ["--data-id", "first", "--markets", "pts,reb,pr", "--trial"]
-    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
-    out = capsys.readouterr().out
-    for season in ("2023-24", "2024-25"):
-        (agreement,) = printed(out, "inputs", experiment="E6", season=season)
-        assert (agreement["n"], agreement["with_empty"]) == (str(3 * N), "0")
-
-
-def test_every_experiment_is_fitted_with_its_own_inputs_and_markets(
-    s3: WriteOnceS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = run_experiments.tree_experiments
-    built: list[Any] = []
-    monkeypatch.setattr(
-        run_experiments, "tree_experiments", lambda found: built.extend(real(found)) or built
-    )
-    fitted: list[Any] = []
-    monkeypatch.setattr(
-        run_experiments,
-        "fit_correction",
-        lambda props, **how: fitted.append(how) or fit_correction(props, **how),
-    )
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    *single, combined = fitted
-    assert single == [{"inputs": item.inputs, "markets": item.markets} for item in built]
-    assert combined["markets"] == MARKETS
-
-
-def test_the_spread_of_the_price_comparison_uses_made_up_results(
-    s3: WriteOnceS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[Any] = []
-    monkeypatch.setattr(
-        run_experiments,
-        "result_spread",
-        lambda rows, lines: seen.append(rows) or result_spread(rows, lines),
-    )
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    prepared = load_prepared(
-        S3ArtifactStore(s3, "models"), "s3://models/prepared/first/pts/manifest.json"
-    )
-    results = {prop_key(row): row.actual for row in prepared.rows}
-    [rows] = seen
-    assert {row.season for row in rows} == {"2023-24"}
-    assert any(row.actual != results[prop_key(row)] for row in rows)
-
-
-def test_only_the_rate_is_weighted_by_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[Any] = []
-
-    def fit(rows: Any, **how: Any) -> Any:
-        seen.append(how["sample_weight"])
-        return fit_model(rows, **how)
-
-    monkeypatch.setattr(measure_edge, "fit_model", fit)
-    rows = [
-        replace(row, minutes=20.0 + index)
-        for index, row in enumerate(signal_rows(60, season="2022-23"))
-    ]
-    later = [replace(row, season="2023-24") for row in rows]
-    run_experiments.minutes_rate_predictions("2023-24", rows + later, later[:2], market="pts")
-    assert seen == [None, [row.minutes for row in rows]]
-
-
-def ten_market_season(seed: int, *, tired_cost: float) -> list[Any]:
-    """The seasons of the correction tests, spread over all ten markets on a clean clock."""
-    changed = []
-    for prop in made_up_season(seed=seed, props=8_000, markets=("pts",), tired_cost=tired_cost):
-        game, player, _, point = prop.key
-        market = MARKETS[game % 10]
-        changed.append(
-            replace(
-                prop,
-                market=market,
-                key=(game, player, market, point),
-                clean_injury_clock=point in ("3h", "1h"),
-            )
-        )
-    return changed
-
-
-@cache
-def scored(tired_cost: float, *, known_to: tuple[str, ...] = ()) -> str:
-    """Score two seasons in which the books miss back-to-backs and ``known_to`` sees them."""
-    found = run_experiments.Found()
-    for seed, name in ((1, "2023-24"), (2, "2024-25")):
-        found.props[name] = ten_market_season(seed, tired_cost=tired_cost)
-        # The keys of the two seasons must differ.
-        found.props[name] = [
-            replace(prop, key=(prop.key[0] + 100_000 * seed, *prop.key[1:]))
-            for prop in found.props[name]
-        ]
-    for prop in (*found.props["2023-24"], *found.props["2024-25"]):
-        tired = prop.features["is_b2b"]
-        found.minutes_rate[prop.key] = prop.line - 6 * tired if "E3" in known_to else prop.line + 1
-        if "E2" in known_to:
-            found.absences[prop.key] = tired
-        if "E4" in known_to:
-            found.moves[prop.key] = (0.0, tired, 0.0, 0.0)
-    found.bets = {market: [] for market in MARKETS}
-    return "\n".join(run_experiments.score_lines(found))
-
-
-def test_the_experiments_that_know_something_pass_and_are_combined() -> None:
-    out = scored(1.0, known_to=("E2", "E4"))
-    levels = {row["experiment"]: row for row in printed(out, "levels")}
-    assert set(levels) == {f"E{number}" for number in range(1, 9)}
-    for name in ("E1", "E2", "E4", "E8"):
-        assert levels[name]["level1"] == "pass"
-    for name in ("E3", "E5", "E6"):
-        assert levels[name] == {
-            "experiment": name,
-            "level1": "fail",
-            "level2": "fail",
-            "level3": "fail",
-        }
-    assert levels["E7"] == {"experiment": "E7", "level3": "fail"}
-    scores = {row["experiment"]: row for row in printed(out, "score")}
-    assert (scores["E2"]["region"], scores["E3"]["region"]) == ("clean_injury_clock",) * 2
-    assert scores["E8"]["region"] == "clean_injury_clock"
-    assert {scores[name]["region"] for name in ("E1", "E4", "E5", "E6")} == {"all"}
-    assert scores["E8"]["combines"] == "E1,E2,E4"
-    assert scores["E8"]["inputs"] == str(43 + 1 + 4)
-    assert scores["E5"]["trees"] == "0"
-    assert len(printed(out, "market", experiment="E6")) == 7
-    assert len(printed(out, "market", experiment="E1")) == 10
-    (winner,) = printed(out, "winner")
-    assert winner["experiment"] in {"E1", "E2", "E4", "E8"}
-    assert winner["region"] == "clean_injury_clock"
-    assert winner["level"] in {"2", "3"}
-
-
-def test_minutes_times_rate_is_scored_with_its_own_prediction() -> None:
-    out = scored(1.0, known_to=("E3",))
-    (level,) = printed(out, "levels", experiment="E3")
-    assert level["level1"] == "pass"
-
-
-def test_nothing_wins_when_the_books_are_right() -> None:
-    out = scored(0.0)
-    assert {row["level1"] for row in printed(out, "levels") if "level1" in row} == {"fail"}
-    assert printed(out, "not_run") == [{"experiment": "E8", "passed": "none"}]
-    assert printed(out, "winner") == [{"experiment": "none"}]
-
-
-def test_one_passing_experiment_is_not_combined() -> None:
-    found = run_experiments.Found()
-    every = {item.name: item for item in run_experiments.tree_experiments(found)}
-    assert run_experiments.combination([every["E1"]]) is None
-    assert run_experiments.combination([every["E1"], every["E4"]]).region == "all"
-    assert run_experiments.combination([every["E4"], every["E2"]]).region == "clean_injury_clock"
-
-
 def test_a_score_needs_all_ten_markets(s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]) -> None:
     capsys.readouterr()
     argv = ["--data-id", "first", "--markets", "pts", "--score"]
@@ -542,37 +289,12 @@ def test_a_score_needs_all_ten_markets(s3: WriteOnceS3, capsys: pytest.CaptureFi
     assert captured.out == ""
 
 
-def test_a_score_uses_the_real_results_and_the_bets_of_the_price_comparison(
-    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = with_more_books(s3)
-    monkeypatch.setattr("backtest.price_comparison.MIN_PROPS", N)
-    monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))
-    bets = [(date(2024, 11, 1), 0.9)]
-    monkeypatch.setattr(run_experiments, "best_bets", lambda model, offers: bets)
-    seen: list[Any] = []
-    monkeypatch.setattr(
-        run_experiments, "score_lines", lambda found: seen.append(found) or iter(["score x=1"])
-    )
-    capsys.readouterr()
-    argv = ["--data-id", "third", "--markets", "pts", "--score"]
-    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
-    assert "score x=1" in capsys.readouterr().out
-    prepared = load_prepared(store, "s3://models/prepared/third/pts/manifest.json")
-    real = {prop_key(row): row.actual for row in prepared.rows}
-    [found] = seen
-    for props in found.props.values():
-        assert len(props) == N
-        assert all(prop.actual == real[prop.key] for prop in props)
-    assert found.bets == {"pts": bets}
-
-
-def test_a_failed_experiment_shows_no_score_of_another(
+def test_a_score_that_breaks_halfway_shows_nothing(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(found: Any) -> Any:
-        yield "score experiment=E1 gain=1"
-        raise ValueError("E4 broke")
+        yield "score experiment=E9 gain=1"
+        raise ValueError("it broke")
 
     monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))
     monkeypatch.setattr(run_experiments, "score_lines", broken)
@@ -580,56 +302,7 @@ def test_a_failed_experiment_shows_no_score_of_another(
     argv = ["--data-id", "first", "--markets", "pts", "--score"]
     assert run_experiments.main(argv, env=ENV, s3=s3) == 1
     captured = capsys.readouterr()
-    assert "gain" not in captured.out and "E4 broke" in captured.err
-
-
-def test_only_the_first_season_teaches_the_usual_difference_between_markets() -> None:
-    found = run_experiments.Found()
-    found.fit_games = {1}
-    for game, points in ((1, 20.5), (2, 24.5)):
-        for market, line in (("pts", points), ("reb", 5.5), ("pr", 25.5)):
-            found.lines[(game, 101, market, "6h")] = line
-    (experiment,) = [e for e in run_experiments.tree_experiments(found) if e.name == "E6"]
-    [prop] = made_up_season(seed=1, props=1)[:1]
-    later = replace(prop, key=(2, 101, "pts", "6h"), market="pts")
-    # pr minus reb is 20. It was 0.5 below the line in the first season and is 4.5 below it now.
-    assert experiment.new([later], {"pts": 4.0}).tolist() == [[-1.0]]
-
-
-def test_the_market_step_names_only_games_of_the_first_season(
-    s3: WriteOnceS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[Any] = []
-    real = run_experiments.tree_experiments
-    monkeypatch.setattr(
-        run_experiments, "tree_experiments", lambda found: seen.append(found) or real(found)
-    )
-    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    [found] = seen
-    assert found.fit_games == {prop.key[0] for prop in found.props["2023-24"]}
-
-
-def test_minutes_times_rate_is_judged_on_its_own_predictions() -> None:
-    found = run_experiments.Found()
-    for seed, name in ((1, "2023-24"), (2, "2024-25")):
-        found.props[name] = [
-            replace(prop, key=(prop.key[0] + 100_000 * seed, *prop.key[1:]))
-            for prop in made_up_season(seed=seed, tired_cost=1.0)
-        ]
-        for prop in found.props[name]:
-            found.minutes_rate[prop.key] = prop.line - 6 * prop.features["is_b2b"]
-    before = run_experiments._fit_minutes_rate(found)
-    for prop in found.props["2024-25"]:
-        found.minutes_rate[prop.key] += 3
-    assert (run_experiments._fit_minutes_rate(found) != before).all()
-
-
-def test_level_one_is_enough_to_be_combined(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        run_experiments, "passes", lambda score: {1} if score.name in ("E4", "E5") else set()
-    )
-    (combined,) = printed(scored.__wrapped__(0.0), "score", experiment="E8")
-    assert combined["combines"] == "E4,E5"
+    assert "gain" not in captured.out and "it broke" in captured.err
 
 
 def test_a_market_named_twice_is_refused(
@@ -669,25 +342,6 @@ def test_a_bad_data_id_is_never_printed(
     assert capsys.readouterr().out == ""
 
 
-def test_a_combination_with_the_other_markets_still_covers_all_ten() -> None:
-    every = {item.name: item for item in run_experiments.tree_experiments(run_experiments.Found())}
-    assert len(every["E6"].markets) == 7
-    assert run_experiments.combination([every["E4"], every["E6"]]).markets == MARKETS
-
-
-@pytest.mark.parametrize(
-    ("combined", "region"), [(("E2", "E4"), "clean_injury_clock"), (("E4", "E5"), "all")]
-)
-def test_a_combination_is_ranked_on_a_clean_clock_only_when_it_holds_e2(
-    combined: tuple[str, ...], region: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Only E8 is in the ranked level. Its parts stay at level 1.
-    levels = {**dict.fromkeys(combined, {1}), "E8": {1, 2}}
-    monkeypatch.setattr(run_experiments, "passes", lambda score: levels.get(score.name, set()))
-    (winner,) = printed(scored.__wrapped__(0.0), "winner")
-    assert (winner["experiment"], winner["region"]) == ("E8", region)
-
-
 def test_nothing_is_scored_before_the_experiments_are_registered(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -714,19 +368,17 @@ def test_before_that_a_trial_reads_only_the_first_season(
     out = capsys.readouterr().out
     assert "bias x=1" in out and "2024-25" not in out
     [found] = seen
-    assert list(found.props) == ["2023-24"]
-    assert all(prop.actual == real[prop.key] for prop in found.props["2023-24"])
+    assert list(found) == ["2023-24"]
+    assert all(prop.actual == real[prop.key] for prop in found["2023-24"])
 
 
 def test_the_diagnosis_compares_new_terms_with_the_current_model() -> None:
-    found = run_experiments.Found()
-    del found.props["2024-25"]
     # The prediction knows the tired players, and more so at 12 and 6 hours.
-    found.props["2023-24"] = [
+    props = [
         replace(prop, prediction=prop.line - 6 * prop.features["is_b2b"])
         for prop in made_up_season(seed=1, tired_cost=1.0)
     ]
-    out = "\n".join(run_experiments.diagnosis_lines(found))
+    out = "\n".join(run_experiments.diagnosis_lines({"2023-24": props}))
     rows = [r for r in printed(out, "diagnosis") if (r["split"], r["group"]) == ("blocks", "all")]
     assert [row["recipe"] for row in rows] == [
         "current",
