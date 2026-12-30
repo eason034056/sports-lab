@@ -31,7 +31,7 @@ def s3(slate: Any, monkeypatch: pytest.MonkeyPatch) -> WriteOnceS3:
 
 
 def flip_results(s3: WriteOnceS3) -> WriteOnceS3:
-    """Store the same data with every 2023-24 and 2024-25 result on the other side of 19.5."""
+    """Store the same data with every 2024-25 result on the other side of 19.5."""
     prepared = load_prepared(
         S3ArtifactStore(s3, "models"), "s3://models/prepared/first/pts/manifest.json"
     )

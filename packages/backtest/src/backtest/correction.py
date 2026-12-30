@@ -59,6 +59,7 @@ TYPICAL_RESULTS = tuple(
     for name in FEATURE_NAMES
     if name.startswith("player_target_") and name != "player_target_std_10"
 )
+CURRENT_INPUT_NAMES = (*FEATURE_NAMES, "line", "gap", "price", "hours")
 
 
 @dataclass(frozen=True, slots=True)

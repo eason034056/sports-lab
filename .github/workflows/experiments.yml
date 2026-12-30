@@ -1,0 +1,51 @@
+name: Experiments
+
+on:
+  workflow_dispatch:
+    inputs:
+      data_id:
+        description: The id of the prepared data
+        required: true
+        type: string
+
+concurrency:
+  group: sports-lab-experiments
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  trial:
+    name: trial
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install uv
+        # astral-sh/setup-uv v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.5.19"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Assume GitHubExperimentRole
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: arn:aws:iam::031976263011:role/GitHubExperimentRole
+          aws-region: us-east-1
+
+      - name: Try every experiment without printing a result
+        env:
+          DATA_ID: ${{ inputs.data_id }}
+          MODELS_BUCKET: ${{ vars.MODELS_BUCKET }}
+        run: uv run python -m dispatcher.run_experiments --data-id "$DATA_ID" --trial
