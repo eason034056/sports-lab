@@ -241,7 +241,7 @@ def fit_price_model(props: Sequence[PricedProp], *, with_gap: bool = True) -> Pr
         pull.append(0.0)
     design = np.hstack(columns)
     won = np.array([prop.winner == "over" for prop in decided], float)
-    terms, covariance = _logistic(design, won, price, np.array(pull), date_index(decided))
+    terms, covariance = fit_logistic(design, won, price, np.array(pull), date_index(decided))
     n_markets = len(markets)
     return PriceModel(
         spreads=spreads,
@@ -331,18 +331,21 @@ def _log_loss(model: OverModel, props: Sequence[PricedProp]) -> np.ndarray:
     return -np.log(np.where(won, over, 1 - over))
 
 
-def _logistic(
+def fit_logistic(
     design: np.ndarray,
     won: np.ndarray,
     offset: np.ndarray,
     pull: np.ndarray,
     dates: np.ndarray,
+    weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Fit log-odds added to ``offset``. Return the terms and their date-clustered covariance."""
+    weights = np.ones(len(won)) if weights is None else weights
     terms = np.zeros(design.shape[1])
     for _ in range(50):
         chance = sigmoid(offset + design @ terms)
-        curvature = (design * (chance * (1 - chance))[:, None]).T @ design + np.diag(pull)
-        step = np.linalg.solve(curvature, design.T @ (won - chance) - pull * terms)
+        curvature = (design * (weights * chance * (1 - chance))[:, None]).T @ design + np.diag(pull)
+        step = np.linalg.solve(curvature, design.T @ (weights * (won - chance)) - pull * terms)
         terms += step
         if np.abs(step).max() < 1e-9:
             break
@@ -350,7 +353,7 @@ def _logistic(
         raise ValueError("the price model did not converge")
     chance = sigmoid(offset + design @ terms)
     by_date = np.zeros((dates.max() + 1, design.shape[1]))
-    np.add.at(by_date, dates, design * (won - chance)[:, None])
+    np.add.at(by_date, dates, design * (weights * (won - chance))[:, None])
     n_days = len(by_date)
     inverse = np.linalg.inv(curvature)
     return terms, inverse @ (by_date.T @ by_date) @ inverse * n_days / max(1, n_days - 1)
