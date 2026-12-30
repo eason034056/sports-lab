@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from backtest.edge import fit_price_model, gain_over
 from backtest.signals import (
+    MISS_GAMES,
     MISS_PULL,
     Scales,
     chance,
@@ -100,6 +101,14 @@ def test_past_misses_use_the_last_line_of_games_that_were_surely_over() -> None:
     assert found[(5, 101, "pts", "1h")] == pytest.approx(6 / (1 + MISS_PULL))
     assert found[(1, 101, "pts", "1h")] == 0.0
     assert found[(60, 7, "pts", "1h")] == found[(6, 101, "reb", "1h")] == 0.0
+
+
+def test_past_misses_forget_games_before_the_last_twenty() -> None:
+    old = [prop(day, line=20.5, actual=60.5) for day in range(3)]
+    recent = [prop(3 + day, line=20.5, actual=22.5) for day in range(MISS_GAMES)]
+    now = prop(40)
+    found = past_misses([*old, *recent, now])[now.key]
+    assert found == pytest.approx(2 * MISS_GAMES / (MISS_GAMES + MISS_PULL))
 
 
 def test_a_later_result_changes_no_earlier_value() -> None:
