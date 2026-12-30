@@ -61,7 +61,7 @@ All numbers here are from held-out dates of 2023-24. Runs 52811470087 (commit `b
 
 - The current model has a gain of +0.000342 ± 0.000131 when one fifth of the season is held out at a time.
 - No recipe of round 1 does better in total: E3 +0.000287, the average of both +0.000331, trees +0.000201.
-- Where the current model is weakest: the markets `pa` (+0.000103, 0.4 errors), `pts` (+0.000105, 0.4), and `pra` (+0.000166, 0.6), and the months December (+0.000116, 0.4) and March (+0.000131, 0.5). Bets on overs return +0.5% ± 0.8%, bets on unders +2.6% ± 0.8%. Props with a price near even gain least (+0.000174, 0.9). At 12, 6, 3, and 1 hours before tip the gain is above zero each time. After a new absence it is +0.000679 (1.4) in blocks, but -0.000198 (-0.5) in forward.
+- Where the current model is weakest: the markets `pa` (+0.000103, 0.4 errors), `pts` (+0.000105, 0.4), and `pra` (+0.000166, 0.6), and the months June (-0.000445, -0.3), October (-0.000048, 0.0), December (+0.000116, 0.4), and March (+0.000131, 0.5). June and October have few props. Bets on overs return +0.5% ± 0.8%, bets on unders +2.6% ± 0.8%. Props with a price near even gain least (+0.000174, 0.9). At 12, 6, 3, and 1 hours before tip the gain is above zero each time. After a new absence it is +0.000679 (1.4) in blocks, but -0.000198 (-0.5) in forward.
 - So the same information in another form is not enough. We tried six new kinds of terms on top of the price.
 
 "Blocks" holds out one fifth of the season at a time. "Mixed" holds out every fifth date. "Forward" learns only from the past. A number is the lead over the current model, with its errors in brackets.
@@ -99,7 +99,7 @@ Two warnings about the lead of past misses:
   1. The weight is above zero. Below zero means that lines follow too fast, which is another reason.
   2. The lead over the current model is above zero in at least 6 of the 10 markets of 2024-25. In 2023-24 it was in 8, not in `reb` and `blk`.
   3. The lead is larger for props with at least 10 known games than for props with fewer. We compare the two numbers, without a mark.
-- **Checks before the score.** A test shows that a later result does not change the input. On made-up results, E9 must not pass level 1. For those we draw one number between 0 and 1 for each player, game, and market. The over wins when the number is below the bookmakers' probability of the over. When the drawn side is not the real side, the result moves to the other side of the line, at the same distance. The input is worked out again from the drawn results.
+- **Checks before the score.** A test shows that a later result does not change the input. On made-up results, E9 must not pass level 1. For those we draw one number between 0 and 1 for each player, game, and market. The over wins when the number is below the bookmakers' probability of the over. When the drawn side is not the real side, the result moves to the other side of the line, at the same distance. A result equal to the line stays. The input is worked out again from the drawn results.
 - **Decision.** Keep E9 if it passes level 2 and its weight is above zero. In every other case, drop it. Point 2 or 3 does not change this decision. If one of them is not true, we write that the reason is not supported, and we do not build on that reason. A pass of level 3 is written down, but no one bets before the exams.
 - **What would end this idea.** A drop ends it. Then we do not try another number of games, another pull, or another form of the same input.
 
