@@ -20,8 +20,12 @@ def game(
     season: str = "2023-24",
     player_id: int = 101,
     market: str = "pts",
+    listed: str | None = "team_teammates_out",
 ) -> list[LabeledRow]:
-    """One game two days after the one before. ``None`` is a missing injury report."""
+    """One game two days after the one before. ``None`` is a missing injury report.
+
+    ``listed`` is the one status that somebody on the team has.
+    """
     return [
         labeled_row(
             game_id=number,
@@ -34,7 +38,8 @@ def game(
             | {
                 "injury_report_available": float(minutes is not None),
                 "team_missing_min_out": minutes or 0.0,
-            },
+            }
+            | ({listed: 1.0} if listed else {}),
         )
         for point, minutes in minutes_out.items()
     ]
@@ -85,6 +90,37 @@ def test_an_unknown_number_is_empty_and_no_older_game_replaces_it(
 ) -> None:
     changes = absence_changes(game(1, always(1.0)) + game(2, before) + game(3, now))
     assert (3, 101, "pts", "6h") not in changes
+
+
+def test_a_team_with_nobody_listed_is_unknown_now_and_before() -> None:
+    nobody = game(2, always(0.0), listed=None)
+    assert absence_changes(game(1, always(34.0)) + nobody) == {}
+    # The unknown game does not let an older one take its place.
+    assert absence_changes(game(1, always(34.0)) + nobody + game(3, always(9.0))) == {}
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "team_teammates_out",
+        "team_teammates_doubtful",
+        "team_teammates_questionable",
+        "player_injury_out",
+        "player_injury_doubtful",
+        "player_injury_questionable",
+        "player_injury_probable",
+    ],
+)
+def test_one_listed_player_shows_that_the_team_has_reported(listed: str) -> None:
+    changes = absence_changes(game(1, always(34.0)) + game(2, always(0.0), listed=listed))
+    assert set(changes.values()) == {-34.0}
+    back = absence_changes(game(1, always(0.0), listed=listed) + game(2, always(34.0)))
+    assert set(back.values()) == {34.0}
+
+
+def test_a_listed_opponent_says_nothing_about_the_team() -> None:
+    silent = game(2, always(0.0), listed="opp_players_out")
+    assert absence_changes(game(1, always(34.0)) + silent) == {}
 
 
 def test_players_and_markets_do_not_mix() -> None:
