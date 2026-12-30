@@ -501,6 +501,7 @@ def test_the_experiments_that_know_something_pass_and_are_combined() -> None:
     assert len(printed(out, "market", experiment="E1")) == 10
     (winner,) = printed(out, "winner")
     assert winner["experiment"] in {"E1", "E2", "E4", "E8"}
+    assert winner["region"] == "clean_injury_clock"
 
 
 def test_minutes_times_rate_is_scored_with_its_own_prediction() -> None:
@@ -621,3 +622,13 @@ def test_level_one_is_enough_to_be_combined(monkeypatch: pytest.MonkeyPatch) -> 
     )
     (combined,) = printed(scored.__wrapped__(0.0), "score", experiment="E8")
     assert combined["combines"] == "E4,E5"
+
+
+def test_a_market_named_twice_is_refused(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    argv = ["--data-id", "first", "--markets", ",".join((*MARKETS, "pts")), "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 1
+    captured = capsys.readouterr()
+    assert "twice" in captured.err and captured.out == ""

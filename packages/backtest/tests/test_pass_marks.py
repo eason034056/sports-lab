@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from backtest.correction import combine_inputs, current_inputs, fit_correction, with_price
-from backtest.edge import Estimate, PricedProp, fit_price_model, fit_price_only
+from backtest.edge import Estimate, PricedProp, fit_price_model, fit_price_only, gain_over
 from backtest.pass_marks import Score, choose, passes, passes_comparison, score_experiment
 from test_correction import TIRED_COST, season
 
@@ -172,7 +172,7 @@ def test_combined_inputs_hold_the_price_once() -> None:
 
 
 def test_a_real_season_is_scored_like_the_measurement_does() -> None:
-    from backtest.edge import gain_over, score_model
+    from backtest.edge import score_model
 
     first, second = season(seed=1, tired_cost=TIRED_COST), season(seed=2, tired_cost=TIRED_COST)
     model, price = fit_correction(first), fit_price_only(first)
@@ -193,3 +193,27 @@ def test_a_real_season_is_scored_like_the_measurement_does() -> None:
         expected.price_only_bets,
     )
     assert found.lead == gain_over(model, current, second)
+
+
+def test_the_lead_is_that_of_the_winner_even_when_it_trails() -> None:
+    props = won_overs()
+    # Coin flips, so that a small difference is a tie.
+    coins = np.random.default_rng(1).choice([-1, 1], len(props))
+    props = [replace(p, actual=p.line + int(coin)) for p, coin in zip(props, coins, strict=True)]
+    models = {"E1": Fixed(0.51), "E4": Fixed(0.52)}
+    levels = {"E1": {1, 2}, "E4": {1, 2}}
+    gains = {name: gain_over(model, Fixed(0.5), props).value for name, model in models.items()}
+    ahead, behind = sorted(gains, key=gains.get, reverse=True)
+    found = choose(levels, models, {ahead: 43, behind: 7}, set(), Fixed(0.5), props)
+    assert (found.name, found.second, found.tie) == (behind, ahead, True)
+    assert found.lead == gain_over(models[behind], models[ahead], props)
+    assert found.lead.value < 0
+
+
+def test_the_choice_says_which_props_were_compared() -> None:
+    models = {"E1": Fixed(0.75), "E2": Fixed(0.55)}
+    levels = {"E1": {1, 2}, "E2": {1, 2}}
+    inputs = {"E1": 43, "E2": 4}
+    clean = choose(levels, models, inputs, {"E2"}, Fixed(0.5), won_overs())
+    whole = choose(levels, models, inputs, set(), Fixed(0.5), won_overs())
+    assert (clean.region, whole.region) == ("clean_injury_clock", "all")

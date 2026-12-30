@@ -155,6 +155,8 @@ def main(
         if args.trial == args.score:
             raise ValueError("choose either --trial or --score")
         markets = tuple(require_market(item.strip()) for item in args.markets.split(","))
+        if len(set(markets)) != len(markets):
+            raise ValueError("a market is named twice")
         if args.score and set(markets) != set(MARKETS):
             raise ValueError("--score needs all ten markets")
         bucket = env.get("MODELS_BUCKET", "").strip()
@@ -257,7 +259,7 @@ def score_lines(found: Found) -> Iterator[str]:
         yield "winner experiment=none"
     else:
         yield (
-            f"winner experiment={best.name} second={best.second or 'none'} "
+            f"winner experiment={best.name} region={best.region} second={best.second or 'none'} "
             f"tie={'yes' if best.tie else 'no'} {_number('lead', best.lead, 6)}"
         )
 
