@@ -175,9 +175,17 @@ def _market_lines(
 
 
 def train_before(
-    season: str, rows: Sequence[LabeledRow], *, market: str, recipe: str
+    season: str,
+    rows: Sequence[LabeledRow],
+    *,
+    market: str,
+    recipe: str,
+    weights: Sequence[float] | None = None,
 ) -> TrainedModel:
-    """Fit one recipe on the seasons before ``season``."""
+    """Fit one recipe on the seasons before ``season``.
+
+    ``weights`` needs rows that are all from before ``season``.
+    """
     past = [row for row in rows if row.season < season]
     return fit_model(
         past,
@@ -185,6 +193,7 @@ def train_before(
         family="lightgbm",
         variant=RECIPES[recipe],
         hyperparams=DEFAULT_HYPERPARAMS,
+        sample_weight=weights,
         trained_through=max((row.game_date_et for row in past), default=None),
         code_sha="measure",
         version=f"measure:{market}:{recipe}:{season}",
