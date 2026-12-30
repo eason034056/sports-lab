@@ -8,10 +8,12 @@ Scoring is added when all eight experiments are written.
 
 A trial copies the prepared data to a temporary folder first, so a missing
 market stops the job before any training. For each experiment it prints how
-many props there are, how many inputs are empty, and the time and memory used.
+many props there are, how many inputs are empty, the time, and the most memory
+the job has used so far. A market without props in a season stops it.
+
 Before a fit, a coin flip per prop moves the result to the other side of the
-line. The fit then costs what a real one costs, but its time says nothing about
-the real results.
+line, so the time of the fit says nothing about the real results. A real fit
+that keeps trees takes a little longer, because the trial usually keeps none.
 
 The output is public. It holds totals only.
 """
@@ -108,11 +110,11 @@ def _trial(
     for experiment in EXPERIMENTS:
         started = time.monotonic()
         for season, props in zip(SELECTION_LINE_SEASONS, (first, second), strict=True):
-            if props:
-                yield from _input_lines(experiment, season, props, spreads)
+            yield from _input_lines(experiment, season, props, spreads)
         fitted = fit_correction(first, inputs=experiment.inputs)
-        if fitted is not None and second:
-            fitted.probability_over(second)
+        if fitted is None:
+            raise ValueError(f"too few props to fit {experiment.name}")
+        fitted.probability_over(second)
         yield _cost(experiment.name, started)
 
 
@@ -125,7 +127,7 @@ def _add_props(
         in_season = [row for row in prepared.rows if row.season == season]
         lined = [row for row in in_season if prop_key(row) in lines]
         if not lined:
-            continue
+            raise ValueError(f"no props for {market} in {season}")
         model = train_before(season, prepared.rows, market=market, recipe=RECIPE)
         priced = price_props(
             lined,
@@ -168,7 +170,7 @@ def _cost(step: str, started: float) -> str:
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # macOS counts bytes and Linux counts kilobytes.
     peak_gb = peak / (1e9 if sys.platform == "darwin" else 1e6)
-    return f"cost step={step} seconds={time.monotonic() - started:.0f} peak_gb={peak_gb:.1f}"
+    return f"cost step={step} seconds={time.monotonic() - started:.0f} peak_so_far_gb={peak_gb:.1f}"
 
 
 def _parser() -> argparse.ArgumentParser:

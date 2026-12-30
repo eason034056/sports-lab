@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from backtest.correction import with_price
+from backtest.correction import fit_correction, with_price
 from backtest.prepared import load_prepared, save_prepared
 from db.constants import SNAPSHOT_POINTS
 from dispatcher import prepare_data, run_experiments
@@ -74,7 +74,7 @@ def test_a_trial_counts_the_props_and_the_empty_inputs(
             {"experiment": "E9", "season": season, "input": "late", "n": str(GAMES)}
         ]
     assert {row["step"] for row in printed(out, "cost")} == {"read", "props", "E1", "E9"}
-    assert all({"seconds", "peak_gb"} <= set(row) for row in printed(out, "cost"))
+    assert all({"seconds", "peak_so_far_gb"} <= set(row) for row in printed(out, "cost"))
 
 
 def test_a_trial_prints_no_result(s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]) -> None:
@@ -102,7 +102,9 @@ def test_a_trial_never_fits_on_the_real_results(
 ) -> None:
     seen: list[Any] = []
     monkeypatch.setattr(
-        run_experiments, "fit_correction", lambda props, *, inputs: seen.extend(props)
+        run_experiments,
+        "fit_correction",
+        lambda props, *, inputs: seen.extend(props) or fit_correction(props, inputs=inputs),
     )
     assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
     prepared = load_prepared(
@@ -153,6 +155,27 @@ def test_a_market_under_another_name_is_refused(
     argv = ["--data-id", "first", "--markets", "reb", "--trial"]
     assert run_experiments.main(argv, env=ENV, s3=s3) == 1
     assert "first/reb" in capsys.readouterr().err
+
+
+def test_a_market_without_props_in_a_season_stops_the_trial(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = S3ArtifactStore(s3, "models")
+    prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
+    earlier = {row.game_id for row in prepared.rows if row.season == "2023-24"}
+    lines = {key: line for key, line in prepared.lines.items() if key[0] not in earlier}
+    save_prepared(store, "prepared/second/pts", replace(prepared, lines=lines))
+    argv = ["--data-id", "second", "--markets", "pts", "--trial"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 1
+    assert "no props for pts in 2023-24" in capsys.readouterr().err
+
+
+def test_a_fit_with_too_few_props_stops_the_trial(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("backtest.edge.MIN_PROPS", N + 1)
+    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 1
+    assert "too few props" in capsys.readouterr().err
 
 
 def test_a_run_without_a_bucket_is_refused(

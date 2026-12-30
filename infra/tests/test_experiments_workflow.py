@@ -44,6 +44,9 @@ def test_it_keeps_no_files(workflow: dict[Any, Any]) -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "upload-artifact" not in text
     assert "actions/cache" not in text
+    [job] = workflow["jobs"].values()
+    [uv] = [step for step in job["steps"] if "setup-uv" in step.get("uses", "")]
+    assert uv["with"]["enable-cache"] is False
 
 
 def test_every_action_is_pinned_like_the_other_workflows() -> None:
