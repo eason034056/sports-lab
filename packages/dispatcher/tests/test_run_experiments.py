@@ -706,6 +706,14 @@ def test_before_that_a_trial_reads_only_the_first_season(
     monkeypatch.setattr(
         run_experiments, "diagnosis_lines", lambda found: seen.append(found) or iter(["bias x=1"])
     )
+    trained: list[Any] = []
+    real_train = run_experiments.train_before
+
+    def train(season: str, rows: Any, **options: Any) -> Any:
+        trained.append(rows)
+        return real_train(season, rows, **options)
+
+    monkeypatch.setattr(run_experiments, "train_before", train)
     store = S3ArtifactStore(s3, "models")
     prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
     real = {prop_key(row): row.actual for row in prepared.rows}
@@ -715,6 +723,14 @@ def test_before_that_a_trial_reads_only_the_first_season(
     assert "bias x=1" in out and "2024-25" not in out
     [found] = seen
     assert list(found.props) == ["2023-24"]
+    keys = {prop.key for prop in found.props["2023-24"]}
+    assert {name: set(values) >= keys for name, values in found.no_counters.items()} == {
+        "current": True,
+        "minutes_rate": True,
+    }
+    assert len(trained) == 6
+    blank = [all(row.features["team_games_played"] == 0 for row in rows) for rows in trained]
+    assert blank == [False, False, False, True, True, True]
     assert all(prop.actual == real[prop.key] for prop in found.props["2023-24"])
 
 
@@ -724,12 +740,29 @@ def test_the_diagnosis_compares_the_recipes_of_round_one() -> None:
     found.props["2023-24"] = list(made_up_season(seed=1, tired_cost=1.0))
     for prop in found.props["2023-24"]:
         found.minutes_rate[prop.key] = prop.line - 6 * prop.features["is_b2b"]
+    found.no_counters = {
+        "current": {prop.key: prop.prediction for prop in found.props["2023-24"]},
+        "minutes_rate": found.minutes_rate,
+    }
     rows = printed("\n".join(run_experiments.diagnosis_lines(found)), "diagnosis")
     names = {row["recipe"] for row in rows}
-    assert names == {"posted_price", "current", "minutes_rate", "average", "trees"}
+    assert names == {
+        "posted_price",
+        "current",
+        "minutes_rate",
+        "average",
+        "trees",
+        "trees_later",
+        "trees_no_counters",
+        "current_no_counters",
+        "minutes_rate_no_counters",
+    }
     gain = {
         row["recipe"]: float(row["gain"])
         for row in rows
         if (row["split"], row["group"]) == ("forward", "all")
     }
     assert gain["minutes_rate"] > gain["average"] > gain["current"]
+    assert gain["minutes_rate_no_counters"] == gain["minutes_rate"]
+    assert gain["current_no_counters"] == gain["current"]
+    assert gain["trees_later"] != gain["trees"]
