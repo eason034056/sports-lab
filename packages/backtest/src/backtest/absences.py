@@ -34,9 +34,10 @@ LISTED = (
 def absence_changes(rows: Iterable[LabeledRow]) -> dict[QuoteKey, float]:
     """Return the change for each row that has one.
 
-    ``rows`` holds every game that the player played, with or without a line. The previous game is the
-    last one before in the same season, read one hour before its tip. A row is
-    left out when it has no previous game or when either number is unknown.
+    ``rows`` holds every game that the player played, with or without a line.
+    The previous game is the last one before in the same season, read one hour
+    before its tip. A row is left out when it has no previous game or when
+    either number is unknown.
     """
     games: dict[tuple[int, str, str], dict[int, dict[str, LabeledRow]]] = {}
     for row in rows:
