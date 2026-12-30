@@ -69,6 +69,7 @@ class Correction:
     price: PriceModel
     trees: lgb.Booster | None
     inputs: Inputs
+    can_be_empty: np.ndarray
 
     @property
     def n_trees(self) -> int:
@@ -76,8 +77,12 @@ class Correction:
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
         logits = self.price.logits_over(props)
+        columns = self.inputs(props, self.price.spreads)
+        # LightGBM would read an empty value as 0 when the fit never saw one.
+        surprises = np.flatnonzero(np.isnan(columns).any(axis=0) & ~self.can_be_empty)
+        if len(surprises):
+            raise ValueError(f"inputs that were never empty in the fit: {surprises.tolist()}")
         if self.trees is not None:
-            columns = self.inputs(props, self.price.spreads)
             logits = logits + self.trees.predict(columns, raw_score=True)
         return sigmoid(logits)
 
@@ -130,7 +135,7 @@ def fit_correction(
     start = price.logits_over(decided)
     n_trees = _trees_to_keep(columns, won, start, date_index(decided))
     trees = _grow(columns, won, start, n_trees) if n_trees else None
-    return Correction(price, trees, inputs)
+    return Correction(price, trees, inputs, np.isnan(columns).any(axis=0))
 
 
 def _trees_to_keep(
@@ -167,5 +172,5 @@ def _spread_of(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.
     return np.array([spreads.get(prop.market, np.inf) for prop in props])
 
 
-def _hours(props: Sequence[PricedProp]) -> list[int]:
+def _hours(props: Sequence[PricedProp]) -> list[float]:
     return [SNAPSHOT_HOURS[prop.snapshot_point] for prop in props]

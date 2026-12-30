@@ -184,6 +184,18 @@ def test_an_empty_input_is_allowed() -> None:
     assert np.isfinite(correction.probability_over(second)).all()
 
 
+def test_an_input_that_was_never_empty_in_the_fit_cannot_be_empty_later() -> None:
+    def tired(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+        return np.array([[prop.features["is_b2b"]] for prop in props])
+
+    first = season(seed=1, tired_cost=TIRED_COST)
+    unknown = dict(first[0].features) | {"is_b2b": math.nan}
+    later = [replace(first[0], features=unknown)]
+    for fitted_on in (first, season(seed=3)):
+        with pytest.raises(ValueError, match=r"never empty in the fit: \[0\]"):
+            fit_correction(fitted_on, inputs=with_price(tired)).probability_over(later)
+
+
 def test_a_prop_names_its_game_and_player() -> None:
     assert season(seed=1, props=2)[4].key == (1, 101, "stl", "12h")
 
