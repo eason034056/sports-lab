@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 import numpy as np
 import pytest
 from backtest.player_model import (
+    COUNTERS,
     HISTORY_NAMES,
     MODELS,
     long_history,
@@ -64,6 +65,25 @@ def test_a_game_of_the_day_before_is_not_used_and_one_game_counts_once() -> None
     ]
     assert column(rows, "games") == [0.0, 0.0, 0.0, 0.0, 1.0]
     assert column(rows, "output_40")[4] == pytest.approx(10.0)
+
+
+def test_the_number_of_games_stops_at_one_season() -> None:
+    rows = [played(2 * number, actual=10.0, minutes=20.0) for number in range(90)]
+    assert column(rows, "games") == [float(min(number, 82)) for number in range(90)]
+
+
+def test_the_counts_that_never_start_again_reach_no_model() -> None:
+    rows = league(seed=3)
+    counted = [
+        replace(row, features={**row.features, **{name: float(row.game_id) for name in COUNTERS}})
+        for row in rows
+    ]
+    plain, other = (
+        predict_players("2023-24", chosen, [row for row in chosen if row.season == "2023-24"])
+        for chosen in (rows, counted)
+    )
+    for name in MODELS:
+        assert np.array_equal(plain[name], other[name])
 
 
 def test_a_later_result_changes_no_earlier_history_whatever_the_order() -> None:

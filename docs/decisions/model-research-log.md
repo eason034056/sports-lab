@@ -167,12 +167,13 @@ Written before any of these models was fitted on real data. It uses only 2023-24
 
 | Name | Trees | Inputs | Target |
 |---|---|---|---|
-| `more_trees` | 400 slower ones | The same as now | The stat |
+| `more_trees` | 400 slower ones | The same as now, without the three counts of past games | The stat |
 | `history` | The same 400 | Also a long history | The stat |
 | `history_by_minute` | The same 400 | Also a long history | Minutes, and output per minute, multiplied |
 | `both` | | | The average of the last two |
 
-- **Long history.** Minutes, output, and output per minute over all earlier games of the player in this market, in all seasons. An older game counts less: half as much after 15, 40, or 120 games. Only games at least two days earlier count. The number of these games is an input too.
+- **Long history.** Minutes, output, and output per minute over all earlier games of the player in this market, in all seasons. An older game counts less: half as much after 15, 40, or 120 games. Only games at least two days earlier count. The number of these games is an input too, up to 82.
+- **No counts that never start again.** `player_games_played`, `team_games_played`, and `opp_games_played` count from the first stored season. They are the likely cause of the failure of E1, so no new model sees them. The current model keeps them. In the diagnosis of round 2 it hardly changed without them.
 - **Settings.** They are in `packages/backtest/src/backtest/player_model.py`. They were chosen once and will not be tuned on 2023-24.
 - **Rule for registration.** A model may be registered when all of these are true:
   1. its lead over the current model has at least 2 errors in blocks

@@ -6,6 +6,10 @@ and of the season. The models here have more trees, or see a long history, or bo
 The history weighs the games of a player by their age, over all seasons. It uses
 only games at least two days earlier, because the night before may still be
 playing 12 hours before an early tip.
+
+No model here sees ``COUNTERS``. They count from the first stored season and never
+start again, so most of a new season lies above every value in the fit. The
+number of games in the history stops at one season for the same reason.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from datetime import timedelta
 import lightgbm as lgb
 import numpy as np
 from models.contract import LabeledRow, VariantSpec
-from models.matrix import design_matrix
+from models.matrix import design_matrix, feature_columns
 
 from backtest.edge import prop_key
 
@@ -28,7 +32,9 @@ HISTORY_NAMES = (
     *(f"{kind}_{games}" for games in HALF_LIVES for kind in ("minutes", "output", "rate")),
     "games",
 )
-# The current model uses the same base inputs: every feature and the hours before tip.
+COUNTERS = ("player_games_played", "team_games_played", "opp_games_played")
+MOST_GAMES = 82
+# Every feature and the hours before tip, as in the current model.
 BASE = VariantSpec("pooled", "mean", "direct", False)
 # Chosen once and not tuned. A leaf needs 200 rows, which is about 50 games.
 SETTINGS = {
@@ -79,6 +85,7 @@ def predict_players(
     past = np.array([number for number, row in enumerate(rows) if row.season < season])
     ahead = np.array([place[prop_key(row)] for row in upcoming])
     base = design_matrix(rows, BASE, lambda row: row.features, None)
+    base[:, [feature_columns(BASE).index(name) for name in COUNTERS]] = 0.0
     whole = np.hstack([base, long_history(rows)])
     actual = np.array([row.actual for row in rows])
     minutes = np.array([row.minutes for row in rows])
@@ -128,7 +135,7 @@ def long_history(rows: Sequence[LabeledRow]) -> np.ndarray:
                 columns[number, :-1] = np.column_stack(
                     [minutes / weight, output / weight, output / minutes]
                 ).ravel()
-            columns[number, -1] = known
+            columns[number, -1] = min(known, MOST_GAMES)
     return columns
 
 
