@@ -156,6 +156,15 @@ def test_results_do_not_change_which_bets_are_made() -> None:
     assert [day for day, _ in first] == [day for day, _ in second]
 
 
+def test_the_result_does_not_choose_between_two_good_quotes() -> None:
+    model = fit_price_comparison(book_offers(*slow_book_season(4, lag=1.5), spread=4.0))
+    quotes = [*books("A B C D"), *books("High", (150, -180)), *books("Low", (-180, 150))]
+    ((_, over_won),) = best_bets(model, offers(*quotes, actual=25.0))
+    ((_, under_won),) = best_bets(model, offers(*quotes, actual=15.0))
+    # One side pays 1.5 and the other loses the stake. The bet stays on the same side.
+    assert sorted([over_won, under_won]) == pytest.approx([-1.0, 1.5])
+
+
 def test_too_few_props_give_no_model() -> None:
     assert (
         fit_price_comparison(book_offers(*slow_book_season(7, lag=1.0, props=400), spread=4.0))
