@@ -275,19 +275,20 @@ def test_markets_that_e6_does_not_move_cannot_change_its_return() -> None:
 
 
 @pytest.mark.parametrize(
-    ("e2_levels", "name", "level", "region"),
+    ("others", "e2_levels", "name", "level", "region"),
     [
-        ({1, 2}, "E4", 2, "clean_injury_clock"),
-        ({1}, "E1", 2, "all"),
-        (set(), "E1", 2, "all"),
+        ({1, 2}, {1, 2}, "E4", 2, "clean_injury_clock"),
+        ({1, 2}, {1}, "E1", 2, "all"),
+        ({1, 2}, set(), "E1", 2, "all"),
+        ({1, 2, 3}, {1, 2}, "E1", 3, "all"),
     ],
 )
 def test_an_injury_experiment_moves_the_ranking_of_its_own_level_only(
-    e2_levels: set[int], name: str, level: int, region: str
+    others: set[int], e2_levels: set[int], name: str, level: int, region: str
 ) -> None:
     # On a clean clock overs lose, so E4 leads E1 there, and E2 is always last.
     models = {"E1": Fixed(0.75), "E4": Fixed(0.55), "E2": Fixed(0.95)}
-    levels = {"E1": {1, 2}, "E4": {1, 2}, "E2": e2_levels}
+    levels = {"E1": others, "E4": others, "E2": e2_levels}
     inputs = {"E1": 43, "E4": 7, "E2": 4}
     found = choose(levels, models, inputs, {"E2"}, Fixed(0.5), won_overs())
     assert (found.name, found.level, found.region) == (name, level, region)
