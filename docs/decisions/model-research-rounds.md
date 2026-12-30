@@ -86,7 +86,7 @@ If an idea needs data that is not in the prepared files, the agent writes a data
 
 ## What the agent keeps up to date
 
-- The research log, `docs/decisions/model-research-log.md`: every experiment, including the failures.
+- The research log, `docs/decisions/model-research-log.md` and its second part, `docs/decisions/model-research-log-2.md`: every experiment, including the failures.
 - The private web page: before and after, every try with its score, the number of tries, the exams left, and why the current best is the best.
 
 Public logs show totals only.

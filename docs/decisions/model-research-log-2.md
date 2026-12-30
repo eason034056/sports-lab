@@ -1,0 +1,67 @@
+# Model research log, part 2
+
+This goes on from `model-research-log.md`, which holds rounds 1 and 2 and the plan of round 3. The same rules hold: every experiment is listed, including the failures. Add entries only. Do not edit or delete old ones. A gain, an error, and the mark mean the same as there.
+
+## Additions to the plan of round 3 (2026-12-30)
+
+Written in the pull request of the diagnosis before the run, and copied here after it.
+
+- The rule counts only for a run with data `exp-20261229` and all ten markets.
+- Any later idea in round 3 must meet the same rule, and every try goes into this log.
+- The reason to remove the three counts is the test inside 2023-24: with 82 added to them, the gain of the trees fell to -0.001656.
+- "All seasons" means since 2020-21. So a veteran looks like a new player in the first stored season.
+
+## Round 3: diagnosis and registration (2026-12-30)
+
+All numbers here are from held-out dates of 2023-24. Run 52842968393 at commit `6dc8888`, data `exp-20261229`, all ten markets. No result of 2024-25 was used.
+
+### Diagnosis
+
+A number is the lead over the current model, with its errors in brackets.
+
+| Player model | Blocks | Mixed | Forward | Blocks, clean injury clock | Weight | Meets the rule |
+|---|---|---|---|---|---|---|
+| `more_trees` | +0.000030 (0.6) | +0.000048 (1.0) | +0.000031 (0.7) | +0.000018 (0.3) | +0.217 ± 0.037 | No |
+| `history` | +0.000422 (4.7) | +0.000436 (4.8) | +0.000453 (4.8) | +0.000327 (2.0) | +0.328 ± 0.040 | Yes |
+| `history_by_minute` | +0.000423 (4.1) | +0.000435 (4.3) | +0.000483 (4.8) | +0.000282 (1.5) | +0.329 ± 0.040 | Yes |
+| `both` | +0.000448 (4.5) | +0.000460 (4.7) | +0.000495 (5.0) | +0.000324 (1.8) | +0.339 ± 0.041 | Yes |
+| Current model | | | | | +0.208 ± 0.038 | |
+
+- In blocks the gain over the price is +0.000342 ± 0.000131 for the current model, +0.000764 for `history`, and +0.000789 for `both`. The bets return +1.9% ± 0.6%, +2.7% ± 0.6%, and +2.9% ± 0.6%.
+- The new trees alone add nothing that we can see. The long history does.
+- The lead of `history` and `both` is above zero in 9 of 10 markets or more. It is near zero in `pts`, `pa`, and `pra`, and largest in `stl` and `fg3m`.
+- No number triggers the check for a leak: no total return is above +5%, and no gain is more than 5 times that of the current model.
+- By the rule we register exactly two: `both`, which has the largest lead in blocks, and `history`, the simplest of the others.
+
+### E10 and E11: a long history of each player
+
+- **E10** uses the player model `history`. **E11** uses `both`, the average of `history` and `history_by_minute`.
+- **Why the bookmakers would be wrong.** A line and its price react to the last games of a player. For stats with few events per game, such as steals and three-pointers, a few games are mostly luck. A longer record says more about what the player usually does. If a bookmaker leans too much on recent games, the price is wrong when recent games and the long record disagree.
+- **The change.** Only the prediction in the current model is replaced. The rest stays: the price of each market, and one weight for the gap between prediction and line. The prediction comes from `predict_players` in `packages/backtest/src/backtest/player_model.py` at commit `6dc8888`. Its settings do not change. For each season it is fitted on all seasons before it.
+- **Region.** All props. Both apply to all ten markets.
+- **Fit and score.** Data `exp-20261229`. The price and the weight are fitted on 2023-24, and judged once on 2024-25. Levels 1, 2, and 3 of the locked list, with the mark of 2.5 errors.
+- **What else must be true if the reason is right.**
+  1. The weight is above zero.
+  2. The lead over the current model is above zero in at least 6 of the 10 markets of 2024-25.
+  3. The prediction is closer to the result than that of the current model. On the priced props of 2024-25, the mean of the squared misses is smaller in at least 6 of the 10 markets.
+- **Checks before the score.** Tests show that a later result does not change an input. On made-up results, neither may pass level 1. The draw is the one of E9, with seed 1: one draw per player, game, and market, from the posted probability. The predictions stay as they are, because they never read the drawn results. If one passes, the score does not run until a test has found the error. We do not draw again.
+- **Decision.** For each one: keep it if it passes level 2 and its weight is above zero. In every other case, drop it. Points 2 and 3 do not change this. If one of them is not true, we write that the reason is not supported.
+- **If both are kept,** the ranking rule of the locked list picks one: level 3 first, then the largest gain. If the lead of the first over the second is not above 2.5 errors, it is a tie, and E10 wins because it is simpler.
+- **Self-checks after the score.** The same numbers in a second run. A return above +5% in total, or a gain more than 5 times that of the current model, counts as a leak until a test shows that it is not. A rerun for any other reason needs a bug that a test proves.
+- **What would end this idea.** Both are dropped. Then we do not try other half-lives or tree settings.
+- **What a pass means.** The kept recipe is frozen, and we ask the user for the mock exam. No one bets before the exams.
+
+### For the stop rule
+
+If both are dropped, this is the third round in a row that keeps nothing, and the work stops.
+
+### Additions before the score of E10 and E11 (2026-12-30)
+
+- **The weights in the table** are fitted on all of 2023-24. All other numbers there are from held-out dates.
+- **Markets.** "Near zero in `pts`, `pa`, and `pra`" is about blocks. In forward, `pts` and `pra` have a lead of about +0.0003, with 1.5 to 1.8 errors.
+- **Check for a leak.** No total triggers it. Some single groups do: bets in `stl` return up to +5.3% in mixed, January 2024 up to +6.4%, and June 2024 up to +12.3% on few props. In December, and in `pa` in forward, the gain is more than 5 times that of the current model, because that one is near zero. The current model also returns +5.2% in January in mixed. With so many groups a few such values can be noise.
+- **What changes against the current model.** Three things at once: the long history, the new trees, and no counts of past games. `more_trees` has only the last two, and its lead is +0.000030 (0.6 errors).
+- **The reason is not tested closely.** The three points would hold for any better prediction. If they are true, we know that a long history helps. We do not know that the bookmakers lean too much on recent games. The squared misses were not measured in 2023-24.
+- **Not the input of E9.** The history does not read a line or a past miss of a line.
+- **A warning.** These two are the best of several tries, so their lead in 2024-25 will probably be smaller. With a clean injury clock the lead has only 1.8 to 2.0 errors.
+- **What the score prints.** For each experiment: the weight, the levels, the decision, and in every market the gain, the lead, the return, and the squared misses of both predictions.

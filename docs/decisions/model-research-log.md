@@ -185,3 +185,7 @@ Written before any of these models was fitted on real data. It uses only 2023-24
 - If one qualifies, we register it. If more qualify, we register exactly two: the one with the largest lead in blocks, and the simplest of the others. From simple to complex: `more_trees`, `history`, `history_by_minute`, `both`.
 - In blocks and mixed, the averages of a later prop can hold a result of a held-out date. This is true for the current model too. Forward does not have this problem.
 - If none qualifies, we may test another idea in 2023-24 before we register.
+
+## Where the log goes on
+
+The diagnosis of round 3 and everything after it are in `model-research-log-2.md`. A text file in this repository may hold at most 20 KB. The rule "add entries only" holds for both files.
