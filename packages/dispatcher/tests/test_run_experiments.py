@@ -23,6 +23,12 @@ TRIAL = ["--data-id", "first", "--markets", "pts", "--trial"]
 N = GAMES * len(SNAPSHOT_POINTS)
 
 
+@pytest.fixture(autouse=True)
+def registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests are about a round whose experiments are registered."""
+    monkeypatch.setattr(run_experiments, "REGISTERED", True)
+
+
 @pytest.fixture
 def s3(slate: Any, monkeypatch: pytest.MonkeyPatch) -> WriteOnceS3:
     monkeypatch.setattr("backtest.edge.MIN_PROPS", N)
@@ -358,7 +364,9 @@ def test_before_that_a_trial_reads_only_the_first_season(
     monkeypatch.setattr(run_experiments, "REGISTERED", False)
     seen: list[Any] = []
     monkeypatch.setattr(
-        run_experiments, "diagnosis_lines", lambda found: seen.append(found) or iter(["bias x=1"])
+        run_experiments,
+        "diagnosis_lines",
+        lambda found, others: seen.append((found, others)) or iter(["bias x=1"]),
     )
     store = S3ArtifactStore(s3, "models")
     prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
@@ -367,37 +375,30 @@ def test_before_that_a_trial_reads_only_the_first_season(
     assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
     out = capsys.readouterr().out
     assert "bias x=1" in out and "2024-25" not in out
-    [found] = seen
+    [(found, others)] = seen
+    assert set(others) == {"more_trees", "history", "history_by_minute"}
+    keys = {prop.key for prop in found["2023-24"]}
+    assert all(set(predictions) == keys for predictions in others.values())
     assert list(found) == ["2023-24"]
     assert all(prop.actual == real[prop.key] for prop in found["2023-24"])
 
 
-def test_the_diagnosis_compares_new_terms_with_the_current_model() -> None:
-    # The prediction knows the tired players, and more so at 12 and 6 hours.
-    props = [
-        replace(prop, prediction=prop.line - 6 * prop.features["is_b2b"])
-        for prop in made_up_season(seed=1, tired_cost=1.0)
-    ]
-    out = "\n".join(run_experiments.diagnosis_lines({"2023-24": props}))
-    rows = [r for r in printed(out, "diagnosis") if (r["split"], r["group"]) == ("blocks", "all")]
-    assert [row["recipe"] for row in rows] == [
-        "current",
-        "gap",
-        "chance",
-        "gap_chance",
-        "gap_early",
-        "gap_misses",
-        "gap_bias",
-        "everything",
-        "small_trees_10",
-        "small_trees_40",
-    ]
-    assert all(float(row["gain"]) > 3 * float(row["gain_error"]) for row in rows)
-    assert float(rows[0]["lead"]) == 0.0
-
-
-def test_the_small_trees_see_four_inputs() -> None:
-    props = made_up_season(seed=1, props=3)
-    columns = run_experiments._gap_and_price(props, {"pts": 6.0, "stl": 1.0})
-    assert columns.shape == (len(props), 4)
-    assert columns[0, 0] == pytest.approx((props[0].prediction - props[0].line) / 6.0)
+def test_the_diagnosis_compares_stronger_player_models() -> None:
+    # The prediction in the props is noise. The other two know the tired players.
+    props = made_up_season(seed=1, tired_cost=1.0)
+    knows = {prop.key: prop.line - 6 * prop.features["is_b2b"] for prop in props}
+    noise = {prop.key: prop.prediction for prop in props}
+    others = {"more_trees": noise, "history": knows, "history_by_minute": knows}
+    out = "\n".join(run_experiments.diagnosis_lines({"2023-24": list(props)}, others))
+    rows = {
+        r["recipe"]: r
+        for r in printed(out, "diagnosis")
+        if (r["split"], r["group"]) == ("blocks", "all")
+    }
+    assert list(rows) == ["current", "more_trees", "history", "history_by_minute", "both"]
+    assert float(rows["current"]["lead"]) == float(rows["more_trees"]["lead"]) == 0.0
+    for name in ("history", "history_by_minute", "both"):
+        assert float(rows[name]["lead"]) > 3 * float(rows[name]["lead_error"])
+    weights = {row["recipe"]: float(row["weight"]) for row in printed(out, "weight")}
+    assert list(weights) == list(rows)
+    assert weights["history"] > 0.5

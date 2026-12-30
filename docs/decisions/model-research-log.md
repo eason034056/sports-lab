@@ -152,3 +152,32 @@ The reason "lines follow too slowly" is not supported. We do not build on it.
 ### For the stop rule
 
 This is the second of three rounds that keep nothing, by the harder reading. One round is left.
+
+### Additions to the result of round 2 (2026-12-30)
+
+- On drawn results, where the true weight is 0, the weight of E9 was -0.0985. So part of the real weight of -0.2467 may be noise or come from the fit. We have no error for it. "The same data already spoke against it" is therefore too firm. The weight was not above zero, and that is all we know.
+- The lead of +0.000217 in 2023-24 is the number for blocks. It was +0.000194 in mixed and +0.000187 in forward.
+
+## Round 3: plan of the diagnosis (2026-12-30)
+
+Written before any of these models was fitted on real data. It uses only 2023-24, on held-out dates.
+
+- **Why.** Rounds 1 and 2 added terms on top of the same player model. That model has 40 small trees, and its settings were never studied. Its averages cover the last 5 and 10 games and the season, so it forgets what a player did before. If the prediction is noisy, its gap to the line is noisy too, and the gain stays small.
+- **What we compare.** The current model, with only the prediction replaced:
+
+| Name | Trees | Inputs | Target |
+|---|---|---|---|
+| `more_trees` | 400 slower ones | The same as now | The stat |
+| `history` | The same 400 | Also a long history | The stat |
+| `history_by_minute` | The same 400 | Also a long history | Minutes, and output per minute, multiplied |
+| `both` | | | The average of the last two |
+
+- **Long history.** Minutes, output, and output per minute over all earlier games of the player in this market, in all seasons. An older game counts less: half as much after 15, 40, or 120 games. Only games at least two days earlier count. The number of these games is an input too.
+- **Settings.** They are in `packages/backtest/src/backtest/player_model.py`. They were chosen once and will not be tuned on 2023-24.
+- **Rule for registration.** A model may be registered when all of these are true:
+  1. its lead over the current model has at least 2 errors in blocks
+  2. its lead has at least 1 error in forward, and is above zero in mixed
+  3. its lead in blocks is above zero with a clean injury clock
+  4. its weight is above zero, so that the reason fits the sign
+- If more than one qualifies, we register at most two: the one with the largest lead in blocks, and the simplest one.
+- If none qualifies, we may test another idea in 2023-24 before we register.
