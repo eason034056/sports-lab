@@ -18,7 +18,14 @@ from db.migrate import upgrade
 from models.artifacts import S3ArtifactStore
 from models.contract import VariantSpec
 from models.model import fit_model, save_model
-from models.registry import get_model_version, list_model_versions, register_model
+from models.registry import (
+    add_metrics,
+    get_model_version,
+    list_model_versions,
+    promote_model_version,
+    register_model,
+)
+from models.retrain import rollback_live_model
 from odds_history.median_builder import persist_medians, rebuild_medians
 
 MODELS_BUCKET = "models-bucket"
@@ -363,6 +370,44 @@ def test_training_reports_return_and_clv_at_posted_prices(
     assert _returns_line(out, "reb", "12h")["roi"] == "none"
 
 
+def test_training_stores_the_return_a_promotion_is_judged_by(
+    conn: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both snapshots win their four priced bets, at 0.5 and at 1.0 a unit."""
+    _install_train_stubs(monkeypatch, passing=True)
+    _seed_pts_quotes(conn, point="12h", line=10.5, over=-200, under=170)
+    _seed_pts_quotes(conn, point="1h", line=10.5, over=100, under=-120)
+
+    assert _run(conn, FakeS3(), ["--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"]) == 0
+
+    metrics = {row["market"]: row["metrics"] for row in list_model_versions(conn)}
+    assert metrics["pts"] == {
+        "mae": 1.0,
+        "n": 4,
+        "holdout_return": {"season": "2025-26", "bets": 8, "roi": 0.75, "gates_passed": 1},
+    }
+    assert metrics["reb"] == {"mae": 1.0, "n": 4}
+
+
+def test_scoring_an_experiment_again_fills_in_a_live_model(
+    conn: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The models that went live before returns were stored need one."""
+    _install_train_stubs(monkeypatch, passing=False)
+    s3 = FakeS3()
+    version = f"{EXPERIMENT_ID}:pts:holdout"
+    _seed_registered_bundle(conn, s3, version)
+    promote_model_version(conn, version, approved=True)
+    _seed_pts_quotes(conn, point="12h", line=10.5, over=-200, under=170)
+
+    assert _run(conn, s3, ["--experiment-id", EXPERIMENT_ID, "--code-sha", "abc123"]) == 0
+
+    row = get_model_version(conn, version)
+    assert row is not None
+    assert (row["status"], row["metrics"]["mae"]) == ("live", 1.0)
+    assert row["metrics"]["holdout_return"]["roi"] == 0.5
+
+
 def test_a_failed_price_read_exits_nonzero_and_keeps_the_trained_candidates(
     conn: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -475,6 +520,167 @@ def test_promote_version_promotes_without_retraining(
     assert stored["status"] == "live"
     assert stored["market"] == "pts"
     assert version in captured.out
+
+
+def _return(**overrides: object) -> dict[str, object]:
+    return {"season": "2025-26", "bets": 800, "roi": -0.0437, "gates_passed": 1} | overrides
+
+
+def _seed_scored(
+    conn: object, s3: FakeS3, version: str, scored: dict[str, object] | None, *, live: bool = False
+) -> None:
+    _seed_registered_bundle(conn, s3, version)
+    if scored is not None:
+        add_metrics(conn, version, {"holdout_return": scored})
+    if live:
+        promote_model_version(conn, version, approved=True)
+
+
+def _live_versions(conn: object) -> list[str]:
+    return [row["version"] for row in list_model_versions(conn, status="live")]
+
+
+def test_a_model_that_earns_no_less_replaces_the_live_one(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s3 = FakeS3()
+    _seed_scored(conn, s3, "pts-old", _return(), live=True)
+    _seed_scored(conn, s3, "pts-new", _return(gates_passed=0))
+
+    code = _run(conn, s3, ["--promote-version", "pts-new"])
+
+    out = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert _live_versions(conn) == ["pts-new"]
+    assert out[:2] == [
+        "candidate version=pts-new season=2025-26 bets=800 roi=-0.0437 gates_passed=0",
+        "live version=pts-old season=2025-26 bets=800 roi=-0.0437 gates_passed=1",
+    ]
+
+
+def test_a_model_that_earns_less_is_refused_after_both_returns_are_shown(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s3 = FakeS3()
+    _seed_scored(conn, s3, "pts-old", _return(), live=True)
+    _seed_scored(conn, s3, "pts-new", _return(roi=-0.0438, gates_passed=4))
+
+    code = _run(conn, s3, ["--promote-version", "pts-new"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert _live_versions(conn) == ["pts-old"]
+    assert "candidate version=pts-new season=2025-26 bets=800 roi=-0.0438" in captured.out
+    assert "live version=pts-old season=2025-26 bets=800 roi=-0.0437" in captured.out
+    assert "promotion refused: pts-new: its return -0.0438 is below" in captured.err
+    assert "--reason" in captured.err
+    assert "promotion" not in get_model_version(conn, "pts-new")["metrics"]
+
+
+@pytest.mark.parametrize(("old", "new"), [(None, _return()), (_return(), None)])
+def test_a_model_is_refused_when_either_return_is_unknown(
+    conn: object,
+    capsys: pytest.CaptureFixture[str],
+    old: dict[str, object] | None,
+    new: dict[str, object] | None,
+) -> None:
+    s3 = FakeS3()
+    _seed_scored(conn, s3, "pts-old", old, live=True)
+    _seed_scored(conn, s3, "pts-new", new)
+
+    code = _run(conn, s3, ["--promote-version", "pts-new"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert _live_versions(conn) == ["pts-old"]
+    assert "return=none" in captured.out
+    assert "has no return" in captured.err
+
+
+def test_the_live_model_of_another_market_is_not_the_one_to_beat(conn: object) -> None:
+    s3 = FakeS3()
+    _seed_registered_bundle(conn, s3, "reb-old", market="reb")
+    add_metrics(conn, "reb-old", {"holdout_return": _return(roi=0.5)})
+    promote_model_version(conn, "reb-old", approved=True)
+    _seed_scored(conn, s3, "pts-new", _return())
+
+    assert _run(conn, s3, ["--promote-version", "pts-new"]) == 0
+
+    assert _live_versions(conn) == ["pts-new", "reb-old"]
+
+
+def test_a_reason_promotes_a_lower_return_and_is_kept_with_both_returns(conn: object) -> None:
+    s3 = FakeS3()
+    _seed_scored(conn, s3, "pts-old", _return(), live=True)
+    _seed_scored(conn, s3, "pts-new", _return(roi=-0.05))
+    before = datetime.now(UTC)
+
+    code = _run(
+        conn, s3, ["--promote-version", "pts-new", "--reason", " feature version 3 needs it "]
+    )
+
+    assert code == 0
+    assert _live_versions(conn) == ["pts-new"]
+    metrics = get_model_version(conn, "pts-new")["metrics"]
+    assert before <= datetime.fromisoformat(metrics["promotion"].pop("at")) <= datetime.now(UTC)
+    assert metrics == {
+        "mae": 1.0,
+        "n": 4,
+        "holdout_return": _return(roi=-0.05),
+        "previous_live_version": "pts-old",
+        "promotion": {
+            "reason": "feature version 3 needs it",
+            "holdout_return": _return(roi=-0.05),
+            "live_version": "pts-old",
+            "live_holdout_return": _return(),
+        },
+    }
+
+
+def test_a_promotion_can_be_rolled_back(conn: object) -> None:
+    s3 = FakeS3()
+    _seed_scored(conn, s3, "pts-old", _return(), live=True)
+    _seed_scored(conn, s3, "pts-new", _return(roi=0.0))
+    assert _run(conn, s3, ["--promote-version", "pts-new"]) == 0
+
+    rollback_live_model(conn, "pts", approved=True)
+
+    assert _live_versions(conn) == ["pts-old"]
+
+
+def test_promoting_the_live_model_again_keeps_its_record(
+    conn: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s3 = FakeS3()
+    _seed_scored(conn, s3, "pts-old", _return(), live=True)
+    _seed_scored(conn, s3, "pts-new", _return(roi=-0.05))
+    assert _run(conn, s3, ["--promote-version", "pts-new", "--reason", "because"]) == 0
+    first = get_model_version(conn, "pts-new")
+    capsys.readouterr()
+
+    assert _run(conn, s3, ["--promote-version", "pts-new"]) == 0
+
+    assert "pts-new is already live" in capsys.readouterr().out
+    assert get_model_version(conn, "pts-new") == first
+
+
+def test_a_reason_does_not_promote_a_model_that_cannot_load(conn: object) -> None:
+    s3 = FakeS3()
+    _seed_registered_bundle(conn, s3, "pts-broken", corrupt=True)
+
+    assert _run(conn, s3, ["--promote-version", "pts-broken", "--reason", "because"]) == 1
+
+    assert _live_versions(conn) == []
+
+
+@pytest.mark.parametrize(
+    "argv", [["--reason", "because"], ["--promote-version", "pts-new", "--reason", "  "]]
+)
+def test_a_reason_needs_words_and_a_version(conn: object, argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as raised:
+        _run(conn, FakeS3(), argv)
+
+    assert raised.value.code == 2
 
 
 def test_only_the_code_that_serves_a_model_can_promote_it(

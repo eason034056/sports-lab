@@ -10,6 +10,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from models import (
+    add_metrics,
     get_model_version,
     list_model_versions,
     load_registered_model,
@@ -59,6 +60,22 @@ def test_register_get_and_list_round_trip(conn: object) -> None:
     assert {row["market"] for row in list_model_versions(conn)} == {"pts", "reb"}
     with pytest.raises(ValueError, match="already"):
         _register(conn, "v1")
+
+
+def test_added_metrics_keep_the_ones_already_there(conn: object) -> None:
+    _register(conn, "v1", metrics={"mae": 1.25, "n": 4})
+    _register(conn, "v2", metrics={"mae": 9.0})
+
+    add_metrics(conn, "v1", {"n": 5, "note": {"why": "rescored", "by": None}})
+
+    assert get_model_version(conn, "v1")["metrics"] == {
+        "mae": 1.25,
+        "n": 5,
+        "note": {"why": "rescored", "by": None},
+    }
+    assert get_model_version(conn, "v2")["metrics"] == {"mae": 9.0}
+    with pytest.raises(ValueError, match="unknown model version missing"):
+        add_metrics(conn, "missing", {"n": 1})
 
 
 def test_promote_leaves_one_live_version_per_market(conn: object) -> None:
