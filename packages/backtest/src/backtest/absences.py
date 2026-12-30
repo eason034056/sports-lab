@@ -38,6 +38,9 @@ def absence_changes(rows: Iterable[LabeledRow]) -> dict[QuoteKey, float]:
     The previous game is the last one before in the same season, read one hour
     before its tip. A row is left out when it has no previous game or when
     either number is unknown.
+
+    Each market is read alone. A game without a value for that stat has no row,
+    so the game before it is used.
     """
     games: dict[tuple[int, str, str], dict[int, dict[str, LabeledRow]]] = {}
     for row in rows:
