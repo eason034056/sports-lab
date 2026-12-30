@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from functools import cache
 from typing import Any
@@ -538,6 +539,8 @@ def test_a_score_uses_the_real_results_and_the_bets_of_the_price_comparison(
     store = with_more_books(s3)
     monkeypatch.setattr("backtest.price_comparison.MIN_PROPS", N)
     monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))
+    bets = [(date(2024, 11, 1), 0.9)]
+    monkeypatch.setattr(run_experiments, "best_bets", lambda model, offers: bets)
     seen: list[Any] = []
     monkeypatch.setattr(
         run_experiments, "score_lines", lambda found: seen.append(found) or iter(["score x=1"])
@@ -552,7 +555,7 @@ def test_a_score_uses_the_real_results_and_the_bets_of_the_price_comparison(
     for props in found.props.values():
         assert len(props) == N
         assert all(prop.actual == real[prop.key] for prop in props)
-    assert set(found.bets) == {"pts"}
+    assert found.bets == {"pts": bets}
 
 
 def test_a_failed_experiment_shows_no_score_of_another(
@@ -610,3 +613,11 @@ def test_minutes_times_rate_is_judged_on_its_own_predictions() -> None:
     for prop in found.props["2024-25"]:
         found.minutes_rate[prop.key] += 3
     assert (run_experiments._fit_minutes_rate(found) != before).all()
+
+
+def test_level_one_is_enough_to_be_combined(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        run_experiments, "passes", lambda score: {1} if score.name in ("E4", "E5") else set()
+    )
+    (combined,) = printed(scored.__wrapped__(0.0), "score", experiment="E8")
+    assert combined["combines"] == "E4,E5"
