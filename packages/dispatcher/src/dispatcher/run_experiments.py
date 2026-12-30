@@ -12,13 +12,14 @@ many props there are, how many inputs are empty, the time, and the most memory
 the job has used so far. A market without props in a season stops it.
 
 ``empty_share`` is the part of the props at each decision time for which E2 does
-not know the absences. ``offers`` counts the prices that E7 may bet on. ``not_tried`` names the
-experiments that this commit cannot run.
+not know the absences. ``offers`` counts the prices that E7 may bet on.
+``not_tried`` names the experiments that this commit cannot run.
 
 Before anything is fitted on the results, a coin flip per prop moves each one to
-the other side of the line, so the time of the fit says nothing about the real results. A real fit
-that keeps trees takes a little longer, because the trial usually keeps none.
-The player models still train on the real earlier seasons, as always.
+the other side of the line, so the time of the fit says nothing about the real
+results. A real fit that keeps trees takes a little longer, because the trial
+usually keeps none. The player models still train on the real earlier seasons,
+as always.
 
 The output is public. It holds totals only.
 """
