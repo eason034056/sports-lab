@@ -44,3 +44,66 @@ A gain is how much better the probability is than one made from the price alone,
 ### For the stop rule
 
 "Three rounds in a row keep nothing" can be read with or without round 1. The harder reading counts it. So this is the first of three.
+
+### Additions to round 1 (2026-12-30)
+
+- The trial of round 1 ran at commit `52f8b4d`.
+- "Hurt in every market" is too strong for E1. Its gain was below zero in every market, but in `blk` it was only 1.3 errors below zero (-0.000654 ± 0.000490).
+- The return of E7 is not compared with the price alone on the same props. The two numbers cover different props.
+- **Likely cause of E1.** `team_games_played`, `player_games_played`, and `opp_games_played` count from the first stored season and never start again. Most of a new season therefore lies above almost every value in the fit. On held-out blocks of 2023-24 the trees of E1 have a gain of +0.000201 ± 0.000104. With 82 added to the three counts, the gain is -0.001656 ± 0.000357. The real gain in 2024-25 was -0.001810. With other ways to hold out dates the effect is smaller: -0.000799 ± 0.000225 in mixed and -0.000184 ± 0.000191 in forward. This points to the counts, but it is not proof.
+- Without the three counts, the gain of the trees is +0.000215, still below the current model. The current model itself does not change without them (+0.000338 against +0.000342). So taking them out is not an experiment of its own.
+
+## Round 2: diagnosis and registration (2026-12-30)
+
+All numbers here are from held-out dates of 2023-24. Runs 52811470087 (commit `b964a31`) and 52827276372 (commit `d5e32e1`). No result of 2024-25 was used.
+
+### Diagnosis
+
+- The current model has a gain of +0.000342 ± 0.000131 when one fifth of the season is held out at a time.
+- We compared three other recipes, and none does better in total: E3 (+0.000287), the average of E3 and the current model (+0.000331), and the trees of E1 (+0.000201).
+- Where the current model is weakest: the markets `pa` (+0.000103, 0.4 errors), `pts` (+0.000105, 0.4), and `pra` (+0.000166, 0.6), and the months June (-0.000445, -0.3), October (-0.000048, 0.0), December (+0.000116, 0.4), and March (+0.000131, 0.5). June and October have few props. On props where the prediction is above the line, the bets return +0.5% ± 0.8%. Where it is below the line, they return +2.6% ± 0.8%. Props with a price near even gain least (+0.000174, 0.9). At 12, 6, 3, and 1 hours before tip the gain is above zero each time. After a new absence it is +0.000679 (1.4) in blocks, but -0.000198 (-0.5) in forward.
+- So the same information in another form is not enough. We tried six new kinds of terms on top of the price.
+
+"Blocks" holds out one fifth of the season at a time. "Mixed" holds out every fifth date. "Forward" learns only from the past. A number is the lead over the current model, with its errors in brackets.
+
+| Added to the current model | Blocks | Mixed | Forward | Next step |
+|---|---|---|---|---|
+| Past misses of the line | +0.000217 (2.6) | +0.000194 (2.2) | +0.000187 (1.5) | Register as E9 |
+| Extra weight 12 and 6 hours before tip | +0.000002 (0.7) | 0 (0) | +0.000002 (0.7) | Leave |
+| P(over) from a count distribution | -0.000028 (-2.0) | -0.000013 (-1.1) | -0.000002 (-0.3) | Leave |
+| The same, instead of the gap | -0.000032 (-1.0) | -0.000008 (-0.3) | -0.000014 (-0.4) | Leave |
+| Recent bias toward unders, by market and in total | -0.000073 (-2.8) | -0.000046 (-3.1) | -0.000351 (-3.6) | Leave |
+| Everything above together | +0.000125 (1.4) | +0.000144 (1.6) | -0.000115 (-0.8) | Leave |
+| 10 trees on the gap, the line, the price, and the hours before tip, instead of the gap | -0.000155 (-1.5) | -0.000152 (-1.5) | -0.000187 (-1.9) | Leave |
+| The same with 40 trees | -0.000114 (-1.2) | -0.000134 (-1.5) | -0.000180 (-1.9) | Leave |
+
+The rule was at least 2 errors in blocks, and above zero in the other two. The agent told the user this rule after it had started run 52827276372 and before that run ended. It was not written down in this repository. Only past misses meet it. The best of several tries looks a little too good, so its lead in 2024-25 will probably be smaller.
+
+Warnings about the lead of past misses:
+
+- In blocks and mixed, a result of a held-out date can reach the fit through the input of a later prop. Forward does not have this problem, and there the lead has only 1.5 errors.
+- With a clean injury clock the lead is +0.000128 (0.7 errors) in blocks and +0.000062 (0.3) in forward.
+- In June the lead in blocks is -0.002320 (-2.4), on 1,987 props.
+
+### E9: past misses of the line
+
+- **Why the bookmakers would be wrong.** A bookmaker sets the line close to what a player usually does. When a player's role or form changes, the line may follow too slowly. The player then ends on the same side of the line more often than the price says.
+- **The change.** One new input and one new weight for all markets, next to the gap of the current model. The input:
+  - Take the player's earlier games in the same season for which we have a priced prop in the same market. Use only games at least two days earlier. The night before may not be over 12 hours before tip. These are the "known games".
+  - For each known game, take the result minus the last line before tip that we have.
+  - Take the last 20 known games. Divide the sum by the number of these games plus 5, which pulls a short history toward 0.
+  - Divide by one SD of the market, as for the gap. The SD comes from the fit on 2023-24, also when 2024-25 is scored.
+  - The code is the recipe `gap_misses` in `packages/dispatcher/src/dispatcher/run_experiments.py` at commit `d5e32e1`. It uses `past_misses`, `lookup`, and `fit_terms` in `packages/backtest/src/backtest/signals.py`. The numbers 20, 5, and 2 were chosen once and not tuned. They do not change.
+- **Region.** All props. It applies to all ten markets.
+- **Fit and score.** Data `exp-20261229`. Fitted on 2023-24, judged once on 2024-25. Levels 1, 2, and 3 of the locked list, with the mark of 2.5 errors.
+- **What else must be true if the reason is right.**
+  1. The weight is above zero. Below zero means that lines follow too fast, which is another reason.
+  2. The lead over the current model is above zero in at least 6 of the 10 markets of 2024-25. In 2023-24 it was in 8, not in `reb` and `blk`.
+  3. The lead is larger for props with at least 10 known games than for props with fewer. We compare the two numbers, without a mark.
+- **Checks before the score.** A test shows that a later result does not change the input. On made-up results, E9 must not pass level 1. For those we draw one number between 0 and 1 for each player, game, and market. The over wins when the number is below the bookmakers' probability of the over. When the drawn side is not the real side, the result moves to the other side of the line, at the same distance. A result equal to the line stays. The input is worked out again from the drawn results. There is one draw, with seed 1. If E9 passes on it, the score does not run until a test has found the error. We do not draw again.
+- **Decision.** Keep E9 if it passes level 2 and its weight is above zero. In every other case, drop it. The self-checks still apply: the same numbers in a second run, and a too good result counts as a leak until a test shows that it is not. A rerun needs a bug that a test proves. Point 2 or 3 does not change this decision. If one of them is not true, we write that the reason is not supported, and we do not build on that reason. A pass of level 3 is written down, but no one bets before the exams.
+- **What would end this idea.** A drop ends it. Then we do not try another number of games, another pull, or another form of the same input.
+
+### For the stop rule
+
+This is the second of three rounds if it keeps nothing.
