@@ -44,12 +44,17 @@ class Score:
 
 @dataclass(frozen=True, slots=True)
 class Choice:
-    """The best experiment. ``lead`` is over the second in the same level."""
+    """The best experiment.
+
+    ``lead`` is over the second in the same level, on the props of ``region``. It
+    can be negative after a tie, when the one with fewer inputs was behind.
+    """
 
     name: str
     second: str | None
     lead: Estimate | None
     tie: bool
+    region: str
 
 
 def score_experiment(
@@ -128,17 +133,19 @@ def choose(
             break
     else:
         return None
-    compared = _inside(props, CLEAN if set(group) & set(on_clean_clock) else "all")
+    region = CLEAN if set(group) & set(on_clean_clock) else "all"
+    compared = _inside(props, region)
     gains = {name: gain_over(models[name], price_only, compared) for name in group}
     ranked = sorted(group, key=lambda name: gains[name].value, reverse=True)
     if len(ranked) == 1:
-        return Choice(ranked[0], None, None, tie=False)
+        return Choice(ranked[0], None, None, tie=False, region=region)
     first, second = ranked[:2]
     lead = gain_over(models[first], models[second], compared)
     tie = not _clear(lead)
     if tie and n_inputs[second] < n_inputs[first]:
         first, second = second, first
-    return Choice(first, second, lead, tie)
+        lead = gain_over(models[first], models[second], compared)
+    return Choice(first, second, lead, tie, region)
 
 
 def _inside(props: Sequence[PricedProp], region: str) -> list[PricedProp]:
