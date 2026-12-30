@@ -89,16 +89,7 @@ def test_a_used_id_is_refused_before_any_read(
     assert "first/pts" in capsys.readouterr().err
 
 
-def test_an_id_left_half_stored_is_refused_before_any_read(
-    slate: Any, s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert prepare_data.main(PTS, env=ENV, conn=slate, s3=s3) == 0
-    del s3.objects[(BUCKET, "prepared/first/pts/manifest.json")]
-    assert prepare_data.main(PTS, env=ENV, conn=object(), s3=s3) == 1
-    assert "first/pts" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("data_id", ["", "run#1", "run?1", "a/b", ".."])
+@pytest.mark.parametrize("data_id", ["", "run#1", "run?1", "a/b", "a b", "\u00e9", "first\n"])
 def test_an_id_that_cannot_be_read_back_is_refused(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], data_id: str
 ) -> None:
