@@ -8,11 +8,14 @@ No tree is kept unless the trees beat the price on those dates by ``MIN_ERRORS``
 All markets share the trees. A number on the scale of the market's stat is
 written in SDs of the market's misses, so a market with few props can borrow
 from the others.
+
+What the trees see can be swapped. ``current_inputs`` is every feature and the
+model's prediction. ``with_price`` turns other columns into inputs.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import lightgbm as lgb
@@ -30,6 +33,8 @@ from backtest.edge import (
     price_logits,
     sigmoid,
 )
+
+Inputs = Callable[[Sequence[PricedProp], Mapping[str, float]], np.ndarray]
 
 FOLDS = 5
 TREE_COUNTS = range(5, 85, 5)
@@ -62,6 +67,7 @@ class Correction:
 
     price: PriceModel
     trees: lgb.Booster | None
+    inputs: Inputs
 
     @property
     def n_trees(self) -> int:
@@ -70,22 +76,60 @@ class Correction:
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
         logits = self.price.logits_over(props)
         if self.trees is not None:
-            inputs = _inputs(props, self.price.spreads)
-            logits = logits + self.trees.predict(inputs, raw_score=True)
+            columns = self.inputs(props, self.price.spreads)
+            logits = logits + self.trees.predict(columns, raw_score=True)
         return sigmoid(logits)
 
 
-def fit_correction(props: Sequence[PricedProp]) -> Correction | None:
+def current_inputs(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+    """Return every feature, the line, the model's gap to it, the price, and the hours."""
+    columns = {
+        name: np.array([prop.features[name] for prop in props], float) for name in FEATURE_NAMES
+    }
+    line = np.array([prop.line for prop in props])
+    spread = _spread_of(props, spreads)
+    for name in TYPICAL_RESULTS:
+        columns[name] = (columns[name] - line) / spread
+    columns["player_target_std_10"] = columns["player_target_std_10"] / spread
+    return np.column_stack(
+        [
+            *columns.values(),
+            line / spread,
+            line_gaps(props, spreads),
+            price_logits(props),
+            _hours(props),
+        ]
+    )
+
+
+def with_price(new: Inputs) -> Inputs:
+    """Return ``new`` plus the line, the price, and the hours before tip.
+
+    ``new`` gives one row per prop and marks an empty input with NaN. The
+    model's prediction is not added.
+    """
+
+    def inputs(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+        line = np.array([prop.line for prop in props]) / _spread_of(props, spreads)
+        return np.column_stack([new(props, spreads), line, price_logits(props), _hours(props)])
+
+    return inputs
+
+
+def fit_correction(
+    props: Sequence[PricedProp], *, inputs: Inputs = current_inputs
+) -> Correction | None:
     """Fit on every decided prop. ``None`` when there are too few to fit the price."""
     price = fit_price_only(props)
     if price is None:
         return None
     decided = [prop for prop in props if prop.winner is not None]
-    inputs = _inputs(decided, price.spreads)
+    columns = inputs(decided, price.spreads)
     won = np.array([prop.winner == "over" for prop in decided])
     start = price.logits_over(decided)
-    n_trees = _trees_to_keep(inputs, won, start, date_index(decided))
-    return Correction(price, _grow(inputs, won, start, n_trees) if n_trees else None)
+    n_trees = _trees_to_keep(columns, won, start, date_index(decided))
+    trees = _grow(columns, won, start, n_trees) if n_trees else None
+    return Correction(price, trees, inputs)
 
 
 def _trees_to_keep(
@@ -118,21 +162,9 @@ def _losses(logits: np.ndarray, won: np.ndarray) -> np.ndarray:
     return np.logaddexp(0.0, np.where(won, -logits, logits))
 
 
-def _inputs(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
-    columns = {
-        name: np.array([prop.features[name] for prop in props], float) for name in FEATURE_NAMES
-    }
-    line = np.array([prop.line for prop in props])
-    spread = np.array([spreads.get(prop.market, np.inf) for prop in props])
-    for name in TYPICAL_RESULTS:
-        columns[name] = (columns[name] - line) / spread
-    columns["player_target_std_10"] = columns["player_target_std_10"] / spread
-    return np.column_stack(
-        [
-            *columns.values(),
-            line / spread,
-            line_gaps(props, spreads),
-            price_logits(props),
-            [SNAPSHOT_HOURS[prop.snapshot_point] for prop in props],
-        ]
-    )
+def _spread_of(props: Sequence[PricedProp], spreads: Mapping[str, float]) -> np.ndarray:
+    return np.array([spreads.get(prop.market, np.inf) for prop in props])
+
+
+def _hours(props: Sequence[PricedProp]) -> list[int]:
+    return [SNAPSHOT_HOURS[prop.snapshot_point] for prop in props]

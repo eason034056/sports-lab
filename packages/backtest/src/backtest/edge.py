@@ -45,6 +45,7 @@ class Estimate:
 class PricedProp:
     """One prop at one decision time that the model takes a side on and a book prices."""
 
+    key: QuoteKey
     market: str
     snapshot_point: str
     season: str
@@ -161,6 +162,7 @@ def price_props(
             continue
         props.append(
             PricedProp(
+                key=key,
                 market=row.market,
                 snapshot_point=row.snapshot_point,
                 season=row.season,
