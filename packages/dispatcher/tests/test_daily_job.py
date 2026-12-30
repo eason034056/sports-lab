@@ -1,4 +1,4 @@
-"""Daily morning job: schedule, yesterday's boxes, settle, and public JSON."""
+"""Daily job: schedule, yesterday's boxes, game logs, the forward report, and the site check."""
 
 from __future__ import annotations
 
@@ -29,17 +29,15 @@ class _Cursor:
 
 
 class FakeConn:
-    """Minimal connection that answers the daily job's registry and settlement reads."""
+    """Minimal connection that answers the daily job's registry read."""
 
     def __init__(
         self,
         *,
         live_models: int = 1,
-        predictions: list[dict[str, Any]] | None = None,
         fail: bool = False,
     ) -> None:
         self.live_models = live_models
-        self.predictions = predictions if predictions is not None else []
         self.fail = fail
         self.closed = False
         self.commits = 0
@@ -51,8 +49,6 @@ class FakeConn:
         if "from model_versions" in text:
             rows = [{"version": f"live-{index}"} for index in range(self.live_models)]
             return _Cursor(rows)
-        if "from prediction_snapshots" in text:
-            return _Cursor(self.predictions)
         return _Cursor([])
 
     def commit(self) -> None:
@@ -149,7 +145,7 @@ def _env(**overrides: str) -> dict[str, str]:
 
 
 def test_happy_path_runs_every_stage(capsys: object) -> None:
-    """Schedule, yesterday boxes, settlement, publish, and the site check run in order."""
+    """Schedule, yesterday boxes, publish, the report, and the site check run in order."""
     from dispatcher.daily_job import run_from_environment
 
     calls: list[str] = []
@@ -162,19 +158,18 @@ def test_happy_path_runs_every_stage(capsys: object) -> None:
         calls.append("boxes")
         return {"inserted": 10, "updated": 1, "unchanged": 0, "quarantined": 0, "rejected": 0}
 
-    def settle(conn: Any, **kwargs: Any) -> int:
-        calls.append("settle")
-        return 6
-
     def publish(conn: Any, **kwargs: Any) -> int:
         calls.append("publish")
         return 12
+
+    def report(conn: Any, **kwargs: Any) -> None:
+        calls.append(f"report to {kwargs['bucket']}")
 
     def verify(site_url: str) -> bool:
         calls.append(f"verify {site_url}")
         return True
 
-    conn = FakeConn(live_models=1, predictions=[{"game_id": 1}])
+    conn = FakeConn(live_models=1)
     code = run_from_environment(
         _env(),
         conn=conn,
@@ -183,17 +178,22 @@ def test_happy_path_runs_every_stage(capsys: object) -> None:
         now=NOW,
         sync_schedule=sync_schedule,
         ingest_boxes=ingest_boxes,
-        settle=settle,
         publish=publish,
+        report=report,
         verify=verify,
     )
     assert code == 0
-    assert calls == ["schedule", "boxes", "settle", "publish", "verify https://site.test"]
+    assert calls == [
+        "schedule",
+        "boxes",
+        "publish",
+        "report to raw-bucket",
+        "verify https://site.test",
+    ]
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     text = captured.out + captured.err
     assert "schedule" in text.lower()
     assert "box" in text.lower()
-    assert "settle" in text.lower() or "regrade" in text.lower()
     assert "publish" in text.lower()
 
 
@@ -211,10 +211,6 @@ def test_missing_public_data_bucket_skips_publish_and_exits_zero() -> None:
         calls.append("boxes")
         return {"inserted": 0, "updated": 0, "unchanged": 0, "quarantined": 0, "rejected": 0}
 
-    def settle(conn: Any, **kwargs: Any) -> int:
-        calls.append("settle")
-        return 0
-
     def publish(conn: Any, **kwargs: Any) -> int:
         calls.append("publish")
         return 1
@@ -229,11 +225,10 @@ def test_missing_public_data_bucket_skips_publish_and_exits_zero() -> None:
         now=NOW,
         sync_schedule=sync_schedule,
         ingest_boxes=ingest_boxes,
-        settle=settle,
         publish=publish,
     )
     assert code == 0
-    assert calls == ["schedule", "boxes", "settle"]
+    assert calls == ["schedule", "boxes"]
 
 
 def test_no_live_model_skips_publish_and_exits_zero() -> None:
@@ -250,10 +245,6 @@ def test_no_live_model_skips_publish_and_exits_zero() -> None:
         calls.append("boxes")
         return {"inserted": 0, "updated": 0, "unchanged": 0, "quarantined": 0, "rejected": 0}
 
-    def settle(conn: Any, **kwargs: Any) -> int:
-        calls.append("settle")
-        return 0
-
     def publish(conn: Any, **kwargs: Any) -> int:
         calls.append("publish")
         raise AssertionError("publish must not run without a live model")
@@ -266,53 +257,10 @@ def test_no_live_model_skips_publish_and_exits_zero() -> None:
         now=NOW,
         sync_schedule=sync_schedule,
         ingest_boxes=ingest_boxes,
-        settle=settle,
         publish=publish,
     )
     assert code == 0
-    assert calls == ["schedule", "boxes", "settle"]
-
-
-def test_zero_ungraded_predictions_is_a_safe_noop() -> None:
-    """Settlement logs a no-op and the job still exits 0."""
-    from dispatcher.daily_job import run_from_environment, settle_yesterday_predictions
-
-    conn = FakeConn(predictions=[])
-    graded = settle_yesterday_predictions(conn, now=NOW)
-    assert graded == 0
-
-    calls: list[str] = []
-
-    def sync_schedule(conn: Any, client: Any, **kwargs: Any) -> int:
-        calls.append("schedule")
-        return 0
-
-    def ingest_boxes(conn: Any, client: Any, **kwargs: Any) -> dict[str, int]:
-        calls.append("boxes")
-        return {"inserted": 0, "updated": 0, "unchanged": 0, "quarantined": 0, "rejected": 0}
-
-    def settle(conn: Any, **kwargs: Any) -> int:
-        calls.append("settle")
-        return settle_yesterday_predictions(conn, now=kwargs["now"])
-
-    def publish(conn: Any, **kwargs: Any) -> int:
-        calls.append("publish")
-        return 0
-
-    code = run_from_environment(
-        _env(),
-        conn=conn,
-        client=FakeClient(),
-        s3=FakeS3(),
-        now=NOW,
-        sync_schedule=sync_schedule,
-        ingest_boxes=ingest_boxes,
-        settle=settle,
-        publish=publish,
-        verify=lambda site_url: True,
-    )
-    assert code == 0
-    assert "settle" in calls
+    assert calls == ["schedule", "boxes"]
 
 
 def test_database_failure_returns_nonzero() -> None:
@@ -330,8 +278,8 @@ def test_database_failure_returns_nonzero() -> None:
         now=NOW,
         sync_schedule=boom,
         ingest_boxes=boom,
-        settle=boom,
         publish=boom,
+        report=boom,
     )
     assert code != 0
 
@@ -351,8 +299,8 @@ def test_api_failure_returns_nonzero() -> None:
         now=NOW,
         sync_schedule=boom,
         ingest_boxes=boom,
-        settle=boom,
         publish=boom,
+        report=boom,
     )
     assert code != 0
 
@@ -381,7 +329,7 @@ def test_the_daily_job_uploads_only_game_logs(monkeypatch: pytest.MonkeyPatch) -
         now=NOW,
         sync_schedule=lambda conn, client, **kwargs: 1,
         ingest_boxes=lambda conn, client, **kwargs: {"inserted": 0},
-        settle=lambda conn, **kwargs: 0,
+        report=lambda conn, **kwargs: None,
         verify=lambda site_url: True,
     )
     assert code == 0
@@ -409,9 +357,6 @@ def test_non_precondition_publish_error_fails_the_job() -> None:
     def ingest_boxes(conn: Any, client: Any, **kwargs: Any) -> dict[str, int]:
         return {"inserted": 0, "updated": 0, "unchanged": 0, "quarantined": 0, "rejected": 0}
 
-    def settle(conn: Any, **kwargs: Any) -> int:
-        return 0
-
     def publish(conn: Any, **kwargs: Any) -> int:
         raise ClientError(
             {
@@ -429,7 +374,6 @@ def test_non_precondition_publish_error_fails_the_job() -> None:
         now=NOW,
         sync_schedule=sync_schedule,
         ingest_boxes=ingest_boxes,
-        settle=settle,
         publish=publish,
     )
     assert code != 0
@@ -440,6 +384,7 @@ def _run_daily(
     *,
     live_models: int = 1,
     site_ok: bool = True,
+    report: Any = lambda conn, **kwargs: None,
 ) -> int:
     from dispatcher.daily_job import run_from_environment
 
@@ -451,8 +396,8 @@ def _run_daily(
         now=NOW,
         sync_schedule=lambda conn, client, **kwargs: 1,
         ingest_boxes=lambda conn, client, **kwargs: {"inserted": 1},
-        settle=lambda conn, **kwargs: 0,
         publish=lambda conn, **kwargs: 30,
+        report=report,
         verify=lambda site_url: site_ok,
     )
 
@@ -475,7 +420,22 @@ def test_a_site_that_disagrees_with_itself_fails_the_run(
     assert DAILY_OK not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("missing", ["PUBLIC_DATA_BUCKET", "SITE_URL", "live model"])
+def test_a_report_that_breaks_fails_the_run(capsys: pytest.CaptureFixture[str]) -> None:
+    from dispatcher.daily_job import DAILY_OK
+
+    def report(conn: Any, **kwargs: Any) -> None:
+        raise RuntimeError("report broke")
+
+    assert _run_daily(report=report) == 1
+    output = capsys.readouterr()
+    assert "publish uploaded=30" in output.out
+    assert DAILY_OK not in output.out
+    assert "report broke" in output.err
+
+
+@pytest.mark.parametrize(
+    "missing", ["PUBLIC_DATA_BUCKET", "SCHEDULE_BUCKET", "SITE_URL", "live model"]
+)
 def test_a_run_that_skipped_a_stage_does_not_report_success(
     missing: str,
     capsys: pytest.CaptureFixture[str],
