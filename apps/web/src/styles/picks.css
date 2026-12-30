@@ -257,6 +257,21 @@
   color: var(--muted);
 }
 
+.picks-empty p {
+  margin: 0;
+}
+
+.picks-empty-hint {
+  margin-top: 10px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.picks-empty a {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .show-all {
   align-self: center;
   min-height: 48px;

@@ -11,15 +11,19 @@ from the others.
 
 What the trees see can be swapped. ``current_inputs`` is every feature and the
 model's prediction. ``with_price`` turns other columns into inputs.
+With ``markets``, the trees learn from and move only those markets. The others
+keep the probability of the price.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import compress
 
 import lightgbm as lgb
 import numpy as np
+from db.constants import MARKETS
 from features.contract import FEATURE_NAMES
 from models.matrix import SNAPSHOT_HOURS
 
@@ -70,6 +74,7 @@ class Correction:
     trees: lgb.Booster | None
     inputs: Inputs
     can_be_empty: np.ndarray
+    markets: frozenset[str]
 
     @property
     def n_trees(self) -> int:
@@ -77,13 +82,16 @@ class Correction:
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
         logits = self.price.logits_over(props)
-        columns = self.inputs(props, self.price.spreads)
+        moved = np.array([prop.market in self.markets for prop in props], bool)
+        if not moved.any():
+            return sigmoid(logits)
+        columns = self.inputs(list(compress(props, moved)), self.price.spreads)
         # LightGBM would read an empty value as 0 when the fit never saw one.
         surprises = np.flatnonzero(np.isnan(columns).any(axis=0) & ~self.can_be_empty)
         if len(surprises):
             raise ValueError(f"inputs that were never empty in the fit: {surprises.tolist()}")
         if self.trees is not None:
-            logits = logits + self.trees.predict(columns, raw_score=True)
+            logits[moved] += self.trees.predict(columns, raw_score=True)
         return sigmoid(logits)
 
 
@@ -123,19 +131,22 @@ def with_price(new: Inputs) -> Inputs:
 
 
 def fit_correction(
-    props: Sequence[PricedProp], *, inputs: Inputs = current_inputs
+    props: Sequence[PricedProp],
+    *,
+    inputs: Inputs = current_inputs,
+    markets: Collection[str] = MARKETS,
 ) -> Correction | None:
     """Fit on every decided prop. ``None`` when there are too few to fit the price."""
     price = fit_price_only(props)
     if price is None:
         return None
-    decided = [prop for prop in props if prop.winner is not None]
+    decided = [prop for prop in props if prop.winner is not None and prop.market in markets]
     columns = inputs(decided, price.spreads)
     won = np.array([prop.winner == "over" for prop in decided])
     start = price.logits_over(decided)
     n_trees = _trees_to_keep(columns, won, start, date_index(decided))
     trees = _grow(columns, won, start, n_trees) if n_trees else None
-    return Correction(price, trees, inputs, np.isnan(columns).any(axis=0))
+    return Correction(price, trees, inputs, np.isnan(columns).any(axis=0), frozenset(markets))
 
 
 def _trees_to_keep(
