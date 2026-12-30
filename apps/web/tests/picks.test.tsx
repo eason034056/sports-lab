@@ -61,6 +61,28 @@ describe("what counts as a pick", () => {
     expect(rows()).toEqual([]);
     expect(screen.getByText("No picks yet. They appear once sportsbooks post lines.")).toBeTruthy();
   });
+
+  it("explains an empty list when every posted line matches the projection", () => {
+    renderBoard(slateWith({ player: "Even", prediction: 24.5, line: 24.5 }, { player: "Also Even", prediction: 10, line: 10 }));
+    expect(rows()).toEqual([]);
+    expect(screen.getByText("No picks right now. Every posted line matches our projection, so there is no side to take.")).toBeTruthy();
+    expect(screen.queryByText("No picks yet. They appear once sportsbooks post lines.")).toBeNull();
+  });
+
+  it("explains an empty list when posted lines are pushes and some lines are still missing", () => {
+    renderBoard(
+      slateWith(
+        { player: "Even", prediction: 24.5, line: 24.5 },
+        { player: "Waiting", line: null },
+      ),
+    );
+    expect(rows()).toEqual([]);
+    expect(
+      screen.getByText("No picks right now. Posted lines all match our projection, and some lines are not posted yet."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No picks right now. Every posted line matches our projection, so there is no side to take.")).toBeNull();
+    expect(screen.queryByText("No picks yet. They appear once sportsbooks post lines.")).toBeNull();
+  });
 });
 
 describe("ranking", () => {
@@ -287,6 +309,95 @@ describe("filters", () => {
     }
     expect(screen.getByText("No picks match these filters.")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("0 picks");
+  });
+
+  it("points a search with no match to the game on Today", async () => {
+    const user = userEvent.setup();
+    renderBoard(
+      slateWith(
+        { player: "Listed" },
+        { player: "No Line", line: null },
+        { player: "No Side", prediction: 24.5, line: 24.5 },
+      ),
+    );
+    const search = screen.getByRole("searchbox", { name: "Search players" });
+    await user.type(search, "No Line");
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.getByText(/without a line or without a side/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Today" }).getAttribute("href")).toBe("/");
+    await user.clear(search);
+    await user.type(search, "No Side");
+    expect(players()).toEqual([]);
+    expect(screen.getByRole("link", { name: "Today" }).getAttribute("href")).toBe("/");
+  });
+
+  it("does not send a side or market miss to Today", async () => {
+    const user = userEvent.setup();
+    renderBoard(slateWith({ player: "Up" }));
+    await user.click(group("Side").getByRole("button", { name: "Under" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
+    await user.click(group("Side").getByRole("button", { name: "All" }));
+    await user.click(group("Market").getByRole("button", { name: "REB" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
+  });
+
+  it("does not send a market or position miss to Today", async () => {
+    const user = userEvent.setup();
+    renderBoard(slateWith({ player: "Up", market: "pts", position: "G" }));
+    await user.click(group("Market").getByRole("button", { name: "REB" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
+    await user.click(group("Market").getByRole("button", { name: "ALL" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Position" }), "C");
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
+  });
+
+  it("keeps the Today hint off when a listed player is hidden by another filter", async () => {
+    const user = userEvent.setup();
+    renderBoard(slateWith({ player: "Drew Lane", prediction: 20, line: 27.5, market: "pts" }));
+    const search = screen.getByRole("searchbox", { name: "Search players" });
+    await user.type(search, "Drew Lane");
+    expect(players()).toEqual(["Drew Lane"]);
+    await user.click(group("Side").getByRole("button", { name: "Over" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByText(/without a line or without a side/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
+    await user.click(group("Side").getByRole("button", { name: "All" }));
+    await user.click(group("Market").getByRole("button", { name: "REB" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Today" })).toBeNull();
+  });
+
+  it("still points to Today when a search misses and another filter is on", async () => {
+    const user = userEvent.setup();
+    renderBoard(
+      slateWith(
+        { player: "Listed" },
+        { player: "No Line", line: null },
+        { player: "No Side", prediction: 24.5, line: 24.5 },
+      ),
+    );
+    const search = screen.getByRole("searchbox", { name: "Search players" });
+    await user.type(search, "No Line");
+    await user.click(group("Side").getByRole("button", { name: "Over" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByText("No picks match these filters.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Today" }).getAttribute("href")).toBe("/");
+    await user.clear(search);
+    await user.type(search, "No Side");
+    await user.click(group("Market").getByRole("button", { name: "REB" }));
+    expect(players()).toEqual([]);
+    expect(screen.getByRole("link", { name: "Today" }).getAttribute("href")).toBe("/");
   });
 
   it("applies every filter together", async () => {

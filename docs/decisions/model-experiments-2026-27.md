@@ -132,5 +132,14 @@ Add rows only. Do not edit old ones.
 | Date | Event |
 |---|---|
 | 2026-12-29 | List locked |
+| 2026-12-29 | Before any score was seen: `model-research-rounds.md` replaces the section "After the run". From round 2 on, "What we will not do now" no longer applies. The eight experiments, their inputs, and their marks are unchanged |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E4:** when the previous decision time has no price, the input is empty. An older time does not replace it |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E5, spread:** the standard deviation of the books' probabilities |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E5, at least 3 books:** all books together for the spread and the number of books. For DraftKings and FanDuel minus the others, at least 3 books besides those two. If only one of the two has a price, use that one |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E6, `stl`, `blk`, and `fg3m`:** they keep the bookmakers' probability, and they are left out of the training |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E6, several sums:** each sum first loses its own average difference in 2023-24. Then the sums are averaged |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E7, training rows:** every quote that may be bet on is one row, with a weight of 1 divided by the number of such quotes for that player, market, and decision time. Training and scoring use the same rules for which quotes count |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **E8, "pass":** an experiment passes when it passes level 1 |
+| 2026-12-30 | Before any score was seen, the user settled what the list left open. **Level 3, E2 and E3:** the `bets` return is measured on props with a clean injury clock. The same holds for E8 if it includes E2 |
 
 Before the first run, add the `data-id` of the prepared data and the commit of the code.
