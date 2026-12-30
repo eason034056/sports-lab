@@ -114,3 +114,41 @@ This is the second of three rounds if it keeps nothing.
 - **What the score prints.** It prints the weight, the lead in every market, and the lead for props with at least 10 known games and with fewer.
 - **Two corrections to the entry above.** Without the three counts, the current model hardly changes, which is more exact than "does not change". A new season lies above almost every value in the fit for the two team counts. The count of a player varies more, so many of its values lie inside the old range.
 - **Returns by side.** The price alone returns -1.0% where the prediction is above the line and +2.2% where it is below. So most of the +2.6% does not come from the model.
+
+## Round 2: result (2026-12-30)
+
+- **Data:** `exp-20261229`. Fitted on 2023-24, judged once on 2024-25.
+- **Code:** `dev` at commit `17de93a`. Check on drawn results: run 52833346648. Score: run 52835213325.
+- **Result:** E9 passes no level. **Dropped.** Nothing is kept. Mock exams used: 0 of 3.
+
+| | Gain | Errors | Lead over the current model | Errors | Return of the bets | Decision |
+|---|---|---|---|---|---|---|
+| E9 past misses of the line | +0.000232 ± 0.000136 | 1.7 | +0.000064 ± 0.000087 | 0.7 | +0.65% ± 0.57% | Drop |
+| Current model, for reference | +0.000168 ± 0.000103 | 1.6 | | | +0.31% ± 0.56% | |
+| Price alone, for reference | | | | | -0.43% ± 0.52% | |
+
+### What had to be true
+
+1. **The weight is above zero: false.** It is -0.2467. In 2023-24, a player who had ended above the lines then ended above the next one less often than the price said, once the other terms are counted.
+2. **The lead is above zero in at least 6 of 10 markets: false.** It is in 5: `ast`, `fg3m`, `stl`, `blk`, and `ra`.
+3. **The lead is larger with at least 10 known games: true, but within the error.** +0.000070 ± 0.000097 against +0.000044 ± 0.000181.
+
+The reason "lines follow too slowly" is not supported. We do not build on it.
+
+### What we learned
+
+- **The lead shrank from +0.000217 in 2023-24 to +0.000064.** The entry expected a smaller lead, because E9 was the best of several tries.
+- **A mistake in the diagnosis.** The sign of the weight in 2023-24 was known to the fit, but the diagnosis did not print it. We had removed the weights because the one of another term was misleading. So E9 was registered with a reason that the same data already spoke against. From now on the diagnosis checks the sign of a term before it is registered.
+- The negative weight could mean that lines follow too fast. We saw this only after the score. The registered rule forbids another form of the same input, so it is not tried.
+- `ast` has a lead of +0.000490 ± 0.000179, or 2.7 errors. It is one of ten markets, and it was not registered. It is not a reason for a new experiment.
+
+### Checks
+
+- On drawn results E9 has a gain of -0.000035 ± 0.000026 and passes no level, as it should.
+- No total return is above +5%, and the gain is not more than 5 times that of the current model.
+- The current model has the same gain and return as in round 1.
+- A second run was not done, because nothing passed.
+
+### For the stop rule
+
+This is the second of three rounds that keep nothing, by the harder reading. One round is left.
