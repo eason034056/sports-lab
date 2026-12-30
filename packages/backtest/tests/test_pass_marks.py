@@ -272,3 +272,22 @@ def test_markets_that_e6_does_not_move_cannot_change_its_return() -> None:
     )
     assert before.gain.n == before.lead.n == len(props)
     assert scored("E8", other, names).bets != scored("E8", props, names).bets
+
+
+@pytest.mark.parametrize(
+    ("e2_levels", "name", "level", "region"),
+    [
+        ({1, 2}, "E4", 2, "clean_injury_clock"),
+        ({1}, "E1", 2, "all"),
+        (set(), "E1", 2, "all"),
+    ],
+)
+def test_an_injury_experiment_moves_the_ranking_of_its_own_level_only(
+    e2_levels: set[int], name: str, level: int, region: str
+) -> None:
+    # On a clean clock overs lose, so E4 leads E1 there, and E2 is always last.
+    models = {"E1": Fixed(0.75), "E4": Fixed(0.55), "E2": Fixed(0.95)}
+    levels = {"E1": {1, 2}, "E4": {1, 2}, "E2": e2_levels}
+    inputs = {"E1": 43, "E4": 7, "E2": 4}
+    found = choose(levels, models, inputs, {"E2"}, Fixed(0.5), won_overs())
+    assert (found.name, found.level, found.region) == (name, level, region)
