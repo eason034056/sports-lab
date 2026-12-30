@@ -61,6 +61,7 @@ All numbers here are from held-out dates of 2023-24. Runs 52811470087 (commit `b
 
 - The current model has a gain of +0.000342 ± 0.000131 when one fifth of the season is held out at a time.
 - No recipe of round 1 does better in total: E3 +0.000287, the average of both +0.000331, trees +0.000201.
+- Where the current model is weakest: the markets `pa` (+0.000103, 0.4 errors), `pts` (+0.000105, 0.4), and `pra` (+0.000166, 0.6), and the months December (+0.000116, 0.4) and March (+0.000131, 0.5). Bets on overs return +0.5% ± 0.8%, bets on unders +2.6% ± 0.8%. Props with a price near even gain least (+0.000174, 0.9). At 12, 6, 3, and 1 hours before tip the gain is above zero each time. After a new absence it is +0.000679 (1.4) in blocks, but -0.000198 (-0.5) in forward.
 - So the same information in another form is not enough. We tried six new kinds of terms on top of the price.
 
 "Blocks" holds out one fifth of the season at a time. "Mixed" holds out every fifth date. "Forward" learns only from the past. A number is the lead over the current model, with its errors in brackets.
@@ -73,28 +74,34 @@ All numbers here are from held-out dates of 2023-24. Runs 52811470087 (commit `b
 | The same, instead of the gap | -0.000032 (-1.0) | -0.000008 (-0.3) | -0.000014 (-0.4) | Leave |
 | Recent bias toward unders, by market and in total | -0.000073 (-2.8) | -0.000046 (-3.1) | -0.000351 (-3.6) | Leave |
 | Everything above together | +0.000125 (1.4) | +0.000144 (1.6) | -0.000115 (-0.8) | Leave |
-| 40 trees on the gap and the price, instead of the gap | -0.000114 (-1.2) | -0.000134 (-1.5) | -0.000180 (-1.9) | Leave |
+| 10 trees on the gap, the line, the price, and the hours before tip, instead of the gap | -0.000155 (-1.5) | -0.000152 (-1.5) | -0.000187 (-1.9) | Leave |
+| The same with 40 trees | -0.000114 (-1.2) | -0.000134 (-1.5) | -0.000180 (-1.9) | Leave |
 
-Before we saw these numbers, the rule was: at least 2 errors in blocks, and above zero in the other two. Only past misses meet it. The best of several tries looks a little too good, so its lead in 2024-25 will probably be smaller.
+The rule was at least 2 errors in blocks, and above zero in the other two. The agent told the user this rule after it had started run 52827276372 and before that run ended. It was not written down in this repository. Only past misses meet it. The best of several tries looks a little too good, so its lead in 2024-25 will probably be smaller.
+
+Two warnings about the lead of past misses:
+
+- In blocks and mixed, a result of a held-out date can reach the fit through the input of a later prop. Forward does not have this problem, and there the lead has only 1.5 errors.
+- With a clean injury clock the lead in blocks is +0.000128, or 0.7 errors.
 
 ### E9: past misses of the line
 
 - **Why the bookmakers would be wrong.** A bookmaker sets the line close to what a player usually does. When a player's role or form changes, the line may follow too slowly. The player then ends on the same side of the line more often than the price says.
 - **The change.** One new input and one new weight for all markets, next to the gap of the current model. The input:
-  - Take the player's games in the same market and season that were played at least two days earlier. The night before may not be over 12 hours before tip.
-  - For each game, take the result minus the last line before tip that we have.
-  - Take the last 20 games. Divide the sum by the number of games plus 5, which pulls a short history toward 0.
-  - Divide by one SD of the market, as for the gap.
-  - The code is `past_misses` and `fit_terms` in `packages/backtest/src/backtest/signals.py` at commit `d5e32e1`. The numbers 20, 5, and 2 were chosen once and not tuned. They do not change.
+  - Take the player's earlier games in the same season for which we have a priced prop in the same market. Use only games at least two days earlier. The night before may not be over 12 hours before tip. These are the "known games".
+  - For each known game, take the result minus the last line before tip that we have.
+  - Take the last 20 known games. Divide the sum by the number of these games plus 5, which pulls a short history toward 0.
+  - Divide by one SD of the market, as for the gap. The SD comes from the fit on 2023-24, also when 2024-25 is scored.
+  - The code is the recipe `gap_misses` in `packages/dispatcher/src/dispatcher/run_experiments.py` at commit `d5e32e1`. It uses `past_misses`, `lookup`, and `fit_terms` in `packages/backtest/src/backtest/signals.py`. The numbers 20, 5, and 2 were chosen once and not tuned. They do not change.
 - **Region.** All props. It applies to all ten markets.
 - **Fit and score.** Fitted on 2023-24, judged once on 2024-25. Levels 1, 2, and 3 of the locked list, with the mark of 2.5 errors.
 - **What else must be true if the reason is right.**
   1. The weight is above zero. Below zero means that lines follow too fast, which is another reason.
-  2. The lead over the current model is above zero in most markets of 2024-25. In 2023-24 it was in 8 of 10, not in `reb` and `blk`.
-  3. The lead is larger for props with at least 10 known games than for props with fewer.
-- **Checks before the score.** On made-up results drawn from the bookmakers' probability, E9 must not pass level 1. A test shows that a later result does not change the input.
-- **Decision.** Keep it if it passes level 2. A pass of level 3 also counts as a reason to bet, but only after the exams.
-- **What would end this idea.** It fails level 1, its lead over the current model is not above zero, or its weight is not above zero. Then we do not try other window lengths for it.
+  2. The lead over the current model is above zero in at least 6 of the 10 markets of 2024-25. In 2023-24 it was in 8, not in `reb` and `blk`.
+  3. The lead is larger for props with at least 10 known games than for props with fewer. We compare the two numbers, without a mark.
+- **Checks before the score.** A test shows that a later result does not change the input. On made-up results, E9 must not pass level 1. For those we draw one number between 0 and 1 for each player, game, and market. The over wins when the number is below the bookmakers' probability of the over. When the drawn side is not the real side, the result moves to the other side of the line, at the same distance. The input is worked out again from the drawn results.
+- **Decision.** Keep E9 if it passes level 2 and its weight is above zero. In every other case, drop it. Point 2 or 3 does not change this decision. If one of them is not true, we write that the reason is not supported, and we do not build on that reason. A pass of level 3 is written down, but no one bets before the exams.
+- **What would end this idea.** A drop ends it. Then we do not try another number of games, another pull, or another form of the same input.
 
 ### For the stop rule
 
