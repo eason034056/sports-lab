@@ -132,5 +132,6 @@ Add rows only. Do not edit old ones.
 | Date | Event |
 |---|---|
 | 2026-12-29 | List locked |
+| 2026-12-29 | Before any score was seen: `model-research-rounds.md` replaces the section "After the run". From round 2 on, "What we will not do now" no longer applies. The eight experiments, their inputs, and their marks are unchanged |
 
 Before the first run, add the `data-id` of the prepared data and the commit of the code.
