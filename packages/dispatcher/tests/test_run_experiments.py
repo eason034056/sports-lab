@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from decimal import Decimal
+from functools import cache
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from models.artifacts import S3ArtifactStore
 from models.model import fit_model
 from priced_slate import GAMES, printed
 from rows import labeled_row, signal_rows
+from test_correction import season as made_up_season
 from write_once_s3 import S3Error, WriteOnceS3
 
 ENV = {"MODELS_BUCKET": "models", "CODE_SHA": "abc123"}
@@ -79,8 +81,7 @@ def test_a_trial_counts_the_props_and_the_empty_inputs(
         (offers,) = printed(out, "offers", experiment="E7", season=season)
         assert (offers["props"], offers["n"]) == ("0", "0")
     steps = {row["step"] for row in printed(out, "cost")}
-    assert steps == {"read", "props", "E1", "E2", "E3", "E4", "E5", "E6", "E7"}
-    assert printed(out, "not_tried") == [{"experiments": "E8"}]
+    assert steps == {"read", "props", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"}
     assert all({"seconds", "peak_so_far_gb"} <= set(row) for row in printed(out, "cost"))
 
 
@@ -96,7 +97,6 @@ def test_a_trial_prints_no_result(s3: WriteOnceS3, capsys: pytest.CaptureFixture
         "empty",
         "offers",
         "empty_share",
-        "not_tried",
         "cost",
     }
     for word in ("gain", "bets", "return", "trees", "weight", "error", "lead"):
@@ -132,7 +132,7 @@ def test_a_trial_never_fits_on_the_real_results(
         S3ArtifactStore(s3, "models"), "s3://models/prepared/first/pts/manifest.json"
     )
     real = {row.game_id: row.actual for row in prepared.rows}
-    assert len(seen) == 6
+    assert len(seen) == 7
     for props in seen:
         changed = [prop.actual != real[prop.key[0]] for prop in props]
         assert len(changed) == N
@@ -284,7 +284,7 @@ def test_a_run_that_would_print_results_is_refused(
     capsys.readouterr()
     assert run_experiments.main(TRIAL[:-1], env=ENV, s3=s3) == 1
     captured = capsys.readouterr()
-    assert "--trial" in captured.err
+    assert "--trial" in captured.err and "--score" in captured.err
     assert captured.out == ""
 
 
@@ -395,7 +395,9 @@ def test_every_experiment_is_fitted_with_its_own_inputs_and_markets(
         lambda props, **how: fitted.append(how) or fit_correction(props, **how),
     )
     assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
-    assert fitted == [{"inputs": item.inputs, "markets": item.markets} for item in built]
+    *single, combined = fitted
+    assert single == [{"inputs": item.inputs, "markets": item.markets} for item in built]
+    assert combined["markets"] == MARKETS
 
 
 def test_the_spread_of_the_price_comparison_uses_made_up_results(
@@ -432,3 +434,179 @@ def test_only_the_rate_is_weighted_by_minutes(monkeypatch: pytest.MonkeyPatch) -
     later = [replace(row, season="2023-24") for row in rows]
     run_experiments.minutes_rate_predictions("2023-24", rows + later, later[:2], market="pts")
     assert seen == [None, [row.minutes for row in rows]]
+
+
+def ten_market_season(seed: int, *, tired_cost: float) -> list[Any]:
+    """The seasons of the correction tests, spread over all ten markets on a clean clock."""
+    changed = []
+    for prop in made_up_season(seed=seed, props=8_000, markets=("pts",), tired_cost=tired_cost):
+        game, player, _, point = prop.key
+        market = MARKETS[game % 10]
+        changed.append(
+            replace(
+                prop,
+                market=market,
+                key=(game, player, market, point),
+                clean_injury_clock=point in ("3h", "1h"),
+            )
+        )
+    return changed
+
+
+@cache
+def scored(tired_cost: float, *, known_to: tuple[str, ...] = ()) -> str:
+    """Score two seasons in which the books miss back-to-backs and ``known_to`` sees them."""
+    found = run_experiments.Found()
+    for seed, name in ((1, "2023-24"), (2, "2024-25")):
+        found.props[name] = ten_market_season(seed, tired_cost=tired_cost)
+        # The keys of the two seasons must differ.
+        found.props[name] = [
+            replace(prop, key=(prop.key[0] + 100_000 * seed, *prop.key[1:]))
+            for prop in found.props[name]
+        ]
+    for prop in (*found.props["2023-24"], *found.props["2024-25"]):
+        tired = prop.features["is_b2b"]
+        found.minutes_rate[prop.key] = prop.line - 6 * tired if "E3" in known_to else prop.line + 1
+        if "E2" in known_to:
+            found.absences[prop.key] = tired
+        if "E4" in known_to:
+            found.moves[prop.key] = (0.0, tired, 0.0, 0.0)
+    found.bets = {market: [] for market in MARKETS}
+    return "\n".join(run_experiments.score_lines(found))
+
+
+def test_the_experiments_that_know_something_pass_and_are_combined() -> None:
+    out = scored(1.0, known_to=("E2", "E4"))
+    levels = {row["experiment"]: row for row in printed(out, "levels")}
+    assert set(levels) == {f"E{number}" for number in range(1, 9)}
+    for name in ("E1", "E2", "E4", "E8"):
+        assert levels[name]["level1"] == "pass"
+    for name in ("E3", "E5", "E6"):
+        assert levels[name] == {
+            "experiment": name,
+            "level1": "fail",
+            "level2": "fail",
+            "level3": "fail",
+        }
+    assert levels["E7"] == {"experiment": "E7", "level3": "fail"}
+    scores = {row["experiment"]: row for row in printed(out, "score")}
+    assert (scores["E2"]["region"], scores["E3"]["region"]) == ("clean_injury_clock",) * 2
+    assert scores["E8"]["region"] == "clean_injury_clock"
+    assert {scores[name]["region"] for name in ("E1", "E4", "E5", "E6")} == {"all"}
+    assert scores["E8"]["combines"] == "E1,E2,E4"
+    assert scores["E8"]["inputs"] == str(43 + 1 + 4)
+    assert scores["E5"]["trees"] == "0"
+    assert len(printed(out, "market", experiment="E6")) == 7
+    assert len(printed(out, "market", experiment="E1")) == 10
+    (winner,) = printed(out, "winner")
+    assert winner["experiment"] in {"E1", "E2", "E4", "E8"}
+
+
+def test_minutes_times_rate_is_scored_with_its_own_prediction() -> None:
+    out = scored(1.0, known_to=("E3",))
+    (level,) = printed(out, "levels", experiment="E3")
+    assert level["level1"] == "pass"
+
+
+def test_nothing_wins_when_the_books_are_right() -> None:
+    out = scored(0.0)
+    assert {row["level1"] for row in printed(out, "levels") if "level1" in row} == {"fail"}
+    assert printed(out, "not_run") == [{"experiment": "E8", "passed": "none"}]
+    assert printed(out, "winner") == [{"experiment": "none"}]
+
+
+def test_one_passing_experiment_is_not_combined() -> None:
+    found = run_experiments.Found()
+    every = {item.name: item for item in run_experiments.tree_experiments(found)}
+    assert run_experiments.combination([every["E1"]]) is None
+    assert run_experiments.combination([every["E1"], every["E4"]]).region == "all"
+    assert run_experiments.combination([every["E4"], every["E2"]]).region == "clean_injury_clock"
+
+
+def test_a_score_needs_all_ten_markets(s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]) -> None:
+    capsys.readouterr()
+    argv = ["--data-id", "first", "--markets", "pts", "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 1
+    captured = capsys.readouterr()
+    assert "all ten markets" in captured.err
+    assert captured.out == ""
+
+
+def test_a_score_uses_the_real_results_and_the_bets_of_the_price_comparison(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = with_more_books(s3)
+    monkeypatch.setattr("backtest.price_comparison.MIN_PROPS", N)
+    monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        run_experiments, "score_lines", lambda found: seen.append(found) or iter(["score x=1"])
+    )
+    capsys.readouterr()
+    argv = ["--data-id", "third", "--markets", "pts", "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 0
+    assert "score x=1" in capsys.readouterr().out
+    prepared = load_prepared(store, "s3://models/prepared/third/pts/manifest.json")
+    real = {prop_key(row): row.actual for row in prepared.rows}
+    [found] = seen
+    for props in found.props.values():
+        assert len(props) == N
+        assert all(prop.actual == real[prop.key] for prop in props)
+    assert set(found.bets) == {"pts"}
+
+
+def test_a_failed_experiment_shows_no_score_of_another(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(found: Any) -> Any:
+        yield "score experiment=E1 gain=1"
+        raise ValueError("E4 broke")
+
+    monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))
+    monkeypatch.setattr(run_experiments, "score_lines", broken)
+    capsys.readouterr()
+    argv = ["--data-id", "first", "--markets", "pts", "--score"]
+    assert run_experiments.main(argv, env=ENV, s3=s3) == 1
+    captured = capsys.readouterr()
+    assert "gain" not in captured.out and "E4 broke" in captured.err
+
+
+def test_only_the_first_season_teaches_the_usual_difference_between_markets() -> None:
+    found = run_experiments.Found()
+    found.fit_games = {1}
+    for game, points in ((1, 20.5), (2, 24.5)):
+        for market, line in (("pts", points), ("reb", 5.5), ("pr", 25.5)):
+            found.lines[(game, 101, market, "6h")] = line
+    (experiment,) = [e for e in run_experiments.tree_experiments(found) if e.name == "E6"]
+    [prop] = made_up_season(seed=1, props=1)[:1]
+    later = replace(prop, key=(2, 101, "pts", "6h"), market="pts")
+    # pr minus reb is 20. It was 0.5 below the line in the first season and is 4.5 below it now.
+    assert experiment.new([later], {"pts": 4.0}).tolist() == [[-1.0]]
+
+
+def test_the_market_step_names_only_games_of_the_first_season(
+    s3: WriteOnceS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+    real = run_experiments.tree_experiments
+    monkeypatch.setattr(
+        run_experiments, "tree_experiments", lambda found: seen.append(found) or real(found)
+    )
+    assert run_experiments.main(TRIAL, env=ENV, s3=s3) == 0
+    [found] = seen
+    assert found.fit_games == {prop.key[0] for prop in found.props["2023-24"]}
+
+
+def test_minutes_times_rate_is_judged_on_its_own_predictions() -> None:
+    found = run_experiments.Found()
+    for seed, name in ((1, "2023-24"), (2, "2024-25")):
+        found.props[name] = [
+            replace(prop, key=(prop.key[0] + 100_000 * seed, *prop.key[1:]))
+            for prop in made_up_season(seed=seed, tired_cost=1.0)
+        ]
+        for prop in found.props[name]:
+            found.minutes_rate[prop.key] = prop.line - 6 * prop.features["is_b2b"]
+    before = run_experiments._fit_minutes_rate(found)
+    for prop in found.props["2024-25"]:
+        found.minutes_rate[prop.key] += 3
+    assert (run_experiments._fit_minutes_rate(found) != before).all()
