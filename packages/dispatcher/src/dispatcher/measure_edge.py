@@ -6,6 +6,10 @@ and prints returns, weights, and holdout scores. It does not read a saved
 model, score 2025-26, write a file, or write to the database. The whole run
 is one read-only transaction, so Postgres refuses a write.
 
+With ``--data-id`` it reads what ``dispatcher.prepare_data`` stored under that
+id and does not connect to the database. A ``data`` line then names the commit
+and the day behind each market. The other lines are the same either way.
+
 How to read the output was fixed before the first run:
 
 * ``mean`` is the recipe that decides. ``median`` shows the kind of model that
@@ -34,11 +38,10 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
 
-from backtest.assemble import lines_from_medians
 from backtest.correction import fit_correction
 from backtest.edge import (
     REGIONS,
@@ -56,16 +59,15 @@ from backtest.edge import (
     score_model,
     side_returns,
 )
-from backtest.lines import load_lines_from_db, load_quotes_from_db
-from backtest.roi import QuoteKey
-from db.constants import MARKETS, SNAPSHOT_POINTS
-from db.median import VendorQuote
+from backtest.prepared import PreparedMarket, load_prepared
+from db.constants import MARKETS
+from models.artifacts import S3ArtifactStore
 from models.cli import DEFAULT_HYPERPARAMS
 from models.contract import LabeledRow, VariantSpec, require_market
-from models.dataset import build_labeled_rows
 from models.history import SELECTION_LINE_SEASONS
 from models.model import TrainedModel, fit_model
 
+from dispatcher.prepare_data import market_reader, prepared_key, s3_client
 from dispatcher.snapshot_task import connect
 
 RECIPES: Mapping[str, VariantSpec] = MappingProxyType(
@@ -82,16 +84,22 @@ def main(
     *,
     env: Mapping[str, str] | None = None,
     conn: Any = None,
+    s3: Any = None,
 ) -> int:
     """Print the measurement. Return 0 on success and 1 when nothing can be measured."""
     args = _parser().parse_args(argv)
+    env = os.environ if env is None else env
     opened = None
     try:
         markets = tuple(require_market(item.strip()) for item in args.markets.split(","))
-        if conn is None:
-            conn = opened = connect(os.environ if env is None else env)
-        conn.execute("SET TRANSACTION READ ONLY")
-        for line in measure(conn, markets):
+        if args.data_id is not None:
+            read = _stored_reader(env, s3, args.data_id)
+        else:
+            if conn is None:
+                conn = opened = connect(env)
+            conn.execute("SET TRANSACTION READ ONLY")
+            read = market_reader(conn, markets, code_sha="measure")
+        for line in measure(read, markets, name_source=args.data_id is not None):
             print(line, flush=True)
         return 0
     except (OSError, RuntimeError, ValueError) as exc:
@@ -102,42 +110,62 @@ def main(
             opened.close()
 
 
-def measure(conn: Any, markets: Sequence[str]) -> Iterator[str]:
-    """Yield the report lines for ``markets``."""
-    labeled = build_labeled_rows(conn, markets=markets)
-    if not labeled:
-        raise ValueError("no labeled rows: check games.available_at and player_game_stats")
-    lines = lines_from_medians(load_lines_from_db(conn))
+def measure(
+    read: Callable[[str], PreparedMarket], markets: Sequence[str], *, name_source: bool = False
+) -> Iterator[str]:
+    """Yield the report lines for ``markets``, reading one market at a time."""
     found: dict[tuple[str, str], list[PricedProp]] = {}
     for market in markets:
-        rows = [row for row in labeled if row.market == market]
-        for season in SELECTION_LINE_SEASONS:
-            in_season = [row for row in rows if row.season == season]
-            lined = [row for row in in_season if prop_key(row) in lines]
-            if not lined:
-                continue
-            seen = sum(row.line is not None for row in in_season)
-            yield (
-                f"coverage market={market} season={season} labeled={len(in_season)} "
-                f"stored={len(lined)} seen_at_cutoff={seen}"
-            )
-            quotes = _quotes(conn, market, lined)
-            newly_out = newly_out_minutes(in_season)
-            for recipe in RECIPES:
-                model = train_before(season, rows, market=market, recipe=recipe)
-                priced = price_props(
-                    lined, model.predict(lined), lines, quotes, newly_out=newly_out
-                )
-                yield (
-                    f"priced market={market} season={season} recipe={recipe} "
-                    f"n={len(priced.props)} unpriced={priced.n_unpriced}"
-                )
-                found.setdefault((recipe, season), []).extend(priced.props)
+        yield from _market_lines(read(market), found, name_source=name_source)
     for recipe in RECIPES:
         by_season = {season: found.get((recipe, season), []) for season in SELECTION_LINE_SEASONS}
         yield from _return_lines(recipe, by_season, markets)
         yield from _weight_lines(recipe, by_season)
         yield from _correction_lines(recipe, by_season)
+
+
+def _stored_reader(
+    env: Mapping[str, str], s3: Any, data_id: str
+) -> Callable[[str], PreparedMarket]:
+    bucket = env.get("MODELS_BUCKET", "").strip()
+    if not bucket:
+        raise ValueError("MODELS_BUCKET is required to read prepared data")
+    store = S3ArtifactStore(s3_client() if s3 is None else s3, bucket)
+    return lambda market: load_prepared(
+        store, f"s3://{bucket}/{prepared_key(data_id, market)}/manifest.json"
+    )
+
+
+def _market_lines(
+    prepared: PreparedMarket,
+    found: dict[tuple[str, str], list[PricedProp]],
+    *,
+    name_source: bool,
+) -> Iterator[str]:
+    market, rows, lines = prepared.market, prepared.rows, prepared.lines
+    if name_source:
+        yield f"data market={market} code_sha={prepared.code_sha} read_on={prepared.read_on}"
+    for season in SELECTION_LINE_SEASONS:
+        in_season = [row for row in rows if row.season == season]
+        lined = [row for row in in_season if prop_key(row) in lines]
+        if not lined:
+            continue
+        seen = sum(row.line is not None for row in in_season)
+        yield (
+            f"coverage market={market} season={season} labeled={len(in_season)} "
+            f"stored={len(lined)} seen_at_cutoff={seen}"
+        )
+        newly_out = newly_out_minutes(in_season)
+        for recipe in RECIPES:
+            model = train_before(season, rows, market=market, recipe=recipe)
+            priced = price_props(
+                lined, model.predict(lined), lines, prepared.quotes, newly_out=newly_out
+            )
+            yield (
+                f"priced market={market} season={season} recipe={recipe} "
+                f"n={len(priced.props)} unpriced={priced.n_unpriced}"
+            )
+            found.setdefault((recipe, season), []).extend(priced.props)
 
 
 def train_before(
@@ -155,16 +183,6 @@ def train_before(
         code_sha="measure",
         version=f"measure:{market}:{recipe}:{season}",
     )
-
-
-def _quotes(
-    conn: Any, market: str, rows: Sequence[LabeledRow]
-) -> dict[QuoteKey, list[VendorQuote]]:
-    game_ids = sorted({row.game_id for row in rows})
-    quotes: dict[QuoteKey, list[VendorQuote]] = {}
-    for point in SNAPSHOT_POINTS:
-        quotes |= load_quotes_from_db(conn, market=market, snapshot_point=point, game_ids=game_ids)
-    return quotes
 
 
 def _return_lines(
@@ -260,6 +278,11 @@ def _parser() -> argparse.ArgumentParser:
         "--markets",
         default=",".join(MARKETS),
         help="Comma-separated markets. Default: all ten.",
+    )
+    parser.add_argument(
+        "--data-id",
+        default=None,
+        help="Read the data prepare_data stored under this id, not the database.",
     )
     return parser
 

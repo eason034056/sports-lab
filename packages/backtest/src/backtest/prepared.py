@@ -82,8 +82,17 @@ def save_prepared(store: Any, key: str, prepared: PreparedMarket) -> str:
 
 
 def load_prepared(store: Any, uri: str) -> PreparedMarket:
-    """Return the stored market after version and checksum checks."""
-    files = store.read_files(uri)
+    """Return the stored market after version and checksum checks.
+
+    An S3 client raises its own error type. It becomes an ``OSError`` that
+    names ``uri``.
+    """
+    try:
+        files = store.read_files(uri)
+    except Exception as exc:
+        if not hasattr(exc, "response"):
+            raise
+        raise OSError(f"cannot read {uri}: {exc}") from exc
     try:
         manifest = json.loads(files["manifest.json"])
     except (KeyError, json.JSONDecodeError) as exc:

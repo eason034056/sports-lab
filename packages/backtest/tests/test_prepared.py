@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from backtest.prepared import PreparedMarket, load_prepared, save_prepared
+from botocore.exceptions import ClientError
 from db.constants import SNAPSHOT_POINTS
 from db.median import VendorQuote
 from features.contract import FEATURE_NAMES
@@ -101,6 +102,16 @@ def test_a_changed_file_is_refused(
     stored.write_bytes(payload)
     with pytest.raises(ArtifactIntegrityError):
         load_prepared(store, uri)
+
+
+def test_a_failed_read_names_the_file() -> None:
+    class Refusing:
+        def read_files(self, uri: str) -> dict[str, bytes]:
+            error = {"Error": {"Code": "NoSuchKey", "Message": "no such key"}}
+            raise ClientError(error, "GetObject")
+
+    with pytest.raises(OSError, match="s3://models/first/pr/manifest.json.*NoSuchKey"):
+        load_prepared(Refusing(), "s3://models/first/pr/manifest.json")
 
 
 def test_data_built_with_other_features_is_refused(

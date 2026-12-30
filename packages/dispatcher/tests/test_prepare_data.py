@@ -80,6 +80,15 @@ def test_stored_data_is_never_replaced(
     assert s3.objects == before
 
 
+def test_a_used_id_is_refused_before_any_read(
+    slate: Any, s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert prepare_data.main(PTS, env=ENV, conn=slate, s3=s3) == 0
+    capsys.readouterr()
+    assert prepare_data.main(PTS, env=ENV, conn=object(), s3=s3) == 1
+    assert "first/pts" in capsys.readouterr().err
+
+
 def test_a_run_without_a_bucket_is_refused_before_any_read(
     slate: Any, s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -100,3 +109,10 @@ def test_measuring_data_that_was_never_stored_names_what_is_missing(
 ) -> None:
     assert measure_edge.main(PTS, env=ENV, s3=s3) == 1
     assert "first/pts" in capsys.readouterr().err
+
+
+def test_measuring_stored_data_without_a_bucket_is_refused(
+    s3: WriteOnceS3, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert measure_edge.main(PTS, env={}, s3=s3) == 1
+    assert "MODELS_BUCKET" in capsys.readouterr().err
