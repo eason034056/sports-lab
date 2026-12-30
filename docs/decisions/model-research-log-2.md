@@ -65,3 +65,11 @@ If both are dropped, this is the third round in a row that keeps nothing, and th
 - **Not the input of E9.** The history does not read a line or a past miss of a line.
 - **A warning.** These two are the best of several tries, so their lead in 2024-25 will probably be smaller. With a clean injury clock the lead has only 1.8 to 2.0 errors.
 - **What the score prints.** For each experiment: the weight, the levels, the decision, and in every market the gain, the lead, the return, and the squared misses of both predictions.
+
+### More exact words, before the score (2026-12-30)
+
+- **Tie rule.** As in the locked list, the ranking first keeps only those that pass the highest level. The tie rule applies between those.
+- **Fit.** The spread of each market is worked out again from the misses of the new prediction in 2023-24, by `fit_price_model`. The price and the weight are fitted again too. The diagnosis did the same.
+- **E11 changes one more thing.** Half of its prediction comes from a model of minutes times output per minute.
+- **The reason is an assumption.** We did not measure that a line reacts too much to the last games. It is related to "lines follow too fast" in the result of round 2, but the input is different.
+- **June 2024.** The return up to +12.3% is for E10 and E11. The current model returns up to +13.9% in June, so this is not a sign of the new inputs.
