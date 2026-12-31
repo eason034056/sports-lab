@@ -136,8 +136,11 @@ The price alone returns -0.43% ± 0.52%. Both references repeat run 52860891493,
 
 **What we learned**
 
-- **In 2024-25 the whole lead of E10 needs the injury report.** Without the ten inputs the lead is zero. In 2023-24 the same recipe kept a lead of 3.5 errors. So that lead did not repeat in the next season.
+- **In 2024-25 we see no lead without the injury report.** Without the ten inputs the lead over the old model is +0.000006 with an error of 0.000102. The loss against E10 is 3.8 errors. In 2023-24 the same recipe kept a lead over the old model of 3.1 to 3.8 errors in the three splits. So that lead did not repeat in the next season.
 - **The loss is mostly where the report can be from the future.** Calculated from the printed gains, leaving out the report costs 0.000068 with a clean injury clock and about 0.00040 on the other props. This is what a leak would look like.
-- **It is not proof.** In 2023-24 the loss was not larger on those props. The errors with a clean clock are also large: 0.000259 and more for each gain. Real news in the report would also give a loss.
-- **Our earlier answer was too positive.** "The lead does not need a leak" is true inside 2023-24 only. The keep of E10 in round 3 stands, because its rules were set before the score, but its lead in 2024-25 must be read with this doubt.
-- **The gains differ by market.** `stl`, `blk`, `fg3m`, `ast`, and `reb` are above zero in all three, and `pr` is below zero in all three. This was seen in 2024-25, so it can not be the reason for a new experiment.
+- **It is not proof.** The run did not print an error for these two losses. A reviewer estimated that they differ by roughly 2 errors. In 2023-24 the loss was not larger on the other props in blocks and mixed, but it was in forward (0.000153 against 0.000113). All those errors were about 0.0001. Real news in the report would also give a loss.
+- **With a clean injury clock** no recipe has a clear lead over the old model: E12 +0.000000 ± 0.000170, E13 +0.000148 ± 0.000189, E14 +0.000081 ± 0.000174.
+- **Our earlier answer was too positive.** We wrote "no leak needed" after the diagnosis. That is true inside 2023-24 only. The keep of E10 in round 3 stands, because its rules were set before the score, but its lead in 2024-25 must be read with this doubt.
+- **E12 ends as a recipe for the exam,** as registered.
+- **The check for results that are too good** finds nothing. The highest return is +1.18%, and the largest gain is 3.1 times that of the old model.
+- **The gain differs by market.** It is above zero in all three for `stl`, `blk`, `fg3m`, `ast`, `reb`, and `ra`, and below zero in all three for `pr` and `pra`. This was seen in 2024-25, so it can not be the reason for a new experiment.
