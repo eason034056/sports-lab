@@ -52,7 +52,7 @@ from backtest.edge import (
     prop_key,
 )
 from backtest.made_up import with_drawn_results
-from backtest.pass_marks import MARK, Score, passes, score_experiment
+from backtest.pass_marks import Score, passes, score_experiment
 from backtest.player_model import predict_players
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
 from backtest.roi import QuoteKey
@@ -65,12 +65,12 @@ from dispatcher.measure_edge import train_before
 from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
-# True once the experiments of the current round are in the research log.
+# True once the rules of the next score are in the research log.
 REGISTERED = True
-# The player model of each experiment.
-EXPERIMENTS = {"E15": "history_earlier_reports"}
-# The earlier experiments that the score compares with: E10 is the base.
-REFERENCES = {"E10": "history", "E12": "history_no_reports"}
+# The player model of each experiment. E10 is measured again on data with corrected report times.
+EXPERIMENTS = {"E10": "history"}
+# The earlier experiments that the score compares with. They change no decision.
+REFERENCES = {"E12": "history_no_reports", "E15": "history_earlier_reports"}
 SCORED = (*REFERENCES.values(), *EXPERIMENTS.values())
 # The player models that the diagnosis compares with the old one, and the leads it prints.
 DIAGNOSED = ("history", "history_no_reports", "history_earlier_reports", "history_monthly")
@@ -195,8 +195,8 @@ def trial_lines(found: Props, others: Predictions) -> Iterator[str]:
 def score_lines(found: Props, others: Predictions) -> Iterator[str]:
     """Fit the experiments on the first season and judge them on the second.
 
-    ``levels`` compares with the old player model, as for E10. ``keep`` also needs a lead
-    over E10. ``exam`` says whether the scores allow a mock exam. The self-checks come after.
+    ``levels`` compares with the old player model. An experiment stands when it passes
+    level 2 with a weight above zero. The self-checks come after.
     """
     first, second = (found[season] for season in SELECTION_LINE_SEASONS)
     price_only = fit_price_only(first)
@@ -226,7 +226,6 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
         weight = fitted[name].weight
         score = judge(experiment, model=over[name])
         levels = passes(score)
-        lead = gain_over(over[name], over[REFERENCES["E10"]], second)
         yield (
             f"score experiment={experiment} weight={weight:+.4f} {_score_numbers(score)} "
             f"{_number('clean_lead', gain_over(over[name], over['old'], clean), 6)} "
@@ -242,12 +241,8 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
         yield f"levels experiment={experiment} " + " ".join(
             f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
         )
-        exam = 2 in levels and weight > 0
-        keep = exam and lead.value > MARK * lead.error
-        yield (
-            f"decision experiment={experiment} result={'keep' if keep else 'drop'} "
-            f"exam={'yes' if exam else 'no'}"
-        )
+        stands = 2 in levels and weight > 0
+        yield f"decision experiment={experiment} result={'stands' if stands else 'falls'}"
     for name in ("old", *REFERENCES.values()):
         yield f"reference model={name} {_score_numbers(judge(name, model=over[name]))}"
 

@@ -147,3 +147,5 @@ The price alone returns -0.43% ± 0.52%. The three references repeat their earli
 - **The doubt about E10 stays.** The part from the newest report is almost all on the props where the report can be from the future. It can be real late news or a leak. We cannot separate them with this data.
 - **The check for results that are too good** finds nothing. The return is +0.94%, and the gain is 2.0 times that of the old model.
 - **Data with corrected report times would answer this.** Then a recipe can use the newest report that was really public. Whether that passes is not known.
+
+The measurement on corrected data and everything after it are in `model-research-log-5.md`, because of the limit of 20 KB for a text file.

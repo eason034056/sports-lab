@@ -426,5 +426,6 @@ def minutes_out(row: LabeledRow) -> float | None:
 
 def _clean_injury_clock(row: LabeledRow) -> bool:
     # Until 2025-12-22 the league named each hourly report 30 minutes before the time printed in
-    # it, and we store the name. A cutoff in the first half of an hour can read a later report.
+    # it, and we store the name. In data from before feature version 3, a cutoff in the first half
+    # of an hour can read a later report. In newer data this only splits the props by the minute.
     return row.as_of.minute >= 30

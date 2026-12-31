@@ -11,8 +11,9 @@ No model here sees ``COUNTERS``. They count from the first stored season and nev
 start again, so most of a new season lies above every value in the fit. The
 number of games in the history stops at one season for the same reason.
 
-``history_no_reports`` does not see ``REPORTS`` either. Before 2025-12-22 a stored injury
-report can be up to 30 minutes from the future. A model without them cannot gain from that.
+``history_no_reports`` does not see ``REPORTS`` either. In data from before feature
+version 3 an old injury report can be up to 30 minutes from the future. A model without them
+cannot gain from that.
 ``history_earlier_reports`` sees the report of the decision time before, not the newest one.
 ``history_monthly`` does that too, and is fitted again for every month of the new season.
 """
