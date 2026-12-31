@@ -38,3 +38,53 @@ All on the group `all`, unless another group is named. The weights are fitted on
 - E12 had a lead of 3.5 errors in blocks here, and none in 2024-25. So a lead in 2023-24 is weak evidence.
 - In blocks and mixed, a result of a held-out date can reach a later prediction through the history, and now also through the monthly fit. Forward does not have this problem. This changes no rule above. That is why forward has a mark of its own.
 - An experiment that passes levels 1 and 2 can only be recommended for the mock exam when it also passes level 3, as in round 4.
+
+## Round 5: result of the diagnosis (2026-12-31)
+
+All numbers are from held-out dates of 2023-24, except the weights. Run 52919233968 at commit `3adfcb2`, data `exp-20261229`, all ten markets. No result of 2024-25 was used. In brackets is the lead in errors.
+
+| `history_earlier_reports` | Blocks | Mixed | Forward |
+|---|---|---|---|
+| Lead over the old model | +0.000345 (4.1) | +0.000360 (4.3) | +0.000361 (3.9) |
+| The same, other props (`clock:late`) | +0.000399 (4.0) | +0.000413 (4.1) | +0.000401 (3.7) |
+| The same, clean injury clock | +0.000230 (1.5) | +0.000249 (1.6) | +0.000277 (1.6) |
+| Lead over `history_no_reports` | +0.000039 (0.8) | +0.000033 (0.7) | +0.000048 (0.8) |
+| Lead over E10 | -0.000077 (-2.4) | -0.000076 (-2.4) | -0.000093 (-2.7) |
+
+| `history_monthly` | Blocks | Mixed | Forward |
+|---|---|---|---|
+| Lead over `history_earlier_reports` | +0.000011 (0.3) | +0.000019 (0.6) | +0.000003 (0.1) |
+| Lead over the old model | +0.000356 (3.8) | +0.000379 (4.0) | +0.000364 (3.6) |
+
+- **`history_earlier_reports` meets its rule.** Its weight is +0.310. So we register it as E15.
+- **`history_monthly` does not.** Its lead over `history_earlier_reports` is 0.3 errors in blocks, and the rule asks for 2. In forward it is 0.1, and the rule asks for 1. The other marks are met: the weight is +0.321, the lead over `history_no_reports` is +0.000050 in blocks and +0.000051 in forward, and the lead over `history_earlier_reports` with a clean clock in blocks is +0.000045. It is dropped. There is no E16.
+- **We cannot see that old news helps.** The lead over `history_no_reports` is above zero in all three, as the rule asks, but it is less than one error. Most of the lead over the old model comes from the long history, not from the report.
+- **It is worse than E10,** by about 2.5 errors. So the newest report seems to help in 2023-24. This can be real news or reports of the future. In blocks the loss is 0.000097 with a clean clock and 0.000068 on the other props. In forward it is 0.000088 and 0.000095. The errors are about 0.00005, so this run cannot tell which.
+- In blocks its lead over the old model is above zero in 7 of 10 markets. In `pts`, `pa`, and `pra` it is slightly below zero.
+- Nothing more is tested before the score of this round.
+
+## Round 5: E15 (2026-12-31)
+
+| | Recipe | The change |
+|---|---|---|
+| **E15** | `history_earlier_reports` | E10, with the ten inputs of the injury report from the decision time before |
+
+- **Why the bookmakers would be wrong.** The reason is that of E10: they may weigh the long history of a player too little. The new part is that they may also follow news of some hours ago too slowly.
+- **Code.** The model `history_earlier_reports` in `packages/backtest/src/backtest/player_model.py` at commit `3adfcb2`. For each season it is fitted on all seasons before it. The price and the weight use `fit_price_model` of `edge.py`, as for E10.
+- **Region, fit, and score.** All props, all ten markets, data `exp-20261229`. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors.
+- **Levels.** Levels 1, 2, and 3 of the locked list. "The current model" in level 2 is the old player model, as for E10 to E14. The leads over E10 and over E12 are printed too.
+- **What else must be true if the reasons are right.**
+  1. The weight is above zero.
+  2. The lead over the old model is above zero in at least 6 of 10 markets.
+  3. The lead over E12 is above zero. If not, we write that old news is not supported. If it is above zero but not more than 2.5 errors, we write that we cannot see it.
+- **Two separate decisions,** as in round 4.
+  - **Keep.** E15 is kept when it passes levels 1 and 2, has a weight above zero, leads E10 by more than 2.5 errors, and passes every self-check. Only this counts as "kept something" for the stop rule. If it is not kept, E10 stays the base.
+  - **Exam.** E15 meets the conditions of the mock exam when it passes levels 1 and 2, has a weight above zero, and passes every self-check. It cannot read a report of the future, so the doubt about E10 does not hold here. In round 4 we wrote that only a recipe without the injury report may go to the exam. The plan of round 5 changed that: old reports are allowed.
+- **What the agent tells the user.** If E15 also passes level 3, the agent recommends the mock exam. If it passes only levels 1 and 2, the agent gives the calculated chance to pass, in the way of round 4, and does not recommend it. The user decides in both cases.
+- **Known in time.** `test_player_model.py` shows that each report is that of the decision time before, that the newest report reaches no prediction, and that a changed later result changes no prediction.
+- **Checks before the score.** On made-up results, E15 must not pass level 1. The draw is that of E9 to E14, with seed 1. If it passes, the score does not run until a test has found the error. We do not draw again.
+- **Self-checks after the score.** The same numbers in a second run. A total return above +5%, or a gain more than 5 times that of the old model, counts as a leak until a test shows that it is not. A rerun for any other reason needs a bug that a test proves.
+- **A result to look at.** The lead over the old model with a clean injury clock, with its error. It changes no decision.
+- **What would end this idea.** If E15 fails level 2, the injury report ends as an input of our recipes until its stored times are corrected. The rule "no other model with the injury report" holds in every case.
+- **The next round.** Its new models cannot read the injury report, whatever the score shows. If E15 is kept, it is the recipe that they must beat. If not, that is E10. If E15 fails level 2, the long history has failed twice without the newest report, in E12 and E15. Then the rule about two failures with the same reason holds: the next round does not add to that reason. It tests the reason itself in 2023-24, or it takes another reason.
+- **What we expect.** E15 was behind E10 in 2023-24, so it will most likely not be kept, and this would be the second round in a row that keeps nothing. E12 had about the same lead in 2023-24 and none in 2024-25, so E15 may well fail too. We score it because it is the only registered recipe that reads the news without the doubt about the stored times. After this, 14 experiments have been judged on 2024-25. The errors may be 7% to 20% too small, as written for E10.
