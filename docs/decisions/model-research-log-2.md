@@ -86,10 +86,21 @@ If both are dropped, this is the third round in a row that keeps nothing, and th
 | Gain over the price | +0.000461 ± 0.000173 (2.7 errors) | +0.000480 ± 0.000178 (2.7) | +0.000168 ± 0.000103 (1.6) |
 | Gain, clean injury clock | +0.000328 ± 0.000286 | +0.000337 ± 0.000292 | +0.000260 ± 0.000190 |
 | Lead over the current model | +0.000294 ± 0.000106 (2.8) | +0.000312 ± 0.000113 (2.8) | |
+| Lead, clean injury clock (calculated) | +0.000068 | +0.000077 | |
+| Lead, all other props (calculated) | About +0.00041 | About +0.00043 | |
 | Return of the bets | +1.22% ± 0.57% (2.1) | +1.41% ± 0.59% (2.4) | +0.31% ± 0.56% |
 | Return, price alone | -0.43% ± 0.52% | -0.43% ± 0.52% | -0.43% ± 0.52% |
 | Markets with a gain above zero | 9 of 10 | 10 of 10 | |
 | Levels 1, 2, 3 | Pass, pass, fail | Pass, pass, fail | |
+
+The two calculated rows are the difference of the printed gains. The run did not print their errors.
+
+### A warning about the injury clock
+
+- About 92% of the lead comes from props without a clean injury clock. There the stored injury report can be up to 30 minutes from the future. So a part of the lead can be a leak. We can not exclude it.
+- Both player models read the same injury inputs, so a leak would help both. It helps the new one more only if the new one uses it better. In 2023-24 `more_trees`, with the same injury inputs and stronger trees, had almost no lead (0.6 errors). In 2024-25 the current model gains less on the other props (about +0.00012, calculated) than with a clean clock (+0.00026). Both speak against a leak, but they are no proof.
+- With a clean clock the lead of E10 fell to about a fifth of the one inside 2023-24 (+0.000327 to +0.000068). The total lead kept about 70%.
+- Level 2 looks at all props, so the registered decision stands. But the agent does not recommend a mock exam with E10 before a test has answered this question.
 
 ### What else had to be true
 
@@ -102,21 +113,25 @@ As written before the score, this shows that a long history helps. It does not s
 ### Self-checks
 
 - **Made-up results.** Neither passes level 1. The gains are -0.000007 ± 0.000006 and -0.000006 ± 0.000006.
-- **Known in time.** The tests in `test_player_model.py` change later results, and no earlier input changes. The new inputs use only games at least two days old. Changing every result of 2024-25 in made-up data does not change the weights.
+- **Known in time.** The tests in `test_player_model.py` change later results, and no earlier input changes. The new inputs use only games at least two days old. The reviewers also changed every result of 2024-25 in made-up data, and the weights did not change. This is about the new inputs only. The injury inputs are old ones, see the warning above.
 - **Too good means a leak.** The total return is below +5%, and the gain is 2.7 and 2.9 times that of the current model, below the mark of 5. One single market is above +5%: `blk` returns +6.5% ± 2.0% on about 6,900 bets. The rule is about totals, so this triggers nothing, but it is the first place to look if a later test fails.
 - **Same inputs, same score.** Run 52865771487 repeated the score at the same commit. All 58 lines with data and scores are the same.
 
 ### What we learned
 
 - This is the first time that a recipe passes. The passes are narrow: 2.7 and 2.8 errors, with a mark of 2.5.
+- The errors may be a little too small. They treat dates as independent, but the new prediction leans the same way on a player all season. A reviewer simulated this. If the bookmakers' mistakes on a player also last, the true error was 7% to 20% larger. With 7% more, the gain of E10 is at 2.5 errors. The size in the real data is not known.
 - Ten experiments have now been judged on 2024-25: E1 to E7 and E9 to E11. The best of ten looks a little too good.
 - The gain is about 60% of the one inside 2023-24, and the lead about 70%. We expected it to be smaller.
 - The gain is largest in markets with few events per game: `blk`, `stl`, `ast`. It is near zero in `pr` and `pra`. This breakdown is of 2024-25, so it is not a reason for a new experiment.
-- With a clean injury clock the gain is above zero but only 1.1 errors.
+- With a clean injury clock the gain is above zero but only 1.1 (E10) and 1.2 errors (E11).
+- That the long history helps, and not only the new trees or the missing counts, was shown in 2023-24. The score run did not print `more_trees` for 2024-25.
 
 ### What follows
 
 - E10 is frozen as the new best recipe: the player model `history` at commit `6dc8888`, one price per market, and one weight for the gap. The next round starts from it and counts its lead over it.
 - This round kept something. So the count of rounds in a row that keep nothing starts again at zero.
-- E10 meets the conditions for a mock exam. The exam also needs a return above 2.5 errors in one season. If the true return is the one measured here, with the same error, E10 would pass that part about 36% of the time (calculated, not measured). It is probably less, because a chosen best tends to shrink. The exam can be used three times. So the agent tells the user this, and recommends to improve the recipe first.
+- **A change of plan.** The registration says that we ask the user for the mock exam after a pass. We recommend to wait, for two reasons. First, the question about the injury clock is open. Second, the exam also needs a return above 2.5 errors in one season. If the true return is the one measured here, with the same error, E10 would pass that part about 36% of the time (calculated, not measured), and probably less. The user decides.
+- **The cost of waiting.** Each new round scores 2024-25 again, so the best recipe looks a little better by luck each time.
+- **First step of round 4.** Inside 2023-24, compare E10 with the same recipe without any injury input. This shows how much of the lead needs them.
 - **No one bets.** Level 3 failed, and no exam has run.
