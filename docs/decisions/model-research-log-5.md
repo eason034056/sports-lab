@@ -9,37 +9,49 @@ Written before any number from the new data was seen, and before the new data wa
 ### The bug, and why a rerun is allowed
 
 - An old injury report was made 30 minutes after the time in its file name, and 45 minutes after it from 2025-12-19 04 PM to 2025-12-22 08 AM. We stored the name. So E10 could read a report before it was public.
-- Pull request 129 corrects this. `test_injury_public_time.py` and `test_injury_report_timing.py` fail on the old code. This is the bug that a test proves, as the self-checks ask for. The old scores stay in the research log.
-- On the NBA site, one file for each day of six seasons was checked, 781 files on 904 days. All fit the two delays. In the old data, 37 of 48 random decision times read a report that was not public yet. With the correction it is 0 of 48.
+- Pull request 129 corrects this. `test_training_rows_do_not_see_a_report_before_it_was_public` in `test_injury_report_timing.py` fails on the old code. This is the bug that a test proves, as the self-checks ask for. The old scores stay in the research log.
+- On the NBA site, we asked for one file for each of 904 days in six seasons. 781 of them exist, and all fit the two delays. In the old data, 37 of 48 random decision times read a report that was not public yet. With the correction it is 0 of 48.
 
 ### What is measured
 
-- **E10 only,** the model `history`, with the same inputs, trees, settings, and price fit as before. Nothing is tuned. Only the data is new: `exp-20261231-injury`, built by the code of commit `ee0277a`, all ten markets. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors.
+- **E10 only,** the model `history`, with the same inputs, trees, settings, and price fit as before. Nothing is tuned. The code of the model has not changed since the score of round 5 at `e316420`, apart from a comment. Only the data is new: `exp-20261231-injury2`, built by the code of commit `ee0277a`, all ten markets. It has the correct report times, and also reports that were not stored before. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors.
 - **"The current model"** is the old player model, trained again on the same new data. So both sides read only public reports.
 - **Printed next to it:** the old model, E12, and E15 on the new data, and the lead of E10 over E12 and E15. They are information. They change no decision, and a dropped experiment stays dropped, also if its new numbers look better.
+- **The name of the data.** A first try, `exp-20261231-injury`, was started before all missing reports were stored. It is not used, and no number of it was seen.
 - **E11 and E13 are not measured again.** More recipes on the same season give luck more chances.
 
 ### Checks before the score
 
-1. The data names commit `ee0277a` in all ten markets.
-2. The trial prints the number of props. The old data had 457,413 in 2024-25. If the new number is more than 1% away, the score does not run until we know why. This check uses no result.
-3. On made-up results, with seed 1 as before, E10 must not pass level 1. If it passes, the score does not run until a test has found the error. We do not draw again.
+1. The backfill of the reports ended with no error before the task that built the data started. The number of props cannot show a missing report, because then an older one is used.
+2. The data names commit `ee0277a` in all ten markets.
+3. The trial prints the number of props for each market and season. The old data had 457,413 in 2024-25, added over the ten markets. If the new sum is more than 1% away, the score does not run until we know why. If the reason is a fault in the data, the data is built again first. This check uses no result.
+4. On made-up results, with seed 1 as before, E10 must not pass level 1. If it passes, the score does not run until a test has found the error. We do not draw again.
 
 ### Decision
 
-- **E10 stands** when it passes levels 1 and 2 and its weight is above zero. Then it stays the base, and the doubt about reports of the future ends.
+- **E10 stands** when it passes levels 1 and 2, its weight is above zero, and it passes every self-check below. Then it stays the base, and the doubt about reports of the future ends.
+- **While a result that is too good is not explained,** E10 neither stands nor falls. If a test then finds a leak, E10 falls.
 - **E10 falls** in every other case. Then we withdraw the claim that it beats the price and the old model. No kept recipe is left, and the old player model is what a new recipe must beat.
+- **The printed word** `stands` or `falls` looks only at the levels and the weight. It is not final before the self-checks.
 - **The clean injury clock.** Level 1 still asks for a gain above zero on props with a decision time in the second half of the hour. In the new data these props have no special meaning. We keep the condition, because that is the harder way to pass.
-- **No round.** This measurement is not a round. It keeps nothing new, so the count of rounds in a row that kept nothing stays at 2 of 3, also when E10 stands.
+- **The stop rule.** This measurement is not a round.
+  - If E10 stands, the count of rounds in a row that kept nothing stays at 2 of 3.
+  - If E10 falls, the stop rule is met and the work stops. The count started again in round 3 only because that round kept E10 and E11. Without them, five rounds in a row kept nothing. E11 read the same reports of the future, so its old score does not hold either, and we do not measure it again to save the count. This is the harder of two readings. Only the user can decide to go on after that.
+
+### Self-checks
+
+- A second run gives the same numbers.
+- A return above +5%, or a gain more than 5 times that of the old model, is a leak until a test shows that it is not. If the gain of the old model on the new data is below 0.000168, its old value, we use 0.000168.
 
 ### The mock exam
 
-- E10 meets the conditions when it stands and passes every self-check: the same numbers in a second run, and no result that is too good. A return above +5%, or a gain more than 5 times that of the old model, is a leak until a test shows that it is not.
+- E10 meets the conditions when it stands.
+- In round 4 we wrote that E10 is not recommended for the exam if E12 fails, because of the doubt about the report times. The corrected data removes that reason, so this measurement decides instead.
 - The agent recommends the mock exam only when E10 also passes level 3. If it passes only levels 1 and 2, the agent gives the calculated chance to pass, in the way of round 4, and does not recommend it. The user decides in both cases.
 
 ### Injury reports in new recipes
 
-The rule "no other model with the injury report before the stored times are corrected" ends with the new data, whatever the score is. The rule about the long history stays: E12 and E15 failed with that reason, so the next round takes another reason, or tests the reason itself in 2023-24.
+The rule "no other model with the injury report before the stored times are corrected" ends with the new data, whatever the score is. The rule about the long history stays: E12 and E15 failed with that reason, so a next round takes another reason, or tests the reason itself in 2023-24.
 
 ### What we expect
 
@@ -49,5 +61,6 @@ The rule "no other model with the injury report before the stored times are corr
 
 ### What this cannot see
 
-- 2024-25 has been looked at for 14 experiments, and E10 was chosen there as the best of them. This measurement removes the bug. It does not remove that luck. Only the mock exam and the final exam can.
+- 2024-25 has been looked at for 14 experiments, and E10 was chosen there as the best of the first ten. This measurement removes the bug. It does not remove that luck. Only the mock exam and the final exam can.
+- The printed errors may be 7% to 20% too small, as written for E10 in round 3. With a mark of 2.5 this matters.
 - In the night of 2021-11-07 one report can still be read up to 29 minutes early. It touches no result that is judged.
