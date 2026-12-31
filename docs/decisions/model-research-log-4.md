@@ -57,9 +57,10 @@ All numbers are from held-out dates of 2023-24, except the weights. Run 52919233
 | Lead over the old model | +0.000356 (3.8) | +0.000379 (4.0) | +0.000364 (3.6) |
 
 - **`history_earlier_reports` meets its rule.** Its weight is +0.310. So we register it as E15.
-- **`history_monthly` does not.** Its lead over `history_earlier_reports` is 0.3 errors in blocks, and the rule asks for 2. It is dropped. There is no E16.
-- **We can not see that old news helps.** The lead over `history_no_reports` is above zero in all three, as the rule asks, but it is less than one error. Most of the lead over the old model comes from the long history, not from the report.
-- **It is worse than E10,** by about 2.5 errors. The newest report helps in 2023-24. This can be real news or reports of the future. This run can not tell which.
+- **`history_monthly` does not.** Its lead over `history_earlier_reports` is 0.3 errors in blocks, and the rule asks for 2. In forward it is 0.1, and the rule asks for 1. The other marks are met: the weight is +0.321, the lead over `history_no_reports` is +0.000050 in blocks and +0.000051 in forward, and the lead over `history_earlier_reports` with a clean clock in blocks is +0.000045. It is dropped. There is no E16.
+- **We cannot see that old news helps.** The lead over `history_no_reports` is above zero in all three, as the rule asks, but it is less than one error. Most of the lead over the old model comes from the long history, not from the report.
+- **It is worse than E10,** by about 2.5 errors. So the newest report seems to help in 2023-24. This can be real news or reports of the future. In blocks the loss is 0.000097 with a clean clock and 0.000068 on the other props. In forward it is 0.000088 and 0.000095. The errors are about 0.00005, so this run cannot tell which.
+- In blocks its lead over the old model is above zero in 7 of 10 markets. In `pts`, `pa`, and `pra` it is slightly below zero.
 - Nothing more is tested before the score of this round.
 
 ## Round 5: E15 (2026-12-31)
@@ -75,15 +76,15 @@ All numbers are from held-out dates of 2023-24, except the weights. Run 52919233
 - **What else must be true if the reasons are right.**
   1. The weight is above zero.
   2. The lead over the old model is above zero in at least 6 of 10 markets.
-  3. The lead over E12 is above zero. If not, we write that old news is not supported.
+  3. The lead over E12 is above zero. If not, we write that old news is not supported. If it is above zero but not more than 2.5 errors, we write that we cannot see it.
 - **Two separate decisions,** as in round 4.
   - **Keep.** E15 is kept when it passes levels 1 and 2, has a weight above zero, leads E10 by more than 2.5 errors, and passes every self-check. Only this counts as "kept something" for the stop rule. If it is not kept, E10 stays the base.
-  - **Exam.** E15 meets the conditions of the mock exam when it passes levels 1 and 2, has a weight above zero, and passes every self-check. It can not read a report of the future, so the doubt about E10 does not hold here.
+  - **Exam.** E15 meets the conditions of the mock exam when it passes levels 1 and 2, has a weight above zero, and passes every self-check. It cannot read a report of the future, so the doubt about E10 does not hold here. In round 4 we wrote that only a recipe without the injury report may go to the exam. The plan of round 5 changed that: old reports are allowed.
 - **What the agent tells the user.** If E15 also passes level 3, the agent recommends the mock exam. If it passes only levels 1 and 2, the agent gives the calculated chance to pass, in the way of round 4, and does not recommend it. The user decides in both cases.
 - **Known in time.** `test_player_model.py` shows that each report is that of the decision time before, that the newest report reaches no prediction, and that a changed later result changes no prediction.
-- **Checks before the score.** On made-up results, E15 may not pass level 1. The draw is that of E9 to E14, with seed 1. If it passes, the score does not run until a test has found the error. We do not draw again.
+- **Checks before the score.** On made-up results, E15 must not pass level 1. The draw is that of E9 to E14, with seed 1. If it passes, the score does not run until a test has found the error. We do not draw again.
 - **Self-checks after the score.** The same numbers in a second run. A total return above +5%, or a gain more than 5 times that of the old model, counts as a leak until a test shows that it is not. A rerun for any other reason needs a bug that a test proves.
 - **A result to look at.** The lead over the old model with a clean injury clock, with its error. It changes no decision.
 - **What would end this idea.** If E15 fails level 2, the injury report ends as an input of our recipes until its stored times are corrected. The rule "no other model with the injury report" holds in every case.
-- **The next round.** Its new models start from E10 without the injury report, whatever the score shows. If E15 is kept, it is the recipe that they must beat. If not, that is E10.
-- **What we expect.** E15 was behind E10 in 2023-24, so it will most likely not be kept, and this would be the second round in a row that keeps nothing. E12 had about the same lead in 2023-24 and none in 2024-25, so E15 may well fail too. We score it because it is the only recipe that reads the news without the doubt about the stored times. After this, 14 experiments have been judged on 2024-25. The errors may be 7% to 20% too small, as written for E10.
+- **The next round.** Its new models cannot read the injury report, whatever the score shows. If E15 is kept, it is the recipe that they must beat. If not, that is E10. If E15 fails level 2, the long history has failed twice without the newest report, in E12 and E15. Then the rule about two failures with the same reason holds: the next round does not add to that reason. It tests the reason itself in 2023-24, or it takes another reason.
+- **What we expect.** E15 was behind E10 in 2023-24, so it will most likely not be kept, and this would be the second round in a row that keeps nothing. E12 had about the same lead in 2023-24 and none in 2024-25, so E15 may well fail too. We score it because it is the only registered recipe that reads the news without the doubt about the stored times. After this, 14 experiments have been judged on 2024-25. The errors may be 7% to 20% too small, as written for E10.
