@@ -159,6 +159,19 @@ def test_only_the_model_without_reports_ignores_the_injury_report() -> None:
     )
     for name in MODELS:
         assert np.array_equal(plain[name], other[name]) == (name == "history_no_reports")
+    for name in ("history", "history_no_reports"):
+        before, after = (
+            expected_misses(
+                "2023-24", chosen, [row for row in chosen if row.season == "2023-24"], name=name
+            )
+            for chosen in (rows, changed)
+        )
+        assert np.array_equal(before, after) == (name == "history_no_reports")
+
+
+def test_a_product_has_no_expected_misses() -> None:
+    with pytest.raises(ValueError, match="predicts the total"):
+        expected_misses("2023-24", [], [], name="history_by_minute")
 
 
 def test_the_expected_miss_is_larger_for_a_wild_player() -> None:

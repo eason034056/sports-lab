@@ -105,9 +105,7 @@ def predict_players(
     found: dict[str, np.ndarray] = {}
     for name in names:
         model = MODELS[name]
-        inputs = np.hstack([base, history]) if model.history else base.copy()
-        if not model.reports:
-            inputs[:, _columns(REPORTS)] = 0.0
+        inputs = _inputs(model, base, history)
         if model.by_minute:
             played = _fit(inputs[past], minutes[past]).predict(inputs[ahead])
             rate = _fit(inputs[past], actual[past] / minutes[past], weight=minutes[past]).predict(
@@ -120,16 +118,22 @@ def predict_players(
 
 
 def expected_misses(
-    season: str, rows: Sequence[LabeledRow], upcoming: Sequence[LabeledRow]
+    season: str,
+    rows: Sequence[LabeledRow],
+    upcoming: Sequence[LabeledRow],
+    *,
+    name: str = "history",
 ) -> np.ndarray:
-    """Return how far the model ``history`` is expected to miss each upcoming row.
+    """Return how far the named model is expected to miss each upcoming row.
 
     A second model learns the absolute misses of the first one on the seasons before
-    ``season``. The first one was fitted on the same rows, so all misses are a
-    little too small. Only their ratios are used.
+    ``season``, from the same inputs. The first one was fitted on the same rows, so all
+    misses are too small. Only their ratios are used.
     """
     past, ahead = _places(season, rows, upcoming)
-    inputs = np.hstack([_base(rows), long_history(rows)])
+    if MODELS[name].by_minute:
+        raise ValueError("only a model that predicts the total has expected misses")
+    inputs = _inputs(MODELS[name], _base(rows), long_history(rows))
     actual = np.array([rows[number].actual for number in past])
     misses = np.abs(actual - _fit(inputs[past], actual).predict(inputs[past]))
     found = _fit(inputs[past], misses).predict(inputs[ahead])
@@ -149,6 +153,13 @@ def _places(
 def _base(rows: Sequence[LabeledRow]) -> np.ndarray:
     inputs = design_matrix(rows, BASE, lambda row: row.features, None)
     inputs[:, _columns(COUNTERS)] = 0.0
+    return inputs
+
+
+def _inputs(model: PlayerModel, base: np.ndarray, history: np.ndarray) -> np.ndarray:
+    inputs = np.hstack([base, history]) if model.history else base.copy()
+    if not model.reports:
+        inputs[:, _columns(REPORTS)] = 0.0
     return inputs
 
 
