@@ -23,9 +23,12 @@ Written before any number from the new data was seen, and before the new data wa
 ### Checks before the score
 
 1. The old reports are complete.
-   - The backfill ended before the task that built the data started. Its output has one line for each season from 2020-21 to 2025-26, each with `failed 0`, and `errors 0` at the end. An exit code of 0 is not enough.
+   - The backfill ended before the task that built the data started. Its output has one line for each season from 2020-21 to 2025-26, each with `failed 0`, and `errors 0` at the end. An exit code of 0 is not enough. The only failure that we accept is a file that exists and cannot be parsed, inside the limit below.
    - That does not show a refused download. The NBA site answers 403 for a file that does not exist, and we cannot tell this from a refusal. Then the backfill takes an older report without an error. The number of props does not show it either.
    - So a query that only reads the database lists, for each decision point of the seasons 2020-21 to 2024-25, every newer report that was public and is not stored. We ask the NBA site for these files again: all of them for 2023-24 and 2024-25, and 40 drawn with seed 1 for each earlier season, or all if there are fewer. **None of them may exist.** If one does, the check fails.
+   - We could be refused too. So after every ten of these requests, and at the start and the end, the same machine asks for a file that is known to exist. Each of these must answer 200. If one does not, the check has not been done and is repeated.
+   - No other backfill runs between the start of the build and the query.
+   - For the seasons before 2023-24 the check is weak: if 5% of the gaps were refusals, 40 files find one in about 87% of cases, and if 1%, in about 33%. These seasons only feed the fit.
    - The query also counts decision points whose report could not be parsed. If these are more than 1% in 2023-24 or in 2024-25, the check fails.
 2. The data names commit `ee0277a` in all ten markets.
 3. The trial prints the number of props for each market and season. The old data had 457,413 in 2024-25, added over the ten markets. If the new sum is more than 1% away, or any market in either season is more than 2% away from its number in run 52936610120, the score does not run until we know why. This check uses no result.
@@ -69,6 +72,40 @@ The rule "no other model with the injury report before the stored times are corr
 
 ### What this cannot see
 
-- 2024-25 has been looked at for 14 experiments, and E10 was chosen there as the best of the first ten. This measurement removes the bug. It does not remove that luck. Only the mock exam and the final exam can.
+- 2024-25 has been looked at for 14 experiments, and E10 was chosen there out of the first ten. E11 had a slightly larger gain, and E10 was simpler. This measurement removes the bug. It does not remove that luck. Only the mock exam and the final exam can.
 - The printed errors may be 7% to 20% too small, as written for E10 in round 3. With a mark of 2.5 this matters.
 - In the night of 2021-11-07 one report can still be read up to 29 minutes early. It touches no result that is judged.
+
+### The query of check 1
+
+It runs with the image of commit `ee0277a`.
+
+```python
+import os,random
+from collections import Counter,defaultdict
+from datetime import date
+from dispatcher.snapshot_task import connect
+from ingest.injury_backfill import load_game_tips,snapshot_needs
+from ingest.injury_reports import candidate_slots,injury_report_filename
+S=["2020-21","2021-22","2022-23","2023-24","2024-25"]
+c=connect(os.environ)
+c.execute("SET TRANSACTION READ ONLY")
+have={r["url"].rsplit("/",1)[-1]:r["parse_status"] for r in c.execute("SELECT url,parse_status FROM injury_reports")}
+n=defaultdict(Counter);gaps=defaultdict(set)
+for x in snapshot_needs(load_game_tips(c,S),on=date.today(),seasons=S):
+    k=n[x.season];k["points"]+=1;older=[]
+    for s in candidate_slots(x.target_utc):
+        f=injury_report_filename(s)
+        if f in have:
+            k["older" if older else "newest"]+=1
+            k["unreadable"]+=have[f] not in ("ok","empty_valid")
+            break
+        older.append(f[14:-4])
+    else:k["none"]+=1
+    gaps[x.season].update(older)
+for s in S:
+    k=n[s];g=sorted(gaps[s]);print("check",s,*(f"{a}={k[a]}" for a in ("points","newest","older","none","unreadable")),f"gaps={len(g)}")
+    g=g if s>"2023" else sorted(random.Random(1).sample(g,min(40,len(g))))
+    for i in range(0,len(g),6):print("gap",s,*g[i:i+6])
+print("CHECK DONE")
+```
