@@ -13,6 +13,8 @@ number of games in the history stops at one season for the same reason.
 
 ``history_no_reports`` does not see ``REPORTS`` either. Before 2025-12-22 a stored injury
 report can be up to 30 minutes from the future. A model without them cannot gain from that.
+``history_earlier_reports`` sees the report of the decision time before, not the newest one.
+``history_monthly`` does that too, and is fitted again for every month of the new season.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import pairwise
+from typing import Literal
 
 import lightgbm as lgb
 import numpy as np
@@ -71,18 +75,24 @@ TREES = 400
 
 @dataclass(frozen=True, slots=True)
 class PlayerModel:
-    """Which inputs a model sees, and whether it multiplies minutes by output per minute."""
+    """Which inputs a model sees, and how it is fitted.
+
+    ``by_minute`` multiplies minutes by output per minute.
+    """
 
     history: bool
     by_minute: bool
-    reports: bool = True
+    reports: Literal["all", "earlier", "none"] = "all"
+    monthly: bool = False
 
 
 MODELS: Mapping[str, PlayerModel] = {
     "more_trees": PlayerModel(history=False, by_minute=False),
     "history": PlayerModel(history=True, by_minute=False),
     "history_by_minute": PlayerModel(history=True, by_minute=True),
-    "history_no_reports": PlayerModel(history=True, by_minute=False, reports=False),
+    "history_no_reports": PlayerModel(history=True, by_minute=False, reports="none"),
+    "history_earlier_reports": PlayerModel(history=True, by_minute=False, reports="earlier"),
+    "history_monthly": PlayerModel(history=True, by_minute=False, reports="earlier", monthly=True),
 }
 
 
@@ -95,7 +105,8 @@ def predict_players(
 ) -> dict[str, np.ndarray]:
     """Return the prediction of each named model for ``upcoming``, a part of ``rows``.
 
-    The models are fitted on the seasons before ``season``. The history of an
+    The models are fitted on the seasons before ``season``. A monthly one also learns from
+    ``season``, up to two days before the month of the upcoming row starts. The history of an
     upcoming row also holds the earlier games of its own season.
     """
     past, ahead = _places(season, rows, upcoming)
@@ -105,8 +116,10 @@ def predict_players(
     found: dict[str, np.ndarray] = {}
     for name in names:
         model = MODELS[name]
-        inputs = _inputs(model, base, history)
-        if model.by_minute:
+        inputs = _inputs(model, rows, base, history)
+        if model.monthly:
+            found[name] = _predict_by_month(rows, past, ahead, inputs, actual)
+        elif model.by_minute:
             played = _fit(inputs[past], minutes[past]).predict(inputs[ahead])
             rate = _fit(inputs[past], actual[past] / minutes[past], weight=minutes[past]).predict(
                 inputs[ahead]
@@ -131,9 +144,9 @@ def expected_misses(
     misses are too small. Only their ratios are used.
     """
     past, ahead = _places(season, rows, upcoming)
-    if MODELS[name].by_minute:
-        raise ValueError("only a model that predicts the total has expected misses")
-    inputs = _inputs(MODELS[name], _base(rows), long_history(rows))
+    if MODELS[name].by_minute or MODELS[name].monthly:
+        raise ValueError("only a model with one fit that predicts the total has expected misses")
+    inputs = _inputs(MODELS[name], rows, _base(rows), long_history(rows))
     actual = np.array([rows[number].actual for number in past])
     misses = np.abs(actual - _fit(inputs[past], actual).predict(inputs[past]))
     found = _fit(inputs[past], misses).predict(inputs[ahead])
@@ -156,11 +169,52 @@ def _base(rows: Sequence[LabeledRow]) -> np.ndarray:
     return inputs
 
 
-def _inputs(model: PlayerModel, base: np.ndarray, history: np.ndarray) -> np.ndarray:
+def _inputs(
+    model: PlayerModel, rows: Sequence[LabeledRow], base: np.ndarray, history: np.ndarray
+) -> np.ndarray:
     inputs = np.hstack([base, history]) if model.history else base.copy()
-    if not model.reports:
-        inputs[:, _columns(REPORTS)] = 0.0
+    if model.reports != "all":
+        known = earlier_reports(rows) if model.reports == "earlier" else 0.0
+        inputs[:, _columns(REPORTS)] = known
     return inputs
+
+
+def earlier_reports(rows: Sequence[LabeledRow]) -> np.ndarray:
+    """Return the columns ``REPORTS`` for each row, from a report at least two hours old.
+
+    That is the report of the decision time before, which is at least two hours earlier. The
+    first decision time has none, so its columns are 0, as for a missing report.
+    """
+    points: dict[tuple[int, int, str], list[int]] = defaultdict(list)
+    for number, row in enumerate(rows):
+        points[row.game_id, row.player_id, row.market].append(number)
+    columns = np.zeros((len(rows), len(REPORTS)))
+    for numbers in points.values():
+        numbers.sort(key=lambda number: rows[number].as_of)
+        for before, number in pairwise(numbers):
+            columns[number] = [rows[before].features[name] for name in REPORTS]
+    return columns
+
+
+def _predict_by_month(
+    rows: Sequence[LabeledRow],
+    past: np.ndarray,
+    ahead: np.ndarray,
+    inputs: np.ndarray,
+    actual: np.ndarray,
+) -> np.ndarray:
+    """Predict each month with a fit on all results known on its first day."""
+    season = rows[ahead[0]].season
+    current = [number for number, row in enumerate(rows) if row.season == season]
+    months = np.array([rows[number].game_date_et.replace(day=1) for number in ahead])
+    found = np.empty(len(ahead))
+    for month in sorted(set(months.tolist())):
+        until = month - timedelta(days=KNOWN_AFTER_DAYS)
+        known = [number for number in current if rows[number].game_date_et <= until]
+        fit_on = np.concatenate([past, np.array(known, dtype=past.dtype)])
+        chosen = months == month
+        found[chosen] = _fit(inputs[fit_on], actual[fit_on]).predict(inputs[ahead[chosen]])
+    return found
 
 
 def _columns(names: Sequence[str]) -> list[int]:

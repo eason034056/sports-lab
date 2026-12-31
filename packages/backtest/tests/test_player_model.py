@@ -12,6 +12,7 @@ from backtest.player_model import (
     HISTORY_NAMES,
     MODELS,
     REPORTS,
+    earlier_reports,
     expected_misses,
     long_history,
     predict_players,
@@ -147,7 +148,9 @@ def test_no_result_of_the_predicted_season_reaches_the_fit() -> None:
 
 
 def test_only_the_model_without_reports_ignores_the_injury_report() -> None:
+    # The report of an earlier decision time is in rows of their own.
     rows = league(seed=4)
+    rows += [replace(r, snapshot_point="3h", as_of=r.as_of - timedelta(hours=2)) for r in rows]
     rng = np.random.default_rng(0)
     changed = [
         replace(row, features={**row.features, **{name: rng.normal() for name in REPORTS}})
@@ -167,6 +170,92 @@ def test_only_the_model_without_reports_ignores_the_injury_report() -> None:
             for chosen in (rows, changed)
         )
         assert np.array_equal(before, after) == (name == "history_no_reports")
+
+
+def test_every_report_is_the_one_of_the_decision_time_before() -> None:
+    def at(point: str, report: float) -> object:
+        row = played(10, actual=1.0, minutes=30.0, point=point)
+        return replace(row, features={**row.features, **dict.fromkeys(REPORTS, report)})
+
+    # The order of the rows does not matter.
+    rows = [at("1h", 1.0), at("12h", 12.0), at("3h", 3.0), at("6h", 6.0)]
+    assert earlier_reports(rows).tolist() == [[value] * 10 for value in (3.0, 0.0, 6.0, 12.0)]
+    # A missing decision time is skipped.
+    assert earlier_reports([rows[0], rows[1]]).tolist() == [[12.0] * 10, [0.0] * 10]
+    # Another player of the same game does not lend a report.
+    other = replace(rows[2], player_id=2)
+    assert earlier_reports([rows[0], other]).tolist() == [[0.0] * 10] * 2
+
+
+@pytest.mark.parametrize("name", ["history_earlier_reports", "history_monthly"])
+def test_the_newest_report_reaches_no_prediction(name: str) -> None:
+    rng = np.random.default_rng(0)
+
+    def noisy(row: object) -> object:
+        return replace(row, features={**row.features, **{n: rng.normal() for n in REPORTS}})
+
+    rows = [noisy(row) for row in league(seed=4)]
+    last = [replace(row, snapshot_point="3h", as_of=row.as_of - timedelta(hours=2)) for row in rows]
+    rows += [noisy(row) for row in last]
+    for point, changes in (("1h", False), ("3h", True)):
+        changed = [noisy(row) if row.snapshot_point == point else row for row in rows]
+        before, after = (
+            predict_players(
+                "2023-24",
+                chosen,
+                [r for r in chosen if (r.season, r.snapshot_point) == ("2023-24", "1h")],
+                names=[name],
+            )[name]
+            for chosen in (rows, changed)
+        )
+        assert np.array_equal(before, after) != changes
+
+
+def test_the_monthly_model_learns_from_the_months_before() -> None:
+    # In the new season everyone scores 20 more.
+    rows = [
+        replace(row, actual=row.actual + 20.0 * (row.season == "2023-24")) for row in league(seed=6)
+    ]
+    upcoming = [row for row in rows if row.season == "2023-24"]
+    months = sorted({(row.game_date_et.year, row.game_date_et.month) for row in upcoming})
+    actual = np.array([row.actual for row in upcoming])
+
+    def error(found: np.ndarray, month: tuple[int, int]) -> float:
+        use = [(row.game_date_et.year, row.game_date_et.month) == month for row in upcoming]
+        return float(np.abs(found - actual)[use].mean())
+
+    names = ["history_earlier_reports", "history_monthly"]
+    found = predict_players("2023-24", rows, upcoming, names=names)
+    once, monthly = (found[name] for name in names)
+    first = [(row.game_date_et.year, row.game_date_et.month) == months[0] for row in upcoming]
+    assert np.array_equal(once[first], monthly[first])
+    assert error(monthly, months[-1]) < 0.7 * error(once, months[-1])
+
+
+@pytest.mark.parametrize(("late", "known"), [(0, True), (1, False)])
+def test_the_monthly_model_reads_no_result_that_may_still_be_open(late: int, known: bool) -> None:
+    # The last games of May are on the 30th, or on the 31st when everything is a day later.
+    rows = [
+        replace(row, game_date_et=row.game_date_et + timedelta(days=late)) for row in league(seed=7)
+    ]
+    last = date(2023, 5, 30 + late)
+    assert last in {row.game_date_et for row in rows}
+    changed = [
+        replace(row, actual=row.actual + 50.0)
+        if row.game_date_et == last and row.player_id < 30
+        else row
+        for row in rows
+    ]
+    # Only the fit can carry these results to the other players.
+    others = [row for row in rows if row.season == "2023-24" and row.player_id >= 30]
+    before, after = (
+        predict_players("2023-24", chosen, others, names=["history_monthly"])["history_monthly"]
+        for chosen in (rows, changed)
+    )
+    month = np.array([row.game_date_et.month for row in others])
+    assert np.array_equal(before[month < 6], after[month < 6])
+    assert np.array_equal(before[month == 6], after[month == 6]) != known
+    assert not np.array_equal(before[month == 7], after[month == 7])
 
 
 def test_a_product_has_no_expected_misses() -> None:
