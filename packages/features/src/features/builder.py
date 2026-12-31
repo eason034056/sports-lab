@@ -67,6 +67,7 @@ from typing import Any
 
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from ingest.injury_parse import select_injury_report_as_of
+from ingest.injury_reports import latest_public
 
 from features.contract import (
     FEATURE_NAMES,
@@ -320,7 +321,7 @@ def build_roster_features(
     * a prior game also needs ``tip_utc`` before the target tip and a
       different ``game_id``
     * the injury report comes from ``select_injury_report_as_of``, so
-      ``published_at_et <= as_of``
+      it was public at ``as_of``
 
     The target game itself must already be visible. ``snapshot_point`` is
     one of ``12h``, ``6h``, ``3h``, or ``1h``. ``markets`` defaults to all
@@ -1299,8 +1300,9 @@ class _Archive:
 def _report_as_of(
     reports: Sequence[Mapping[str, Any]], as_of: datetime
 ) -> Mapping[str, Any] | None:
+    until = latest_public(as_of)
     eligible = [
-        row for row in reports if row.get("_published_at_et", _utc(row["published_at_et"])) <= as_of
+        row for row in reports if row.get("_published_at_et", _utc(row["published_at_et"])) <= until
     ]
     if not eligible:
         return None
