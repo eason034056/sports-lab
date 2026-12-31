@@ -9,11 +9,10 @@ Each official URL is requested at most once per run. A snapshot walks
 ``candidate_slots`` from newest to oldest. A 403 or 404 is remembered, so
 a later snapshot does not probe that file again. A URL already parsed in
 this run, or already stored in ``injury_reports`` with ``parse_status``
-``ok`` or ``empty_valid`` and ``published_at_et`` at or before the
-snapshot, is reused with no second fetch and no change to
-``published_at_et``. That includes a resume, when the in-memory map starts
-empty and the earlier snapshot is already in the checkpoint. Snapshots run
-oldest target first, so the stored publication time stays on the earlier
+``ok`` or ``empty_valid`` and public at the snapshot, is reused with no
+second fetch and no change to ``published_at_et``. That includes a resume, when the
+in-memory map starts empty and the earlier snapshot is already in the
+checkpoint. Snapshots run oldest target first, so the stored publication time stays on the earlier
 slot when the fall-back hour repeats an Eastern clock time. Postgres upserts
 ``injury_reports`` on ``url`` and replaces ``injury_report_rows`` for that
 report, so a second run does not insert a duplicate. A checkpoint outside
@@ -58,6 +57,8 @@ from ingest.injury_reports import (
     candidate_slots,
     fetch_injury_report,
     injury_report_url,
+    latest_public,
+    public_from,
 )
 from ingest.schedule import path_inside_repository, season_label
 
@@ -66,7 +67,8 @@ SNAPSHOT_POINTS: tuple[str, ...] = ("12h", "6h", "3h", "1h")
 POINT_HOURS: dict[str, int] = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
 MATCH_TARGET = Fraction(99, 100)
 TOP_UNMATCHED = 20
-CHECKPOINT_VERSION = 1
+# 1: a point could use a report before it was public
+CHECKPOINT_VERSION = 2
 DEFAULT_REPORT_PATH = Path("/workspace/reports/spo-186-injury-backfill-report.json")
 DEFAULT_CHECKPOINT_PATH = Path("/workspace/reports/spo-186-injury-backfill-checkpoint.json")
 _READY = frozenset({"ok", "empty_valid"})
@@ -615,7 +617,7 @@ def _fetch_one_url(
     probe = _OneSlotClient(client, url)
     try:
         fetched = fetch_injury_report(
-            slot,
+            public_from(slot),
             client=probe,
             s3_client=s3_client,
             bucket=bucket,
@@ -728,8 +730,8 @@ def _commit(conn: Any, enabled: bool) -> None:
 def _stored_attempt(conn: Any, url: str, target: datetime) -> _Attempt | None:
     """Return the ready report already stored for ``url``, when it still applies.
 
-    ``parse_status`` must be ``ok`` or ``empty_valid``, and ``published_at_et``
-    must be at or before ``target``. A resume can then reuse that row: the
+    ``parse_status`` must be ``ok`` or ``empty_valid``, and the report must
+    be public at ``target``. A resume can then reuse that row: the
     in-memory map starts empty, and the earlier snapshot is already
     checkpointed, so this lookup is what stops a second fetch from moving
     ``published_at_et`` later. ``None`` means the URL is not reusable.
@@ -744,7 +746,7 @@ def _stored_attempt(conn: Any, url: str, target: datetime) -> _Attempt | None:
               AND parse_status = ANY(%(ready)s)
               AND published_at_et <= %(target)s
             """,
-            {"url": url, "ready": sorted(_READY), "target": target},
+            {"url": url, "ready": sorted(_READY), "target": latest_public(target)},
         ).fetchone()
         if row is None:
             return None
@@ -786,11 +788,10 @@ def _resolve_target(
     The walk is newest slot first, which is the order ``candidate_slots``
     already returns. A URL in ``archived`` is a PDF this run already parsed.
     It is returned immediately, and ``fetch_injury_report`` is not called.
-    A URL already stored ready, with ``published_at_et`` at or before
-    ``target``, is loaded into ``archived`` and reused the same way. That
-    lookup happens before ``missing_urls``: a 404 at an earlier snapshot
-    must not hide a row whose publication time is still at or before a
-    later snapshot. A URL in ``missing_urls`` was a 403 or 404 and is not
+    A URL already stored ready and public at ``target`` is loaded into
+    ``archived`` and reused the same way. That lookup happens
+    before ``missing_urls``: a 404 at an earlier snapshot must not hide a
+    row that is public at a later snapshot. A URL in ``missing_urls`` was a 403 or 404 and is not
     requested again. The bool is true when this call wrote to the database.
     A failed URL is left out of both caches so a later snapshot can retry it.
     """
@@ -859,7 +860,7 @@ def run_backfill(
     snapshot is resolved by walking ``candidate_slots``. A new URL is fetched
     with ``fetch_injury_report`` and parsed with ``parse_archived_injury_report``.
     Needs are oldest target first. A URL already parsed in this run, or
-    already stored ready with ``published_at_et`` at or before the snapshot,
+    already stored ready and public at the snapshot,
     is reused without another request, which leaves ``published_at_et`` on
     the earlier slot. Each snapshot's database work sits in savepoint
     ``injury_backfill_point``. A Postgres error rolls that savepoint back,

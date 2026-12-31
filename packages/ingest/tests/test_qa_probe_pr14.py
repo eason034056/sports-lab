@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 from ingest.injury_parse import select_injury_report_as_of
-from ingest.injury_reports import injury_report_url
+from ingest.injury_reports import candidate_slots, injury_report_url
 from injury_pdf import PdfRow, build_injury_pdf
 from test_injury_backfill import (
     TIP_2021,
@@ -93,7 +93,7 @@ def test_shared_pdf_is_requested_once_across_snapshot_horizons(
     tip_b = TIP_2021 + timedelta(minutes=30)
     _insert_game(conn, 1, "2020-21", tip_a)
     _insert_game(conn, 2, "2020-21", tip_b)
-    shared = injury_report_url(tip_a - timedelta(hours=12))
+    shared = injury_report_url(candidate_slots(tip_a - timedelta(hours=12))[0])
     report_path, checkpoint_path = _paths(tmp_path)
     clock = _Clock()
 
@@ -167,7 +167,7 @@ def test_fetch_database_error_rolls_back_and_continues(conn: object, tmp_path: P
     _seed_roster(conn)
     _insert_game(conn, 1, "2020-21", TIP_2021)
     _insert_game(conn, 2, "2020-21", TIP_2021)
-    first = injury_report_url(TIP_2021 - timedelta(hours=12))
+    first = injury_report_url(candidate_slots(TIP_2021 - timedelta(hours=12))[0])
     report_path, checkpoint_path = _paths(tmp_path)
     clock = _Clock()
     fault = _SqlFault(conn, "INSERT INTO injury_reports")
@@ -206,7 +206,7 @@ def test_parse_database_error_rolls_back_to_savepoint(conn: object, tmp_path: Pa
     """A parse error undoes that snapshot and still stores later rows."""
     _seed_roster(conn)
     _insert_game(conn, 1, "2020-21", TIP_2021)
-    failed_url = injury_report_url(TIP_2021 - timedelta(hours=12))
+    failed_url = injury_report_url(candidate_slots(TIP_2021 - timedelta(hours=12))[0])
     report_path, checkpoint_path = _paths(tmp_path)
     clock = _Clock()
     fault = _SqlFault(conn, "DELETE FROM injury_report_rows")
@@ -352,3 +352,34 @@ def test_later_fallback_reuses_row_after_earlier_404(conn: object, tmp_path: Pat
     assert late.report_id == report_id
     assert late.url == shared
     assert late.published_at.astimezone(UTC) == FALLBACK_LATE
+
+
+def test_a_shared_name_is_not_reused_before_its_report_was_public(
+    conn: object, tmp_path: Path
+) -> None:
+    """The row of 06:00 UTC was public at 06:31, so a 06:20 snapshot does not get it."""
+    _seed_roster(conn)
+    target = FALLBACK_LATE + timedelta(minutes=20)
+    _insert_game(conn, 1, "2021-22", target + timedelta(hours=1))
+    shared = injury_report_url(FALLBACK_LATE)
+    assert injury_report_url(candidate_slots(target)[0]) == shared
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO injury_reports (url, published_at_et, sha256, s3_key, parse_status)
+        VALUES (%s, %s, 'stored-sha', 'stored.pdf', 'ok')
+        """,
+        (shared, FALLBACK_LATE),
+    )
+    report_path, checkpoint_path = _paths(tmp_path)
+    clock = _Clock()
+    _run(
+        conn,
+        clock,
+        lambda _request: httpx.Response(404),
+        report_path,
+        checkpoint_path,
+        seasons=["2021-22"],
+    )
+    payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    outcomes = {item["snapshot_point"]: item["outcome"] for item in payload["completed"]}
+    assert outcomes["1h"] == "missing"

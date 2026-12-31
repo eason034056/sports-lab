@@ -11,7 +11,8 @@ and reason in memory. The table has no game column, so the write stores
 BDL player. ``injury_unmatched_metrics`` is the unmatched count and rate.
 
 ``select_injury_report_as_of`` returns the row with the greatest
-``published_at_et`` that is still at or before ``T``. ``published_at_et`` is
+``published_at_et`` whose report was public at ``T``. Before 2025-12-22 that
+is later than ``published_at_et``. ``published_at_et`` is
 a ``timestamptz``, so the comparison is the absolute instant. Eastern wall
 times, including the spring-forward gap and the repeated fall-back hour, are
 converted to that instant first. Two rows with the same instant use the
@@ -34,6 +35,7 @@ from typing import Any
 from pdfminer.high_level import extract_pages
 from pdfminer.layout import LAParams, LTChar, LTComponent
 
+from ingest.injury_reports import latest_public
 from ingest.schedule import path_inside_repository
 
 _SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
@@ -746,7 +748,9 @@ def parse_injury_pdf(pdf: bytes) -> tuple[ParsedInjuryRow, ...]:
 
 
 def select_injury_report_as_of(conn: Any, target: datetime) -> SelectedInjuryReport | None:
-    """Return the latest report whose ``published_at_et`` is at or before ``target``.
+    """Return the latest report that was public at ``target``.
+
+    That is the greatest ``published_at_et`` at or before ``latest_public(target)``.
 
     ``target`` may be Eastern or UTC. Both are turned into one UTC instant
     before the comparison, so noon in January (UTC-5) and noon in July
@@ -756,7 +760,6 @@ def select_injury_report_as_of(conn: Any, target: datetime) -> SelectedInjuryRep
     higher ``report_id``, including when that row's ``parse_status`` is
     ``failed``.
     """
-    target_utc = _as_utc(target)
     row = conn.execute(
         """
         SELECT report_id, url, published_at_et, sha256, s3_key, parse_status
@@ -765,7 +768,7 @@ def select_injury_report_as_of(conn: Any, target: datetime) -> SelectedInjuryRep
         ORDER BY published_at_et DESC, report_id DESC
         LIMIT 1
         """,
-        {"target": target_utc},
+        {"target": latest_public(target)},
     ).fetchone()
     if row is None:
         return None

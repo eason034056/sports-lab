@@ -8,8 +8,11 @@ Starting ``2025-12-22 09:00`` Eastern the name is
 every 15 minutes. ``HH`` is the Eastern hour on a 12-hour clock, from 01 to
 12. ``MM`` is the minute.
 
-Given a timestamp ``T``, this module requests only the slot at or before
-``T``. A 403 or 404 means that slot was not published. The walk then steps
+Before that change a report was made 30 minutes after the time in its name, and
+``latest_public`` accounts for it.
+
+Given a timestamp ``T``, this module requests only the newest slot that was
+public at ``T``. A 403 or 404 means that slot was not published. The walk then steps
 backward in UTC, up to 24 hours, and formats each instant in
 ``America/New_York``. Stepping in UTC keeps the spring-forward gap from
 raising and keeps the repeated fall-back hour from requesting the same URL
@@ -48,6 +51,14 @@ FILENAME_TRANSITION = datetime(2025, 12, 22, 9, 0, tzinfo=ET)
 SLOT_MINUTES = 15
 SLOT = timedelta(minutes=SLOT_MINUTES)
 LEGACY_SLOT = timedelta(hours=1)
+# A file name since the first time of a pair is public that long after its time, newest pair first.
+# Before FILENAME_TRANSITION a file was made 30 minutes after the time in its name, and 45 minutes
+# after it in the last three days. It was on the site less than a minute after it was made.
+PUBLIC_DELAYS = (
+    (FILENAME_TRANSITION.astimezone(UTC), timedelta(0)),
+    (datetime(2025, 12, 19, 16, 0, tzinfo=ET).astimezone(UTC), timedelta(minutes=46)),
+    (datetime.min.replace(tzinfo=UTC), timedelta(minutes=31)),
+)
 LOOKBACK = timedelta(hours=24)
 MIN_REQUEST_INTERVAL = 1.0
 ARCHIVED_PARSE_STATUS = "ok"
@@ -104,6 +115,26 @@ def _as_et(instant: datetime) -> datetime:
 def _uses_current_filename(et: datetime) -> bool:
     """True when ``et`` is at or after the underscored-minute filename cutoff."""
     return et >= FILENAME_TRANSITION
+
+
+def latest_public(target: datetime) -> datetime:
+    """Return the latest ``published_at_et`` whose report was public at ``target``.
+
+    ``published_at_et`` is the time in the file name. ``PUBLIC_DELAYS`` says how long
+    after it a report was public.
+    """
+    latest = _as_utc(target)
+    for since, delay in PUBLIC_DELAYS:
+        if _as_utc(target) - delay >= since:
+            return min(latest, _as_utc(target) - delay)
+        latest = since - timedelta(microseconds=1)
+    raise ValueError("target is out of range")
+
+
+def public_from(slot: datetime) -> datetime:
+    """Return the first time at which the report named after ``slot`` was public."""
+    utc = _as_utc(slot)
+    return utc + next(delay for since, delay in PUBLIC_DELAYS if utc >= since)
 
 
 def _clock_label(et: datetime) -> str:
@@ -175,15 +206,15 @@ def _previous_slot(cursor: datetime) -> datetime:
 
 
 def candidate_slots(target: datetime) -> list[datetime]:
-    """Return UTC instants from ``target`` back through 24 hours, newest first.
+    """Return UTC instants of reports public at ``target``, newest first, over 24 hours.
 
-    The first instant is ``target`` floored to the slot width for that
-    Eastern date. Each later instant is the previous published slot. A URL
+    The first instant is ``latest_public(target)`` floored to the slot width
+    for that Eastern date. Each later instant is the previous published slot. A URL
     that was already produced (the repeated Eastern hour after a fall-back)
     is left out, so the same file is not requested twice. Nothing older than
     24 hours is included.
     """
-    start = _floor_slot(_as_utc(target))
+    start = _floor_slot(latest_public(target))
     earliest = start - LOOKBACK
     slots: list[datetime] = []
     seen: set[str] = set()
