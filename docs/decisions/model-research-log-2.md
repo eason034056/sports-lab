@@ -167,3 +167,7 @@ Written before any number of this round was seen. Only 2023-24 is used, with dat
 - **Rule for registration.** All of these on the group `all`, unless another group is named: a lead over E10 of at least 2 errors in blocks, at least 1 error in forward, and above zero in mixed; a lead over E10 above zero in blocks with a clean injury clock; and weights with the expected sign, fitted on all of 2023-24. That is `own_gap` above zero, and for `points`, `gap` above zero and `points_gap` below zero.
 - If both qualify, we register both. We do not register their combination in this round.
 - **If nothing qualifies,** we may test other ideas in 2023-24 under the same rule. Every try goes into this log.
+
+## Where the log goes on
+
+The result of the diagnosis of round 4 and everything after it are in `model-research-log-3.md`, because of the same limit of 20 KB. The rule "add entries only" holds for all parts.

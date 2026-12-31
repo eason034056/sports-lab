@@ -38,7 +38,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
-from backtest.diagnosis import diagnose
+from backtest.diagnosis import Fit, diagnose
 from backtest.edge import (
     Estimate,
     KnownOver,
@@ -56,7 +56,7 @@ from backtest.pass_marks import Score, choose, passes, score_experiment
 from backtest.player_model import expected_misses, predict_players
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
 from backtest.roi import QuoteKey
-from backtest.signals import Scales, TermModel, fit_terms, gap, lookup
+from backtest.signals import TermModel, fit_terms, lookup
 from db.constants import MARKETS
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import require_market
@@ -67,13 +67,13 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 # True once the experiments of the current round are in ``model-research-log-2.md``. E10 and
-# E11, below, are scored. A trial of round 4 asks in 2023-24 what the lead of E10 needs.
+# E11, below, are scored. A trial of round 4 tests in 2023-24 what to register next.
 REGISTERED = False
 # The player model of each experiment, from the simplest to the most complex.
 EXPERIMENTS = {"E10": "history", "E11": "both"}
 SCORED = ("history", "history_by_minute")
 DIAGNOSED = ("history", "history_no_reports")
-WITH_POINTS = ("pts", "pr", "pa", "pra")
+LEADS = {"lead": "history", "lead_over_old": "old", "lead_over_no_reports": "no_reports"}
 DRAW = 1
 
 
@@ -126,27 +126,26 @@ def main(
 
 
 def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
-    """Ask on held-out dates of one season what the lead of E10 needs and what adds to it.
+    """Compare the candidates of round 4 on held-out dates of one season.
 
     ``old`` is the current player model and ``history`` is E10. ``no_reports`` is E10
-    without the injury report. ``own_spread`` divides the gap of E10 by the expected miss
-    of that player and game. ``points`` has a second weight for markets with points.
+    without the injury report. The other two divide the gap by the expected miss of that
+    player and game: ``own_spread`` for E10 and ``clean_own_spread`` for ``no_reports``.
     """
     [props] = found.values()
-    history, misses = others["history"], others["expected_miss"]
-    own_gap = {prop.key: (history[prop.key] - prop.line) / misses[prop.key] for prop in props}
+
+    def own_spread(name: str) -> Fit:
+        predictions, misses = others[name], others[f"{name}_miss"]
+        own_gap = {p.key: (predictions[p.key] - p.line) / misses[p.key] for p in props}
+        fit = partial(fit_terms, terms={"own_gap": lookup(own_gap)})
+        return partial(_fit_other, predictions, fit=fit)
+
     recipes = {
         "old": partial(_fit_other, {prop.key: prop.prediction for prop in props}),
-        "history": partial(_fit_other, history),
+        "history": partial(_fit_other, others["history"]),
         "no_reports": partial(_fit_other, others["history_no_reports"]),
-        "own_spread": partial(
-            _fit_other, history, fit=partial(fit_terms, terms={"own_gap": lookup(own_gap)})
-        ),
-        "points": partial(
-            _fit_other,
-            history,
-            fit=partial(fit_terms, terms={"gap": gap, "points_gap": points_gap}),
-        ),
+        "own_spread": own_spread("history"),
+        "clean_own_spread": own_spread("history_no_reports"),
     }
     for name, fit in recipes.items():
         fitted = fit(props)
@@ -159,12 +158,7 @@ def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
         )
         for term, weight in weights.items():
             yield f"weight recipe={name} term={term} weight={weight:+.4f}"
-    yield from diagnose(props, recipes, leads={"lead": "history", "lead_over_old": "old"})
-
-
-def points_gap(props: Sequence[PricedProp], scales: Scales) -> np.ndarray:
-    """Return the gap in the markets that count points, and 0 in the others."""
-    return gap(props, scales) * np.array([prop.market in WITH_POINTS for prop in props])
+    yield from diagnose(props, recipes, leads=LEADS)
 
 
 class _OtherPrediction:
@@ -336,7 +330,10 @@ def _add_market(
             names = SCORED if REGISTERED else DIAGNOSED
             values = predict_players(season, prepared.rows, lined, names=names)
             if not REGISTERED:
-                values["expected_miss"] = expected_misses(season, prepared.rows, lined)
+                for name in DIAGNOSED:
+                    values[f"{name}_miss"] = expected_misses(
+                        season, prepared.rows, lined, name=name
+                    )
             for name, found_values in values.items():
                 others.setdefault(name, {}).update(zip(keys, found_values.tolist(), strict=True))
         yield (
