@@ -1,7 +1,7 @@
 """Try or score the experiments of the current round on prepared data.
 
 The experiments, their inputs, and the decision rules are registered in the newest file
-``docs/decisions/model-research-log-<n>.md`` before this runs. The pass marks are those of
+``docs/decisions/model-research-log-<n>.md`` before a score. The pass marks are those of
 ``docs/decisions/model-experiments-2026-27.md``. Run
 ``python -m dispatcher.run_experiments --data-id <id>`` with one of these.
 

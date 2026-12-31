@@ -4,11 +4,11 @@ This goes on from `model-research-log-3.md`. The same rules hold: every experime
 
 ## Round 5: plan of the diagnosis (2026-12-31)
 
-Written before any number of this round was seen. Only 2023-24 is used, with data `exp-20261229` and all ten markets. The base is E10. The three ways to hold out dates are those of the earlier rounds.
+Written before any number of this round was seen. Only props and results of 2023-24 are judged, with data `exp-20261229` and all ten markets. The trees learn from the seasons before, as always. The base is E10. The three ways to hold out dates are those of the earlier rounds.
 
 ### Why
 
-In 2024-25 the lead of E10 went away without the injury report. The stored time of a report is 30 minutes too early before 2025-12-22. So we do not know if the lead came from real news or from reports of the future. A recipe for the exam must read the news without this doubt, or not at all.
+The stored time of an injury report is 30 minutes too early before 2025-12-22. E10 reads these reports, and in 2024-25 its lead went away without them. So we do not know if the lead came from real news or from reports of the future. A recipe for the exam must read the news without this doubt, or not at all.
 
 ### Two player models
 
@@ -28,8 +28,10 @@ All on the group `all`, unless another group is named. The weights are fitted on
 
 - **`history_earlier_reports`** is registered as E15 when its lead over the old model is at least 2 errors in blocks, at least 1 error in forward, and above zero in mixed; at least 2 errors in blocks on props without a clean clock (`clock:late`); when its lead over `history_no_reports` is above zero in blocks and in forward; and when its weight is above zero.
 - **`history_monthly`** is registered as E16 when its lead over `history_earlier_reports` is at least 2 errors in blocks, at least 1 error in forward, and above zero in mixed; above zero in blocks with a clean injury clock; when its lead over the old model is at least 2 errors in blocks and at least 1 in forward; when its lead over `history_no_reports` is above zero in blocks and in forward; and when its weight is above zero. It can be registered without E15.
-- **If the lead of `history_earlier_reports` over `history_no_reports` is not above zero in blocks or in forward,** we write that old news does not help in 2023-24 by itself. This does not stop E16, which has its own rule. After this round we do not test another model on the injury report before the stored times are corrected. That needs new data, which the user must prepare.
-- **If nothing qualifies,** we may test other ideas in 2023-24 under the same kind of rule. Every try goes into this log.
+- **If the lead of `history_earlier_reports` over `history_no_reports` is not above zero in blocks or in forward,** we write that old news does not help in 2023-24 by itself. This does not stop E16, which has its own rule.
+- **No other model with the injury report,** whatever the result, before the stored times are corrected. That needs new data, which the user must prepare. This holds from now on.
+- **If one or both qualify,** nothing more is tested before the score of this round.
+- **If none qualifies,** we may test other ideas in 2023-24. Each one needs its own written rule, merged before its run, with marks that are not lower than those above. Every try goes into this log.
 
 ### Warnings
 

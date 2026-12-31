@@ -106,7 +106,7 @@ def predict_players(
     """Return the prediction of each named model for ``upcoming``, a part of ``rows``.
 
     The models are fitted on the seasons before ``season``. A monthly one also learns from
-    the months of ``season`` before the one of the upcoming row. The history of an
+    ``season``, up to two days before the month of the upcoming row starts. The history of an
     upcoming row also holds the earlier games of its own season.
     """
     past, ahead = _places(season, rows, upcoming)
