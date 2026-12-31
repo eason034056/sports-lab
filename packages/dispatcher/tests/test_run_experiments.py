@@ -152,8 +152,16 @@ def test_every_decision_needs_level_two(monkeypatch: pytest.MonkeyPatch) -> None
     assert {(row["result"], row["exam"]) for row in decisions.values()} == {("drop", "no")}
 
 
-def test_no_result_of_the_second_season_reaches_the_fit() -> None:
+def test_no_result_of_the_second_season_reaches_the_fit(monkeypatch: pytest.MonkeyPatch) -> None:
     found, others = tired_seasons()
+    for name in ("fit_price_only", "fit_terms"):
+        real_fit = getattr(run_experiments, name)
+
+        def fit(props: Any, *rest: Any, real_fit: Any = real_fit, **named: Any) -> Any:
+            assert {prop.season for prop in props} == {"2023-24"}
+            return real_fit(props, *rest, **named)
+
+        monkeypatch.setattr(run_experiments, name, fit)
     flipped = {
         **found,
         "2024-25": [replace(p, actual=2 * p.line - p.actual) for p in found["2024-25"]],
