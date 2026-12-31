@@ -358,6 +358,7 @@ def test_a_shared_name_is_not_reused_before_its_report_was_public(
     conn: object, tmp_path: Path
 ) -> None:
     """The row of 06:00 UTC was public at 06:31, so a 06:20 snapshot does not get it."""
+    _seed_roster(conn)
     target = FALLBACK_LATE + timedelta(minutes=20)
     _insert_game(conn, 1, "2021-22", target + timedelta(hours=1))
     shared = injury_report_url(FALLBACK_LATE)
