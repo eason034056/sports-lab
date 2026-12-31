@@ -146,6 +146,11 @@ def test_a_weight_below_zero_never_stands() -> None:
     assert the(out, "decision") == {"experiment": "E10", "result": "falls"}
 
 
+def test_level_three_is_not_needed_to_stand(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 2})
+    assert the(scored(*tired_seasons()), "decision")["result"] == "stands"
+
+
 def test_level_two_is_needed_to_stand(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 3})
     assert the(scored(*tired_seasons()), "decision")["result"] == "falls"

@@ -14,7 +14,7 @@ Written before any number from the new data was seen, and before the new data wa
 
 ### What is measured
 
-- **E10 only,** the model `history`, with the same inputs, trees, settings, and price fit as before. Nothing is tuned. The code of the model has not changed since the score of round 5 at `e316420`, apart from a comment. Only the data is new: `exp-20261231-injury2`, built by the code of commit `ee0277a`, all ten markets. It has the correct report times, and also reports that were not stored before. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors.
+- **E10 only,** the model `history`, with the same inputs, trees, settings, and price fit as before. Nothing is tuned. The code of the model has not changed since the score of round 5 at `e316420`, apart from a comment. Only the data is new: `exp-20261231-injury2`, built by the code of commit `ee0277a`, all ten markets. It has the correct report times, and also reports that were not stored before. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors. The trial, the score, and the second run use one commit of `dev`, which is written here with the result.
 - **"The current model"** is the old player model, trained again on the same new data. So both sides read only public reports.
 - **Printed next to it:** the old model, E12, and E15 on the new data, and the lead of E10 over E12 and E15. They are information. They change no decision, and a dropped experiment stays dropped, also if its new numbers look better.
 - **The name of the data.** A first try, `exp-20261231-injury`, was started before all missing reports were stored. It is not used, and no number of it was seen.
@@ -22,7 +22,11 @@ Written before any number from the new data was seen, and before the new data wa
 
 ### Checks before the score
 
-1. The backfill of the reports ended before the task that built the data started. Its output shows `errors 0`, and `failed 0` for every season. An exit code of 0 is not enough. A report that does not exist on the NBA site counts as `missing`, not as `failed`, and is accepted: then an older one is used. The number of props cannot show a failed report.
+1. The old reports are complete.
+   - The backfill ended before the task that built the data started. Its output has one line for each season from 2020-21 to 2025-26, each with `failed 0`, and `errors 0` at the end. An exit code of 0 is not enough.
+   - That does not show a refused download. The NBA site answers 403 for a file that does not exist, and we cannot tell this from a refusal. Then the backfill takes an older report without an error. The number of props does not show it either.
+   - So a query that only reads the database lists, for each decision point of the seasons 2020-21 to 2024-25, every newer report that was public and is not stored. We ask the NBA site for these files again: all of them for 2023-24 and 2024-25, and 40 drawn with seed 1 for each earlier season, or all if there are fewer. **None of them may exist.** If one does, the check fails.
+   - The query also counts decision points whose report could not be parsed. If these are more than 1% in 2023-24 or in 2024-25, the check fails.
 2. The data names commit `ee0277a` in all ten markets.
 3. The trial prints the number of props for each market and season. The old data had 457,413 in 2024-25, added over the ten markets. If the new sum is more than 1% away, or any market in either season is more than 2% away from its number in run 52936610120, the score does not run until we know why. This check uses no result.
 4. On made-up results, with seed 1 as before, E10 must not pass level 1. If it passes, the score does not run until a test has found the error. We do not draw again.
@@ -32,7 +36,7 @@ If check 1 or 2 fails, or check 3 finds a fault in the data, the score does not 
 ### Decision
 
 - **E10 stands** when it passes levels 1 and 2, its weight is above zero, and it passes every self-check of `model-research-rounds.md`. Then it stays the base, and the doubt about reports of the future ends.
-- **While a result that is too good is not explained,** E10 neither stands nor falls. Until then there is no new round and no request for an exam. If a test finds a leak, E10 falls.
+- **While a result that is too good is not explained,** an E10 that passes the levels with a weight above zero neither stands nor falls. Until then there is no new round and no request for an exam. If a test finds a leak, E10 falls. An E10 that fails a level or the weight falls at once.
 - **E10 falls** in every other case. Then we withdraw the claim that it beats the price and the old model. No kept recipe is left, and the old player model is what a new recipe must beat.
 - **The printed word** `stands` or `falls` looks only at the levels and the weight. It is not final before the self-checks.
 - **The clean injury clock.** Level 1 still asks for a gain above zero on props with a decision time in the second half of the hour. In the new data these props have no special meaning. We keep the condition, because that is the harder way to pass.
@@ -50,7 +54,7 @@ If check 1 or 2 fails, or check 3 finds a fault in the data, the score does not 
 ### The mock exam
 
 - E10 meets the conditions when it stands.
-- In round 4 we wrote that E10 is not recommended for the exam if E12 fails, because of the doubt about the report times. The corrected data removes that reason, so this measurement decides instead.
+- In round 4 we registered that E10 is not recommended for the exam if E12 fails, and E12 failed. That entry gave no reason. We read it as a result of the doubt about the report times, which the corrected data removes. So this rule replaces it, openly, and it is the easier of two readings. The agent will say this when it recommends the exam. The user decides.
 - The agent recommends the mock exam only when E10 also passes level 3. If it passes only levels 1 and 2, the agent gives the calculated chance to pass, in the way of round 4, and does not recommend it. The user decides in both cases.
 
 ### Injury reports in new recipes
