@@ -93,6 +93,6 @@ All numbers are from held-out dates of 2023-24, except the weights. Run 52919233
 
 These change no keep rule and no exam rule.
 
-- **If E15 fails level 2,** the injury report ends as an input of new recipes. E10 stays only as the base that they are compared with.
-- **The long history** may stay as an input of a new recipe in that case. But the reason that the recipe is registered for must be another one.
-- **If a point under "What else must be true" is false,** we write that this reason is not supported. If the lead over E12 is more than 2.5 errors, we write that old news is supported in 2024-25.
+- **If E15 fails level 2,** the injury report ends as an input of new recipes, until its stored times are corrected. E10 stays only as the base that they are compared with.
+- **The long history** may stay as an input of a new recipe in that case. But the reason that the recipe is registered for must be another one. The other way in the registration stays open too: to test the reason itself in 2023-24.
+- **"What else must be true".** If point 1 or 2 is false, we write that the long history is not supported as a reason. Point 3 is about old news only. If the lead over E12 is more than 2.5 errors, we write that old news is supported in 2024-25.

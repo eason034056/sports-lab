@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from backtest.edge import Estimate, prop_key
+from backtest.edge import Estimate, KnownOver, fit_price_only, gain_over, prop_key
 from backtest.prepared import load_prepared, save_prepared
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from dispatcher import prepare_data, run_experiments
@@ -62,7 +62,7 @@ def tired_seasons(
                     key=key,
                     market=market,
                     season=name,
-                    clean_injury_clock=point in ("3h", "1h"),
+                    clean_injury_clock=game // 40 % 2 == 0,
                 )
             )
             tired = prop.line - 6 * prop.features["is_b2b"]
@@ -94,6 +94,34 @@ def test_a_model_that_beats_all_others_is_kept() -> None:
     references = {row["model"]: float(row["lead"]) for row in printed(out, "reference")}
     assert list(references) == ["old", E10, E12]
     assert references["old"] == 0.0 < references[E12] < references[E10] < float(score["lead"])
+
+
+def test_every_number_is_about_the_named_models_and_props() -> None:
+    found, others = tired_seasons()
+    out = scored(found, others)
+    first, second = found.values()
+    recipes = run_experiments.recipes_for([*first, *second], others, (E10, E12, E15))
+    over = {n: KnownOver(second, fit(first).probability_over(second)) for n, fit in recipes.items()}
+    over["price"] = KnownOver(second, fit_price_only(first).probability_over(second))
+    clean = [prop for prop in second if prop.clean_injury_clock]
+    reb = [prop for prop in second if prop.market == "reb"]
+    score, market = the(out, "score"), the(out, "market", market="reb")
+    for row, name, base, props in (
+        (score, "gain", "price", second),
+        (score, "clean_gain", "price", clean),
+        (score, "lead", "old", second),
+        (score, "clean_lead", "old", clean),
+        (score, "lead_over_e10", E10, second),
+        (score, "lead_over_e12", E12, second),
+        (market, "gain", "price", reb),
+        (market, "lead", "old", reb),
+        (market, "lead_over_e10", E10, reb),
+        (market, "lead_over_e12", E12, reb),
+    ):
+        expected = gain_over(over[E15], over[base], props)
+        assert row[name] == f"{expected.value:+.6f}", name
+        assert row[f"{name}_error"] == f"{expected.error:.6f}", name
+        assert row[f"{name}_n"] == str(expected.n), name
 
 
 def test_a_model_that_is_as_good_as_the_base_only_meets_the_exam_conditions() -> None:
