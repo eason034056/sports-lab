@@ -135,3 +135,35 @@ As written before the score, this shows that a long history helps. It does not s
 - **The cost of waiting.** Each new round scores 2024-25 again, so the best recipe looks a little better by luck each time.
 - **First step of round 4.** Inside 2023-24, compare E10 with the same recipe without any injury input. This shows how much of the lead needs them.
 - **No one bets.** Level 3 failed, and no exam has run.
+
+### Additions to the result of round 3 (2026-12-31)
+
+- **Errors.** If the true error is 20% larger, the gain of E10 is at 2.2 errors and its lead at 2.3. Then E10 would fail levels 1 and 2.
+- **The drop with a clean clock may be noise.** The clean lead inside 2023-24 already had an error of 0.000166, and the score run printed none.
+- **More that speaks against a leak.** Inside 2023-24 most of the lead stayed with a clean clock: +0.000327 against +0.000467 on the other props in blocks, and +0.000365 against +0.000496 in forward.
+- **Markets.** The three largest gains are in `blk`, `stl`, and `ast`. "Few events per game" does not describe `ast` well, and `fg3m` has a smaller gain. So the result does not support that explanation.
+
+## Round 4: plan of the diagnosis (2026-12-31)
+
+Written before any number of this round was seen. Only 2023-24 is used, with data `exp-20261229` and all ten markets. The base is E10. The three ways to hold out dates are those of the earlier rounds.
+
+### Question 1: does the lead of E10 need the injury report?
+
+- **`no_reports`** is E10 without the ten inputs from the injury report. A report from the future cannot help it.
+- **The answer is "no leak needed"** when, in blocks, its lead over the old model is at least 2 errors on all props and at least 2 errors on the props without a clean injury clock (`clock:late`).
+- **Every other result is not clear.** The report also holds real, public news. So a smaller lead does not prove a leak.
+- This is a test inside 2023-24. It does not explain why the clean lead was small in 2024-25.
+- **If the answer is "no leak needed",** we register `no_reports` as E12 and score it once on 2024-25 against the old model, with levels 1, 2, and 3. If it passes levels 1 and 2 with a weight above zero, it replaces E10 as the recipe for a mock exam, because it cannot hold this leak. This does not count as "kept something" for the stop rule, unless it also leads E10 by more than 2.5 errors.
+
+### Question 2: does one of these add to E10?
+
+| Name | The change | Why the bookmakers would be wrong, or why we lose something today |
+|---|---|---|
+| `own_spread` | The gap between prediction and line is divided by the expected miss of this player and game, not by one spread per market. A second model of the same trees learns the misses of E10 on earlier seasons | A gap of 2 points means much for a player who always scores 8, and little for one who scores between 10 and 40. Today both get the same weight |
+| `points` | A second weight for the gap in `pts`, `pr`, `pa`, and `pra` | Most bets are on points, so those lines should be the best. Then the same gap should count less there |
+
+- **Where the ideas come from.** `points` follows from the diagnosis of round 3, where the lead was near zero in `pts`, `pa`, and `pra` in blocks. The score on 2024-25 showed something similar. We had seen it when we wrote this, so `points` is not fully independent of 2024-25.
+- `own_spread` is a new form of the idea behind `chance` in round 2, which had no lead. If it fails, this is the second failure with the same reason, and we stop building on it.
+- **Rule for registration.** All of these on the group `all`, unless another group is named: a lead over E10 of at least 2 errors in blocks, at least 1 error in forward, and above zero in mixed; a lead over E10 above zero in blocks with a clean injury clock; and weights with the expected sign, fitted on all of 2023-24. That is `own_gap` above zero, and for `points`, `gap` above zero and `points_gap` below zero.
+- If both qualify, we register both. We do not register their combination in this round.
+- **If nothing qualifies,** we may test other ideas in 2023-24 under the same rule. Every try goes into this log.
