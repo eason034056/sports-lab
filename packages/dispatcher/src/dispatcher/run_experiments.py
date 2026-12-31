@@ -249,7 +249,7 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
         yield f"levels experiment={experiment} " + " ".join(
             f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
         )
-        keep = 1 in levels and weight > 0 and lead.value > MARK * lead.error
+        keep = 2 in levels and weight > 0 and lead.value > MARK * lead.error
         exam = experiment in FOR_EXAM and 2 in levels and weight > 0
         yield (
             f"decision experiment={experiment} result={'keep' if keep else 'drop'} "

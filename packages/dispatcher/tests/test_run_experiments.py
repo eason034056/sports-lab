@@ -145,14 +145,11 @@ def test_a_weight_below_zero_is_never_kept() -> None:
     assert {row["exam"] for row in printed(out, "decision")} == {"no"}
 
 
-def test_each_decision_needs_its_level(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_every_decision_needs_level_two(monkeypatch: pytest.MonkeyPatch) -> None:
     found, others = tired_seasons()
     monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 3})
-    first = by_name(scored(found, others), "decision")
-    assert (first["E14"]["result"], first["E14"]["exam"]) == ("keep", "no")
-    monkeypatch.setattr(run_experiments, "passes", lambda score: set())
-    second = by_name(scored(found, others), "decision")
-    assert (second["E14"]["result"], second["E14"]["exam"]) == ("drop", "no")
+    decisions = by_name(scored(found, others), "decision")
+    assert {(row["result"], row["exam"]) for row in decisions.values()} == {("drop", "no")}
 
 
 def test_no_result_of_the_second_season_reaches_the_fit() -> None:
