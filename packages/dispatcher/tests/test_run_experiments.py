@@ -427,18 +427,22 @@ def test_the_diagnosis_leads_over_e10_and_over_the_old_model() -> None:
 
 
 def test_a_gap_counts_less_for_a_player_with_large_misses() -> None:
-    # Half of the players are wild. Their gaps are 3 times as large and mean the same.
-    props = made_up_season(seed=2, tired_cost=1.0)
+    # Half of the games are wild. Their gaps are 3 times as large and mean the same.
+    props = made_up_season(seed=2, tired_cost=1.0, markets=("pts",))
     wild = {prop.key: prop.key[0] % 2 == 1 for prop in props}
     knows = {
         prop.key: prop.line - (6 if wild[prop.key] else 2) * prop.features["is_b2b"]
         for prop in props
     }
     misses = {key: 9.0 if is_wild else 3.0 for key, is_wild in wild.items()}
+    noise = {prop.key: prop.prediction for prop in props}
     rows, _ = diagnosed(
-        props, {"history": knows, "history_no_reports": knows, "expected_miss": misses}
+        props, {"history": knows, "history_no_reports": noise, "expected_miss": misses}
     )
     assert float(rows["own_spread"]["lead"]) > 2.5 * float(rows["own_spread"]["lead_error"])
+    # Without the reports this model knows nothing, as the old one.
+    assert float(rows["no_reports"]["lead_over_old"]) == 0.0
+    assert float(rows["no_reports"]["lead"]) < 0
 
 
 def test_a_gap_can_count_less_in_markets_with_points() -> None:
