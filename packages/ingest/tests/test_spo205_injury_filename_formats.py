@@ -202,7 +202,7 @@ def test_legacy_off_hour_instant_still_uses_the_hourly_filename() -> None:
 
 def test_legacy_slots_are_hourly_and_cover_the_24h_window() -> None:
     """Before the transition, candidate_slots emits only :00 Eastern hours."""
-    target = _et(date(2025, 12, 21), 17, 37)
+    target = _et(date(2025, 12, 21), 17, 50)
     slots = candidate_slots(target)
     start = _et(date(2025, 12, 21), 17, 0).astimezone(UTC)
     earliest = start - DAY
@@ -290,8 +290,8 @@ def test_lookback_across_the_transition_switches_slot_width_and_filename() -> No
 
 
 def test_morning_target_on_transition_day_stays_hourly() -> None:
-    """A 01:40 ET target on 2025-12-22 still uses hourly slots and names."""
-    target = _et(date(2025, 12, 22), 1, 40)
+    """A 01:50 ET target on 2025-12-22 still uses hourly slots and names."""
+    target = _et(date(2025, 12, 22), 1, 50)
     slots = candidate_slots(target)
     names = [injury_report_filename(slot) for slot in slots]
     assert names[0] == "Injury-Report_2025-12-22_01AM.pdf"
@@ -326,7 +326,7 @@ def test_backfill_urls_follow_the_same_filename_eras() -> None:
         assert "0500" not in legacy_url
         assert "0500" not in current_url
 
-    morning = candidate_slots(_et(TRANSITION_DAY, 8, 45))
+    morning = candidate_slots(_et(TRANSITION_DAY, 8, 46))
     afternoon = candidate_slots(_et(TRANSITION_DAY, 9, 10))
     assert injury_report_filename(morning[0]) == "Injury-Report_2025-12-22_08AM.pdf"
     assert all(

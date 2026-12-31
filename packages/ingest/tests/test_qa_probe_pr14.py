@@ -352,3 +352,33 @@ def test_later_fallback_reuses_row_after_earlier_404(conn: object, tmp_path: Pat
     assert late.report_id == report_id
     assert late.url == shared
     assert late.published_at.astimezone(UTC) == FALLBACK_LATE
+
+
+def test_a_shared_name_is_not_reused_before_its_report_was_public(
+    conn: object, tmp_path: Path
+) -> None:
+    """The row of 06:00 UTC was public at 06:31, so a 06:20 snapshot does not get it."""
+    target = FALLBACK_LATE + timedelta(minutes=20)
+    _insert_game(conn, 1, "2021-22", target + timedelta(hours=1))
+    shared = injury_report_url(FALLBACK_LATE)
+    assert injury_report_url(candidate_slots(target)[0]) == shared
+    conn.execute(  # type: ignore[attr-defined]
+        """
+        INSERT INTO injury_reports (url, published_at_et, sha256, s3_key, parse_status)
+        VALUES (%s, %s, 'stored-sha', 'stored.pdf', 'ok')
+        """,
+        (shared, FALLBACK_LATE),
+    )
+    report_path, checkpoint_path = _paths(tmp_path)
+    clock = _Clock()
+    _run(
+        conn,
+        clock,
+        lambda _request: httpx.Response(404),
+        report_path,
+        checkpoint_path,
+        seasons=["2021-22"],
+    )
+    payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    outcomes = {item["snapshot_point"]: item["outcome"] for item in payload["completed"]}
+    assert outcomes["1h"] == "missing"

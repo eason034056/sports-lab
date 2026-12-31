@@ -1,7 +1,8 @@
 """An old injury report is used only from the time when it was really public.
 
 Before 2025-12-22 09:00 ET a file is named 30 minutes before it was made. The file
-``05PM`` was made at 05:30 PM and was on the site less than a minute later.
+``05PM`` was made at 05:30 PM and was on the site less than a minute later. From the
+file ``04PM`` of 2025-12-19 on, it is 45 minutes.
 """
 
 from __future__ import annotations
@@ -43,8 +44,17 @@ EXPECTED = [
     ("2025-01-15T17:31", "2025-01-15_05PM"),
     ("2025-01-15T17:59", "2025-01-15_05PM"),
     ("2025-01-15T00:10", "2025-01-14_11PM"),
-    # The morning of the change.
-    ("2025-12-22T08:30", "2025-12-22_07AM"),
+    # Names of the last days are 45 minutes early. The report of 03 PM is the last with 30.
+    ("2025-12-19T15:31", "2025-12-19_03PM"),
+    ("2025-12-19T16:31", "2025-12-19_03PM"),
+    ("2025-12-19T16:45", "2025-12-19_03PM"),
+    ("2025-12-19T16:46", "2025-12-19_04PM"),
+    ("2025-12-21T17:31", "2025-12-21_04PM"),
+    ("2025-12-21T17:45", "2025-12-21_04PM"),
+    ("2025-12-21T17:46", "2025-12-21_05PM"),
+    # The morning when the names changed.
+    ("2025-12-22T08:45", "2025-12-22_07AM"),
+    ("2025-12-22T08:46", "2025-12-22_08AM"),
     ("2025-12-22T08:59", "2025-12-22_08AM"),
     ("2025-12-22T09:00", "2025-12-22_09_00AM"),
     # New names say when the report was made.
@@ -76,7 +86,16 @@ def test_a_report_that_is_not_public_yet_is_not_selected(conn: object) -> None:
     assert select_injury_report_as_of(conn, et("2025-01-15T17:31")) is not None
 
 
-@pytest.mark.parametrize("name", ["2025-01-15T17:00", "2025-12-22T08:00", "2025-12-22T09:00"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "2025-01-15T17:00",
+        "2025-12-19T15:00",
+        "2025-12-19T16:00",
+        "2025-12-22T08:00",
+        "2025-12-22T09:00",
+    ],
+)
 def test_a_report_is_the_newest_one_from_the_moment_it_is_public(name: str) -> None:
     slot = et(name)
     assert candidate_slots(public_from(slot))[0] == slot

@@ -40,7 +40,7 @@ SCORED = (
     (1, AWAY_PROBABLE, "fg3m"),
 )
 
-RECORDED_VERSION = 2
+RECORDED_VERSION = 3
 RECORDED = {
     "player_target_mean_5": (13.0, 21.8, 5.8, 4.2, 17.8, 2.2),
     "player_target_mean_10": (13.8, 22.0, 5.3, 4.5, 14.9, 2.0),

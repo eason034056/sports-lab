@@ -25,7 +25,9 @@ def test_training_rows_do_not_see_a_report_before_it_was_public() -> None:
         assert selected["report_id"] == expected
 
 
-@pytest.mark.parametrize("around", [DAY.replace(hour=17), CHANGE])
+@pytest.mark.parametrize(
+    "around", [DAY.replace(hour=17), datetime(2025, 12, 19, 16, tzinfo=ET), CHANGE]
+)
 def test_training_and_live_rows_use_the_same_report(conn: object, around: datetime) -> None:
     for step in range(-12, 13):
         time = around + timedelta(minutes=15 * step)

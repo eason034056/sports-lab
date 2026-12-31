@@ -67,7 +67,8 @@ SNAPSHOT_POINTS: tuple[str, ...] = ("12h", "6h", "3h", "1h")
 POINT_HOURS: dict[str, int] = {"12h": 12, "6h": 6, "3h": 3, "1h": 1}
 MATCH_TARGET = Fraction(99, 100)
 TOP_UNMATCHED = 20
-CHECKPOINT_VERSION = 1
+# 1: a point could use a report before it was public
+CHECKPOINT_VERSION = 2
 DEFAULT_REPORT_PATH = Path("/workspace/reports/spo-186-injury-backfill-report.json")
 DEFAULT_CHECKPOINT_PATH = Path("/workspace/reports/spo-186-injury-backfill-checkpoint.json")
 _READY = frozenset({"ok", "empty_valid"})

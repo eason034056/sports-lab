@@ -539,7 +539,7 @@ def test_bucket_unknown_season_and_corrupt_checkpoint_are_rejected(tmp_path: Pat
     checkpoint.write_text("{", encoding="utf-8")
     with pytest.raises(ValueError, match="checkpoint"):
         _run(object(), clock, handler, report, checkpoint, dry_run=True)
-    checkpoint.write_text('{"version": 2, "completed": []}', encoding="utf-8")
+    checkpoint.write_text('{"version": 1, "completed": []}', encoding="utf-8")
     with pytest.raises(ValueError, match="checkpoint"):
         _run(object(), clock, handler, report, checkpoint, dry_run=True)
     assert clock.requested == []
@@ -638,7 +638,7 @@ def test_backfill_fetches_parses_and_spaces_requests(conn: object, tmp_path: Pat
     assert by_season["2024-25"]["match_rate"] is None
     assert report["errors"] == []
     completed = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-    assert completed["version"] == 1
+    assert completed["version"] == 2
     assert len(completed["completed"]) == 12
     assert {item["game_id"] for item in completed["completed"]} == {1, 2, 3}
 
@@ -713,7 +713,7 @@ def test_stale_fetched_checkpoint_without_a_row_is_redone(conn: object, tmp_path
     checkpoint_path.write_text(
         json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "completed": [
                     {
                         "game_id": 1,
@@ -785,7 +785,7 @@ def test_handwritten_missing_checkpoint_skips_without_a_database_row(
     checkpoint_path.write_text(
         json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "completed": [
                     {
                         "game_id": 1,

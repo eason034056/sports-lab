@@ -12,7 +12,7 @@ BDL player. ``injury_unmatched_metrics`` is the unmatched count and rate.
 
 ``select_injury_report_as_of`` returns the row with the greatest
 ``published_at_et`` whose report was public at ``T``. Before 2025-12-22 that
-is 31 minutes after ``published_at_et``. ``published_at_et`` is
+is later than ``published_at_et``. ``published_at_et`` is
 a ``timestamptz``, so the comparison is the absolute instant. Eastern wall
 times, including the spring-forward gap and the repeated fall-back hour, are
 converted to that instant first. Two rows with the same instant use the

@@ -51,9 +51,14 @@ FILENAME_TRANSITION = datetime(2025, 12, 22, 9, 0, tzinfo=ET)
 SLOT_MINUTES = 15
 SLOT = timedelta(minutes=SLOT_MINUTES)
 LEGACY_SLOT = timedelta(hours=1)
-# Before FILENAME_TRANSITION a file is named 30 minutes before it was made, and it was on the site
-# less than a minute after that. Seen in all 264 files that were checked, from 2021-22 to 2025-12.
-LEGACY_DELAY = timedelta(minutes=31)
+# A file name since the first time of a pair is public that long after its time, newest pair first.
+# Before FILENAME_TRANSITION a file was made 30 minutes after the time in its name, and 45 minutes
+# after it in the last three days. It was on the site less than a minute after it was made.
+PUBLIC_DELAYS = (
+    (FILENAME_TRANSITION.astimezone(UTC), timedelta(0)),
+    (datetime(2025, 12, 19, 16, 0, tzinfo=ET).astimezone(UTC), timedelta(minutes=46)),
+    (datetime.min.replace(tzinfo=UTC), timedelta(minutes=31)),
+)
 LOOKBACK = timedelta(hours=24)
 MIN_REQUEST_INTERVAL = 1.0
 ARCHIVED_PARSE_STATUS = "ok"
@@ -115,17 +120,21 @@ def _uses_current_filename(et: datetime) -> bool:
 def latest_public(target: datetime) -> datetime:
     """Return the latest ``published_at_et`` whose report was public at ``target``.
 
-    ``published_at_et`` is the time in the file name. Since ``FILENAME_TRANSITION`` that
-    is when the report was made. Before it, the report came ``LEGACY_DELAY`` later.
+    ``published_at_et`` is the time in the file name. ``PUBLIC_DELAYS`` says how long
+    after it a report was public.
     """
-    utc = _as_utc(target)
-    return utc if _uses_current_filename(utc.astimezone(ET)) else utc - LEGACY_DELAY
+    latest = _as_utc(target)
+    for since, delay in PUBLIC_DELAYS:
+        if _as_utc(target) - delay >= since:
+            return min(latest, _as_utc(target) - delay)
+        latest = since - timedelta(microseconds=1)
+    raise ValueError("target is out of range")
 
 
 def public_from(slot: datetime) -> datetime:
     """Return the first time at which the report named after ``slot`` was public."""
     utc = _as_utc(slot)
-    return utc if _uses_current_filename(utc.astimezone(ET)) else utc + LEGACY_DELAY
+    return utc + next(delay for since, delay in PUBLIC_DELAYS if utc >= since)
 
 
 def _clock_label(et: datetime) -> str:
