@@ -1,7 +1,7 @@
 """Try or score the experiments of the current round on prepared data.
 
-The experiments, their inputs, and the decision rules are registered in the last part of
-``docs/decisions/model-research-log.md`` before this runs. The pass marks are those of
+The experiments, their inputs, and the decision rules are registered in the newest file
+``docs/decisions/model-research-log-<n>.md`` before this runs. The pass marks are those of
 ``docs/decisions/model-experiments-2026-27.md``. Run
 ``python -m dispatcher.run_experiments --data-id <id>`` with one of these.
 
@@ -74,12 +74,12 @@ EXPERIMENTS = {"E12": "no_reports", "E13": "own_spread", "E14": "clean_own_sprea
 FOR_EXAM = ("E12", "E14")
 PLAYER_MODELS = ("history", "history_no_reports")
 # The player models that the diagnosis compares with the old one, and the leads it prints.
-DIAGNOSED = ("history", "history_no_reports", "history_known_reports", "history_monthly")
+DIAGNOSED = ("history", "history_no_reports", "history_earlier_reports", "history_monthly")
 LEADS = {
     "lead": "history",
     "lead_over_old": "old",
     "lead_over_no_reports": "history_no_reports",
-    "lead_over_known_reports": "history_known_reports",
+    "lead_over_earlier_reports": "history_earlier_reports",
 }
 DRAW = 1
 

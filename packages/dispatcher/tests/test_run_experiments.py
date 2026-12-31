@@ -435,7 +435,7 @@ def test_the_diagnosis_leads_over_every_named_model() -> None:
         "old": "lead_over_old",
         "history": "lead",
         "history_no_reports": "lead_over_no_reports",
-        "history_known_reports": "lead_over_known_reports",
+        "history_earlier_reports": "lead_over_earlier_reports",
     }
     for base, lead in leads.items():
         assert float(rows[base][lead]) == 0.0

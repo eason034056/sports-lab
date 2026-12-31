@@ -13,7 +13,7 @@ number of games in the history stops at one season for the same reason.
 
 ``history_no_reports`` does not see ``REPORTS`` either. Before 2025-12-22 a stored injury
 report can be up to 30 minutes from the future. A model without them cannot gain from that.
-``history_known_reports`` sees them only when they were surely public, see ``known_reports``.
+``history_earlier_reports`` sees the report of the decision time before, not the newest one.
 ``history_monthly`` does that too, and is fitted again for every month of the new season.
 """
 
@@ -23,6 +23,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import pairwise
 from typing import Literal
 
 import lightgbm as lgb
@@ -30,7 +31,7 @@ import numpy as np
 from models.contract import LabeledRow, VariantSpec
 from models.matrix import design_matrix, feature_columns
 
-from backtest.edge import clean_injury_clock, prop_key
+from backtest.edge import prop_key
 
 KNOWN_AFTER_DAYS = 2
 HALF_LIVES = (15, 40, 120)
@@ -81,7 +82,7 @@ class PlayerModel:
 
     history: bool
     by_minute: bool
-    reports: Literal["all", "known", "none"] = "all"
+    reports: Literal["all", "earlier", "none"] = "all"
     monthly: bool = False
 
 
@@ -90,8 +91,8 @@ MODELS: Mapping[str, PlayerModel] = {
     "history": PlayerModel(history=True, by_minute=False),
     "history_by_minute": PlayerModel(history=True, by_minute=True),
     "history_no_reports": PlayerModel(history=True, by_minute=False, reports="none"),
-    "history_known_reports": PlayerModel(history=True, by_minute=False, reports="known"),
-    "history_monthly": PlayerModel(history=True, by_minute=False, reports="known", monthly=True),
+    "history_earlier_reports": PlayerModel(history=True, by_minute=False, reports="earlier"),
+    "history_monthly": PlayerModel(history=True, by_minute=False, reports="earlier", monthly=True),
 }
 
 
@@ -173,17 +174,16 @@ def _inputs(
 ) -> np.ndarray:
     inputs = np.hstack([base, history]) if model.history else base.copy()
     if model.reports != "all":
-        known = known_reports(rows) if model.reports == "known" else 0.0
+        known = earlier_reports(rows) if model.reports == "earlier" else 0.0
         inputs[:, _columns(REPORTS)] = known
     return inputs
 
 
-def known_reports(rows: Sequence[LabeledRow]) -> np.ndarray:
-    """Return the columns ``REPORTS`` for each row, from a report that was surely public.
+def earlier_reports(rows: Sequence[LabeledRow]) -> np.ndarray:
+    """Return the columns ``REPORTS`` for each row, from a report at least two hours old.
 
-    With a clean injury clock that is the row's own report. Without one it is the report of
-    the decision time before, which is at least two hours earlier. The first decision time
-    has none, so its columns are 0, as for a missing report.
+    That is the report of the decision time before, which is at least two hours earlier. The
+    first decision time has none, so its columns are 0, as for a missing report.
     """
     points: dict[tuple[int, int, str], list[int]] = defaultdict(list)
     for number, row in enumerate(rows):
@@ -191,10 +191,8 @@ def known_reports(rows: Sequence[LabeledRow]) -> np.ndarray:
     columns = np.zeros((len(rows), len(REPORTS)))
     for numbers in points.values():
         numbers.sort(key=lambda number: rows[number].as_of)
-        for before, number in zip([None, *numbers], numbers, strict=False):
-            source = number if clean_injury_clock(rows[number]) else before
-            if source is not None:
-                columns[number] = [rows[source].features[name] for name in REPORTS]
+        for before, number in pairwise(numbers):
+            columns[number] = [rows[before].features[name] for name in REPORTS]
     return columns
 
 
