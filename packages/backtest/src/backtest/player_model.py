@@ -130,30 +130,6 @@ def predict_players(
     return found
 
 
-def expected_misses(
-    season: str,
-    rows: Sequence[LabeledRow],
-    upcoming: Sequence[LabeledRow],
-    *,
-    name: str = "history",
-) -> np.ndarray:
-    """Return how far the named model is expected to miss each upcoming row.
-
-    A second model learns the absolute misses of the first one on the seasons before
-    ``season``, from the same inputs. The first one was fitted on the same rows, so all
-    misses are too small. Only their ratios are used.
-    """
-    past, ahead = _places(season, rows, upcoming)
-    if MODELS[name].by_minute or MODELS[name].monthly:
-        raise ValueError("only a model with one fit that predicts the total has expected misses")
-    inputs = _inputs(MODELS[name], rows, _base(rows), long_history(rows))
-    actual = np.array([rows[number].actual for number in past])
-    misses = np.abs(actual - _fit(inputs[past], actual).predict(inputs[past]))
-    found = _fit(inputs[past], misses).predict(inputs[ahead])
-    # A sum of trees can leave the range of its target.
-    return np.maximum(found, 0.1 * misses.mean())
-
-
 def _places(
     season: str, rows: Sequence[LabeledRow], upcoming: Sequence[LabeledRow]
 ) -> tuple[np.ndarray, np.ndarray]:
