@@ -14,7 +14,7 @@ Written before any number from the new data was seen, and before the new data wa
 
 ### What is measured
 
-- **E10 only,** the model `history`, with the same inputs, trees, settings, and price fit as before. Nothing is tuned. The code of the model has not changed since the score of round 5 at `e316420`, apart from a comment. Only the data is new: `exp-20261231-injury2`, built by the code of commit `ee0277a`, all ten markets. It has the correct report times, and also reports that were not stored before. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors. The trial, the score, and the second run use one commit of `dev`, which is written here with the result.
+- **E10 only,** the model `history`, with the same inputs, trees, settings, and price fit as before. Nothing is tuned. The code of the model has not changed since the score of round 5 at `e316420`, apart from a comment. Only the data is new: `exp-20261231-injury2`, built by the code of commit `ee0277a`, all ten markets. It has the correct report times, and also reports that were not stored before. It is a new read of the database, so a small correction of a result or price since the first read is possible too. The return of the price alone uses no report. If it is more than one of its errors (0.52%) away from the old -0.43%, we look for another change in the data before we explain the score. Fitted on 2023-24, judged once on 2024-25. The mark is 2.5 errors. The trial, the score, and the second run use one commit of `dev`, which is written here with the result.
 - **"The current model"** is the old player model, trained again on the same new data. So both sides read only public reports.
 - **Printed next to it:** the old model, E12, and E15 on the new data, and the lead of E10 over E12 and E15. They are information. They change no decision, and a dropped experiment stays dropped, also if its new numbers look better.
 - **The name of the data.** A first try, `exp-20261231-injury`, was started before all missing reports were stored. It is not used, and no number of it was seen.
@@ -23,9 +23,9 @@ Written before any number from the new data was seen, and before the new data wa
 ### Checks before the score
 
 1. The old reports are complete.
-   - The backfill ended before the task that built the data started. Its output has one line for each season from 2020-21 to 2025-26, each with `failed 0`, and `errors 0` at the end. An exit code of 0 is not enough. The only failure that we accept is a file that exists and cannot be parsed, inside the limit below.
+   - The backfill ended before the task that built the data started. Its output has one line for each season from 2020-21 to 2025-26, each with `failed 0`, and `errors 0` at the end. An exit code of 0 is not enough. One exception: `failed` may be above 0 if every listed error is of the kind `parse`, inside the limit of 1% below.
    - That does not show a refused download. The NBA site answers 403 for a file that does not exist, and we cannot tell this from a refusal. Then the backfill takes an older report without an error. The number of props does not show it either.
-   - So a query that only reads the database lists, for each decision point of the seasons 2020-21 to 2024-25, every newer report that was public and is not stored. We ask the NBA site for these files again: all of them for 2023-24 and 2024-25, and 40 drawn with seed 1 for each earlier season, or all if there are fewer. **None of them may exist.** If one does, the check fails.
+   - So a query that only reads the database lists, for each decision point of the seasons 2020-21 to 2024-25, every newer report that was public and is not stored. We ask the NBA site for these files again: all of them for 2023-24 and 2024-25, and 40 drawn with seed 1 for each earlier season, or all if there are fewer. **None of them may exist.** If one does, the check fails. A timeout or any answer other than 200, 403, or 404 means that we ask again.
    - We could be refused too. So after every ten of these requests, and at the start and the end, the same machine asks for a file that is known to exist. Each of these must answer 200. If one does not, the check has not been done and is repeated.
    - No other backfill runs between the start of the build and the query.
    - For the seasons before 2023-24 the check is weak: if 5% of the gaps were refusals, 40 files find one in about 87% of cases, and if 1%, in about 33%. These seasons only feed the fit.
@@ -34,13 +34,14 @@ Written before any number from the new data was seen, and before the new data wa
 3. The trial prints the number of props for each market and season. The old data had 457,413 in 2024-25, added over the ten markets. If the new sum is more than 1% away, or any market in either season is more than 2% away from its number in run 52936610120, the score does not run until we know why. This check uses no result.
 4. On made-up results, with seed 1 as before, E10 must not pass level 1. If it passes, the score does not run until a test has found the error. We do not draw again.
 
-If check 1 or 2 fails, or check 3 finds a fault in the data, the score does not run. The data is built again, and its new name is written here before the score.
+If check 1 or 2 fails, or check 3 finds a fault in the data, the score does not run. The data is built again, and its new name is written here before the score. If the checks cannot be passed at all, E10 is not measured. Then there is no new round and no request for an exam, and the user decides.
 
 ### Decision
 
 - **E10 stands** when it passes levels 1 and 2, its weight is above zero, and it passes every self-check of `model-research-rounds.md`. Then it stays the base, and the doubt about reports of the future ends.
 - **While a result that is too good is not explained,** an E10 that passes the levels with a weight above zero neither stands nor falls. Until then there is no new round and no request for an exam. If a test finds a leak, E10 falls. An E10 that fails a level or the weight falls at once.
 - **E10 falls** in every other case. Then we withdraw the claim that it beats the price and the old model. No kept recipe is left, and the old player model is what a new recipe must beat.
+- **Two failures with the same reason.** E12 and E15 failed with the reason of E10. That rule limits new recipes. It does not make this measurement fall.
 - **The printed word** `stands` or `falls` looks only at the levels and the weight. It is not final before the self-checks.
 - **The clean injury clock.** Level 1 still asks for a gain above zero on props with a decision time in the second half of the hour. In the new data these props have no special meaning. We keep the condition, because that is the harder way to pass.
 - **The stop rule.** This measurement is not a round.
@@ -49,7 +50,7 @@ If check 1 or 2 fails, or check 3 finds a fault in the data, the score does not 
 
 ### Self-checks
 
-- A second run gives the same numbers.
+- A second run gives the same numbers. If not, E10 falls. A further rerun needs a bug that a test proves.
 - A return above +5%, or a gain more than 5 times that of the old model, is a leak until a test shows that it is not. The gain of the old model is the one printed on the new data. If it is zero or below, every gain of E10 above zero counts as too good.
 - Made-up results: check 4 above.
 - Known in time: `test_injury_report_timing.py` for the reports, and `test_player_model.py` for the history.
@@ -81,31 +82,47 @@ The rule "no other model with the injury report before the stored times are corr
 It runs with the image of commit `ee0277a`.
 
 ```python
-import os,random
-from collections import Counter,defaultdict
+import os, random
+from collections import Counter, defaultdict
 from datetime import date
 from dispatcher.snapshot_task import connect
-from ingest.injury_backfill import load_game_tips,snapshot_needs
-from ingest.injury_reports import candidate_slots,injury_report_filename
-S=["2020-21","2021-22","2022-23","2023-24","2024-25"]
-c=connect(os.environ)
+from ingest.injury_backfill import load_game_tips, snapshot_needs
+from ingest.injury_reports import candidate_slots, injury_report_filename
+
+S = ["2020-21", "2021-22", "2022-23", "2023-24", "2024-25"]
+c = connect(os.environ)
 c.execute("SET TRANSACTION READ ONLY")
-have={r["url"].rsplit("/",1)[-1]:r["parse_status"] for r in c.execute("SELECT url,parse_status FROM injury_reports")}
-n=defaultdict(Counter);gaps=defaultdict(set)
-for x in snapshot_needs(load_game_tips(c,S),on=date.today(),seasons=S):
-    k=n[x.season];k["points"]+=1;older=[]
+have = {
+    r["url"].rsplit("/", 1)[-1]: r["parse_status"]
+    for r in c.execute("SELECT url,parse_status FROM injury_reports")
+}
+n = defaultdict(Counter)
+gaps = defaultdict(set)
+for x in snapshot_needs(load_game_tips(c, S), on=date.today(), seasons=S):
+    k = n[x.season]
+    k["points"] += 1
+    older = []
     for s in candidate_slots(x.target_utc):
-        f=injury_report_filename(s)
+        f = injury_report_filename(s)
         if f in have:
-            k["older" if older else "newest"]+=1
-            k["unreadable"]+=have[f] not in ("ok","empty_valid")
+            k["older" if older else "newest"] += 1
+            k["unreadable"] += have[f] not in ("ok", "empty_valid")
             break
         older.append(f[14:-4])
-    else:k["none"]+=1
+    else:
+        k["none"] += 1
     gaps[x.season].update(older)
 for s in S:
-    k=n[s];g=sorted(gaps[s]);print("check",s,*(f"{a}={k[a]}" for a in ("points","newest","older","none","unreadable")),f"gaps={len(g)}")
-    g=g if s>"2023" else sorted(random.Random(1).sample(g,min(40,len(g))))
-    for i in range(0,len(g),6):print("gap",s,*g[i:i+6])
+    k = n[s]
+    g = sorted(gaps[s])
+    print(
+        "check",
+        s,
+        *(f"{a}={k[a]}" for a in ("points", "newest", "older", "none", "unreadable")),
+        f"gaps={len(g)}",
+    )
+    g = g if s > "2023" else sorted(random.Random(1).sample(g, min(40, len(g))))
+    for i in range(0, len(g), 6):
+        print("gap", s, *g[i : i + 6])
 print("CHECK DONE")
 ```
