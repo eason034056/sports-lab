@@ -193,7 +193,11 @@ def test_the_expected_miss_is_larger_for_a_wild_player() -> None:
     changed = [
         replace(row, actual=row.actual + 50.0) if row.game_date_et == last else row for row in rows
     ]
-    assert np.array_equal(misses, expected_misses("2023-24", changed, upcoming))
+    for name in ("history", "history_no_reports"):
+        before, after = (
+            expected_misses("2023-24", chosen, upcoming, name=name) for chosen in (rows, changed)
+        )
+        assert np.array_equal(before, after)
 
 
 def test_the_plain_model_does_not_see_the_history() -> None:
