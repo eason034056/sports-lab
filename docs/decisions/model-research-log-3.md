@@ -105,3 +105,39 @@ Run 52880808352 at commit `be57554`. Held-out dates of 2023-24, except the weigh
 ### More exact words, before the score of round 4 (2026-12-31)
 
 - **Tie rule for the exam.** As in the locked list, the ranking first keeps only those that pass the highest level. A lead of 2.5 errors or less is a tie only between those. So a recipe that passes level 3 is always picked before one that passes only level 2.
+
+## Round 4: result (2026-12-31)
+
+Drawn trial: run 52887597992. Score: run 52893742163. Both at commit `df5ce4a` with data `exp-20261229`. In the trial all three failed level 1, as they must.
+
+Gains and leads are in squared error, with one error. Fitted on 2023-24, judged on 2024-25.
+
+| | Weight | Gain over the price | Lead over the old model | Lead over E10 | Return | Levels | Result |
+|---|---|---|---|---|---|---|---|
+| **E12**, no injury report | +0.293 | +0.000173 ± 0.000163 (1.1) | +0.000006 ± 0.000102 (0.1) | -0.000288 ± 0.000075 (-3.8) | +0.41% ± 0.58% | none | drop |
+| **E13**, expected miss | +0.269 | +0.000520 ± 0.000181 (2.9) | +0.000352 ± 0.000113 (3.1) | +0.000059 ± 0.000031 (1.9) | +1.18% ± 0.58% | 1 and 2 | drop |
+| **E14**, both | +0.239 | +0.000180 ± 0.000172 (1.0) | +0.000013 ± 0.000111 (0.1) | -0.000281 ± 0.000086 (-3.3) | +0.41% ± 0.58% | none | drop |
+| E10, reference | | +0.000461 ± 0.000173 (2.7) | +0.000294 ± 0.000106 (2.8) | | +1.22% ± 0.57% | | |
+| Old model, reference | | +0.000168 ± 0.000103 (1.6) | | | +0.31% ± 0.56% | | |
+
+The price alone returns -0.43% ± 0.52%. Both references repeat run 52860891493, and the weights repeat run 52880808352.
+
+**Decisions, as registered**
+
+- Nothing is kept. E13 passes levels 1 and 2, but its lead over E10 is 1.9 errors, not more than 2.5. E10 stays the base.
+- No recipe meets the conditions of the mock exam. E12 fails level 2, so E10 is not recommended for it either. Mock exams used: 0 of 3.
+- Rounds in a row that kept nothing: 1 of 3.
+
+**What else had to be true**
+
+1. All weights are above zero. True.
+2. E12 leads the old model in at least 6 of 10 markets. False: 5 of 10.
+3. E13 leads E10, and E14 leads E12. Both are above zero, but the second is only +0.000007. As registered, we try no other form of the expected miss.
+
+**What we learned**
+
+- **In 2024-25 the whole lead of E10 needs the injury report.** Without the ten inputs the lead is zero. In 2023-24 the same recipe kept a lead of 3.5 errors. So that lead did not repeat in the next season.
+- **The loss is mostly where the report can be from the future.** Calculated from the printed gains, leaving out the report costs 0.000068 with a clean injury clock and about 0.00040 on the other props. This is what a leak would look like.
+- **It is not proof.** In 2023-24 the loss was not larger on those props. The errors with a clean clock are also large: 0.000259 and more for each gain. Real news in the report would also give a loss.
+- **Our earlier answer was too positive.** "The lead does not need a leak" is true inside 2023-24 only. The keep of E10 in round 3 stands, because its rules were set before the score, but its lead in 2024-25 must be read with this doubt.
+- **The gains differ by market.** `stl`, `blk`, `fg3m`, `ast`, and `reb` are above zero in all three, and `pr` is below zero in all three. This was seen in 2024-25, so it can not be the reason for a new experiment.
