@@ -99,7 +99,7 @@ These change no keep rule and no exam rule.
 
 ## Round 5: result (2026-12-31)
 
-Drawn trial: run 52932354816. Score: run 52936610120. Second run: 52943150316, with the same numbers in every line. All at commit `e316420` with data `exp-20261229`. In the trial E15 failed level 1, as it must.
+Drawn trial: run 52932354816. Score: run 52936610120. Second run: 52943150316, with the same numbers in every line with data or scores. All at commit `e316420` with data `exp-20261229`. In the trial E15 failed level 1, as it must.
 
 Gains and leads are in log loss, ± one standard error. In brackets is the number of errors. Fitted on 2023-24, judged on 2024-25.
 
@@ -123,6 +123,7 @@ The price alone returns -0.43% ± 0.52%. The three references repeat their earli
 - E15 passes no level. It is dropped, and it does not meet the conditions of the mock exam. E10 stays the base. Mock exams used: 0 of 3.
 - Rounds in a row that kept nothing: 2 of 3.
 - E15 fails level 2. So the injury report ends as an input of new recipes until its stored times are corrected.
+- The long history has now failed twice without the newest report, in E12 and E15. So the rule about two failures with the same reason holds. The next round may test this reason itself in 2023-24, or register a recipe for another reason. The long history may stay as an input. E10 is the recipe to beat.
 
 **What else had to be true**
 
@@ -132,8 +133,17 @@ The price alone returns -0.43% ± 0.52%. The three references repeat their earli
 
 **What we learned**
 
-- **The injury report holds real news for our model.** E15 cannot read a report of the future, and it still beats the same model without any report by 3.2 errors in 2024-25. In 2023-24 this lead was only 0.8 errors, so the two seasons do not agree well.
-- **The lead of E10 over E12 has two parts.** Together they are 0.000288. The older reports give 0.000161, about 56% (calculated). The newest report gives the other 0.000127. That second part can be real late news or reports of the future. We cannot separate them with this data.
-- **This corrects round 4 in part.** We wrote that the loss without the report "is what a leak would look like". About half of it is not a leak.
+- **Older injury reports helped our model in 2024-25.** E15 cannot read a report of the future, and it beats the same model without any report by 3.2 errors. In 2023-24 this lead was much smaller (0.8 errors), but the difference between the seasons may be noise. This is a lead over E12. It is not a proven gain over the price.
+- **The lead of E10 over E12 has two parts.** In 2024-25 the older reports give 0.000161 of 0.000288, about 56% (calculated). In blocks of 2023-24 it was about 34%. The newest report gives the rest.
+- **Where the two parts are.** Calculated from the printed gains. The run printed no errors for these splits, so they are hints and no proof.
+
+| Part of the lead | Clean injury clock | Other props |
+|---|---|---|
+| Older reports (E15 over E12) | 0.000057 | about 0.00021 |
+| Newest report (E10 over E15) | 0.000011 | about 0.00019 |
+| Both (E10 over E12) | 0.000068 | about 0.00040 |
+
+- **This corrects round 4 in part.** We wrote that a larger loss on the other props "is what a leak would look like". But the part from the older reports has the same pattern, and it cannot be a leak. So the pattern alone does not show a leak.
+- **The doubt about E10 stays.** The part from the newest report is almost all on the props where the report can be from the future. It can be real late news or a leak. We cannot separate them with this data.
 - **The check for results that are too good** finds nothing. The return is +0.94%, and the gain is 2.0 times that of the old model.
-- **What would help most is data with corrected report times.** Then a recipe can use the newest report that was really public. Whether that passes is not known.
+- **Data with corrected report times would answer this.** Then a recipe can use the newest report that was really public. Whether that passes is not known.
