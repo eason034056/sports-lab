@@ -104,7 +104,7 @@ As written before the score, this shows that a long history helps. It does not s
 - **Made-up results.** Neither passes level 1. The gains are -0.000007 ± 0.000006 and -0.000006 ± 0.000006.
 - **Known in time.** The tests in `test_player_model.py` change later results, and no earlier input changes. The new inputs use only games at least two days old. Changing every result of 2024-25 in made-up data does not change the weights.
 - **Too good means a leak.** The total return is below +5%, and the gain is 2.7 and 2.9 times that of the current model, below the mark of 5. One single market is above +5%: `blk` returns +6.5% ± 2.0% on about 6,900 bets. The rule is about totals, so this triggers nothing, but it is the first place to look if a later test fails.
-- **Same inputs, same score.** Run 52865771487 repeats the score. It has not finished yet.
+- **Same inputs, same score.** Run 52865771487 repeated the score at the same commit. All 58 lines with data and scores are the same.
 
 ### What we learned
 
