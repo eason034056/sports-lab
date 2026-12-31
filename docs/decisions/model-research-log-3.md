@@ -48,3 +48,53 @@ Written before its numbers were seen. Only a recipe without the injury report ma
 - **Rule.** It is registered as E14 when its lead over `no_reports` is at least 2 errors in blocks, at least 1 error in forward, and above zero in mixed, all on the group `all`; above zero in blocks with a clean injury clock; and when its weight is above zero.
 - E12 (`no_reports`) and E13 (`own_spread`) are registered whatever this test shows. All registered experiments are scored in one run. That is at most three, as the rules allow.
 - If E14 does not qualify, round 4 tests nothing more before the score.
+
+### Additions before the extra test (2026-12-31)
+
+Written in pull request 121 before the run, and copied here after it.
+
+- **Correction about the leak.** "A leak would make the loss larger on the other props. We do not see that" is true in blocks and mixed only. In forward the loss is 0.000113 with a clean clock and 0.000153 on the other props. All errors are about 0.0001, so this comparison cannot decide anything. The answer to question 1 does not depend on it.
+- **The difference between a clean clock and other props may be noise.** For `no_reports` in blocks it is about 0.00017, with an error of about 0.0002.
+- **The lead of `own_spread` is in two markets.** In blocks about 98% of it comes from `blk` and `ast`. The other eight add up to about zero.
+- **`clean_own_spread` is an extra test.** The plan of round 4 did not have it. Both parts were already seen to do well on the same dates. So it will probably meet the rule, and its lead will look a little too high.
+- **The rule.** Data `exp-20261229`, all ten markets, the same three splits. The printed lead is divided by the printed error and not rounded. In either case round 4 tests nothing more before the score.
+
+## Round 4: result of the extra test (2026-12-31)
+
+Run 52880808352 at commit `be57554`. Held-out dates of 2023-24, except the weight.
+
+| `clean_own_spread` | Blocks | Mixed | Forward | Blocks, clean injury clock | Weight |
+|---|---|---|---|---|---|
+| Lead over `no_reports` | +0.000081 (2.6) | +0.000075 (2.5) | +0.000104 (3.1) | +0.000066 (1.1) | +0.239 |
+| Lead over the old model | +0.000387 (4.0) | +0.000403 (4.2) | +0.000417 (4.0) | +0.000259 (1.4) | |
+| Lead over E10 | -0.000035 (-0.5) | -0.000034 (-0.5) | -0.000036 (-0.4) | -0.000068 (-0.5) | |
+
+- It meets the rule. So we register it as E14.
+- It is about as good as E10, but never reads the injury report.
+- As before, `blk` and `ast` gain most. In `pts`, `pr`, `pa`, and `pra` it is worse than `no_reports`.
+
+## Round 4: E12, E13, and E14 (2026-12-31)
+
+| | Recipe | The change |
+|---|---|---|
+| **E12** | `no_reports` | E10 without the ten inputs from the injury report |
+| **E13** | `own_spread` | E10, with the gap divided by the expected miss of this player and game |
+| **E14** | `clean_own_spread` | E12, with the gap divided by the expected miss of this player and game. The model of the misses does not read the report either |
+
+- **Why the bookmakers would be wrong.** For E12 the reason is that of E10. For E13 and E14 the bookmakers are not more wrong than before. We read our own prediction better: a gap of 2 points means more for a player who is easy to predict.
+- **Code.** `predict_players` and `expected_misses` in `packages/backtest/src/backtest/player_model.py` at commit `be57554`. For each season they are fitted on all seasons before it. E12 uses `fit_price_model`. E13 and E14 use `fit_terms` with one term, the gap over the expected miss.
+- **Region, fit, and score.** All props, all ten markets, data `exp-20261229`. The price and the weight are fitted on 2023-24, and judged once on 2024-25, all three in one run. The mark is 2.5 errors.
+- **Levels.** Levels 1, 2, and 3 of the locked list. "The current model" in level 2 is the old player model for all three, as for E10. The lead over E10 is printed too.
+- **What else must be true if the reasons are right.**
+  1. All weights are above zero.
+  2. The lead of E12 over the old model is above zero in at least 6 of 10 markets.
+  3. E13 leads E10, and E14 leads E12. The second one is the difference of their printed gains.
+- **Two separate decisions.**
+  - **Keep.** An experiment is kept when it passes level 1, has a weight above zero, and leads E10 by more than 2.5 errors. Only this counts as "kept something" for the stop rule. A kept one is the base of the next round. If two are kept, the one with the larger gain is the base.
+  - **Exam.** E12 or E14 meets the conditions of the mock exam when it passes levels 1 and 2 and has a weight above zero. E13 never does, because it reads the injury report. If both do, the ranking of the locked list picks one: level 3 first, then the largest gain. In a tie E12 wins, because it is simpler.
+- **What the agent tells the user.** If the picked recipe also passes level 3 and every self-check, the agent recommends the mock exam. If it passes only levels 1 and 2, the agent gives the calculated chance to pass and does not recommend it. The user decides in both cases.
+- **Checks before the score.** On made-up results, none may pass level 1. The draw is that of E9 to E11, with seed 1. If one passes, the score does not run until a test has found the error. We do not draw again.
+- **Self-checks after the score.** The same numbers in a second run. A total return above +5%, or a gain more than 5 times that of the old model, counts as a leak until a test shows that it is not. A rerun for any other reason needs a bug that a test proves.
+- **A result to look at.** The lead over the old model with a clean injury clock, with its error. It was small for E10 in 2024-25. It changes no decision.
+- **What would end these ideas.** If E13 does not lead E10 and E14 does not lead E12, we drop the expected miss and do not try other forms of it. If E12 fails level 2, E10 is not recommended for the mock exam either.
+- **A warning.** After this, 13 experiments have been judged on 2024-25. The errors may be 7% to 20% too small, as written for E10. Inside 2023-24 the lead of E13 over E10 was +0.000084 with an error of 0.000033. If both are the same in 2024-25, it passes 2.5 errors about half of the time, and less if the lead shrinks. E12 and E14 were not ahead of E10 in 2023-24, so they will most likely not be kept. They are here for the mock exam.
