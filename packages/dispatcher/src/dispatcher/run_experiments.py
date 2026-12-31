@@ -29,7 +29,7 @@ import os
 import resource
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -53,9 +53,10 @@ from backtest.edge import (
 )
 from backtest.made_up import with_drawn_results
 from backtest.pass_marks import Score, choose, passes, score_experiment
-from backtest.player_model import predict_players
+from backtest.player_model import expected_misses, predict_players
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
 from backtest.roi import QuoteKey
+from backtest.signals import Scales, TermModel, fit_terms, gap, lookup
 from db.constants import MARKETS
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import require_market
@@ -65,10 +66,14 @@ from dispatcher.measure_edge import train_before
 from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
-# True once the experiments of the current round are in ``model-research-log-2.md``.
-REGISTERED = True
+# True once the experiments of the current round are in ``model-research-log-2.md``. E10 and
+# E11, below, are scored. A trial of round 4 asks in 2023-24 what the lead of E10 needs.
+REGISTERED = False
 # The player model of each experiment, from the simplest to the most complex.
 EXPERIMENTS = {"E10": "history", "E11": "both"}
+SCORED = ("history", "history_by_minute")
+DIAGNOSED = ("history", "history_no_reports")
+WITH_POINTS = ("pts", "pr", "pa", "pra")
 DRAW = 1
 
 
@@ -121,39 +126,66 @@ def main(
 
 
 def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
-    """Compare stronger player models with the current one on held-out dates of one season."""
+    """Ask on held-out dates of one season what the lead of E10 needs and what adds to it.
+
+    ``old`` is the current player model and ``history`` is E10. ``no_reports`` is E10
+    without the injury report. ``own_spread`` divides the gap of E10 by the expected miss
+    of that player and game. ``points`` has a second weight for markets with points.
+    """
     [props] = found.values()
+    history, misses = others["history"], others["expected_miss"]
+    own_gap = {prop.key: (history[prop.key] - prop.line) / misses[prop.key] for prop in props}
     recipes = {
-        "current": {prop.key: prop.prediction for prop in props},
-        **others,
-        "both": _average(others),
+        "old": partial(_fit_other, {prop.key: prop.prediction for prop in props}),
+        "history": partial(_fit_other, history),
+        "no_reports": partial(_fit_other, others["history_no_reports"]),
+        "own_spread": partial(
+            _fit_other, history, fit=partial(fit_terms, terms={"own_gap": lookup(own_gap)})
+        ),
+        "points": partial(
+            _fit_other,
+            history,
+            fit=partial(fit_terms, terms={"gap": gap, "points_gap": points_gap}),
+        ),
     }
-    for name, predictions in recipes.items():
-        fitted = fit_price_model(_with_predictions(props, predictions))
+    for name, fit in recipes.items():
+        fitted = fit(props)
         if fitted is None:
             raise ValueError("too few props to diagnose")
-        yield f"weight recipe={name} {_number('weight', fitted.weight, 4)}"
-    yield from diagnose(
-        props,
-        {name: partial(_fit_other, predictions) for name, predictions in recipes.items()},
-    )
+        weights = (
+            fitted.model.weights
+            if isinstance(fitted.model, TermModel)
+            else {"gap": fitted.model.weight.value}
+        )
+        for term, weight in weights.items():
+            yield f"weight recipe={name} term={term} weight={weight:+.4f}"
+    yield from diagnose(props, recipes, leads={"lead": "history", "lead_over_old": "old"})
+
+
+def points_gap(props: Sequence[PricedProp], scales: Scales) -> np.ndarray:
+    """Return the gap in the markets that count points, and 0 in the others."""
+    return gap(props, scales) * np.array([prop.market in WITH_POINTS for prop in props])
 
 
 class _OtherPrediction:
-    """A fitted price model that reads another prediction than the one in the prop."""
+    """A fitted model that reads another prediction than the one in the prop."""
 
-    def __init__(self, model: PriceModel, predictions: Mapping[QuoteKey, float]) -> None:
-        self._model, self._predictions = model, predictions
-        self.weight = model.weight
+    def __init__(
+        self, model: PriceModel | TermModel, predictions: Mapping[QuoteKey, float]
+    ) -> None:
+        self.model, self._predictions = model, predictions
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
-        return self._model.probability_over(_with_predictions(props, self._predictions))
+        return self.model.probability_over(_with_predictions(props, self._predictions))
 
 
 def _fit_other(
-    predictions: Mapping[QuoteKey, float], props: Sequence[PricedProp]
+    predictions: Mapping[QuoteKey, float],
+    props: Sequence[PricedProp],
+    *,
+    fit: Callable[[Sequence[PricedProp]], PriceModel | TermModel | None] = fit_price_model,
 ) -> _OtherPrediction | None:
-    fitted = fit_price_model(_with_predictions(props, predictions))
+    fitted = fit(_with_predictions(props, predictions))
     return None if fitted is None else _OtherPrediction(fitted, predictions)
 
 
@@ -205,7 +237,7 @@ def score_lines(found: Props, others: Predictions, *, show_misses: bool = True) 
         score = judge(experiment, model=model)
         levels = passes(score)
         yield (
-            f"score experiment={experiment} {_number('weight', fitted.weight, 4)} "
+            f"score experiment={experiment} {_number('weight', fitted.model.weight, 4)} "
             f"{_score_numbers(score)}"
         )
         for market, gain in score.market_gains.items():
@@ -225,7 +257,7 @@ def score_lines(found: Props, others: Predictions, *, show_misses: bool = True) 
         yield f"levels experiment={experiment} " + " ".join(
             f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
         )
-        keep = 2 in levels and fitted.weight.value > 0
+        keep = 2 in levels and fitted.model.weight.value > 0
         yield f"decision experiment={experiment} result={'keep' if keep else 'drop'}"
         if keep:
             kept[experiment], models[experiment] = levels, model
@@ -301,8 +333,12 @@ def _add_market(
         props.extend(priced.props)
         with clock.step("players"):
             keys = [prop_key(row) for row in lined]
-            for name, values in predict_players(season, prepared.rows, lined).items():
-                others.setdefault(name, {}).update(zip(keys, values.tolist(), strict=True))
+            names = SCORED if REGISTERED else DIAGNOSED
+            values = predict_players(season, prepared.rows, lined, names=names)
+            if not REGISTERED:
+                values["expected_miss"] = expected_misses(season, prepared.rows, lined)
+            for name, found_values in values.items():
+                others.setdefault(name, {}).update(zip(keys, found_values.tolist(), strict=True))
         yield (
             f"props market={market} season={season} "
             f"n={len(priced.props)} unpriced={priced.n_unpriced}"

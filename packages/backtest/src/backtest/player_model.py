@@ -10,6 +10,9 @@ playing 12 hours before an early tip.
 No model here sees ``COUNTERS``. They count from the first stored season and never
 start again, so most of a new season lies above every value in the fit. The
 number of games in the history stops at one season for the same reason.
+
+``history_no_reports`` does not see ``REPORTS`` either. Before 2025-12-22 a stored injury
+report can be up to 30 minutes from the future. A model without them cannot gain from that.
 """
 
 from __future__ import annotations
@@ -33,6 +36,18 @@ HISTORY_NAMES = (
     "games",
 )
 COUNTERS = ("player_games_played", "team_games_played", "opp_games_played")
+REPORTS = (
+    "injury_report_available",
+    "player_injury_out",
+    "player_injury_doubtful",
+    "player_injury_questionable",
+    "player_injury_probable",
+    "team_teammates_out",
+    "team_teammates_doubtful",
+    "team_teammates_questionable",
+    "team_missing_min_out",
+    "opp_players_out",
+)
 MOST_GAMES = 82
 # Every feature and the hours before tip, as in the current model.
 BASE = VariantSpec("pooled", "mean", "direct", False)
@@ -60,12 +75,14 @@ class PlayerModel:
 
     history: bool
     by_minute: bool
+    reports: bool = True
 
 
 MODELS: Mapping[str, PlayerModel] = {
     "more_trees": PlayerModel(history=False, by_minute=False),
     "history": PlayerModel(history=True, by_minute=False),
     "history_by_minute": PlayerModel(history=True, by_minute=True),
+    "history_no_reports": PlayerModel(history=True, by_minute=False, reports=False),
 }
 
 
@@ -81,18 +98,16 @@ def predict_players(
     The models are fitted on the seasons before ``season``. The history of an
     upcoming row also holds the earlier games of its own season.
     """
-    place = {prop_key(row): number for number, row in enumerate(rows)}
-    past = np.array([number for number, row in enumerate(rows) if row.season < season])
-    ahead = np.array([place[prop_key(row)] for row in upcoming])
-    base = design_matrix(rows, BASE, lambda row: row.features, None)
-    base[:, [feature_columns(BASE).index(name) for name in COUNTERS]] = 0.0
-    whole = np.hstack([base, long_history(rows)])
+    past, ahead = _places(season, rows, upcoming)
+    base, history = _base(rows), long_history(rows)
     actual = np.array([row.actual for row in rows])
     minutes = np.array([row.minutes for row in rows])
     found: dict[str, np.ndarray] = {}
     for name in names:
         model = MODELS[name]
-        inputs = whole if model.history else base
+        inputs = np.hstack([base, history]) if model.history else base.copy()
+        if not model.reports:
+            inputs[:, _columns(REPORTS)] = 0.0
         if model.by_minute:
             played = _fit(inputs[past], minutes[past]).predict(inputs[ahead])
             rate = _fit(inputs[past], actual[past] / minutes[past], weight=minutes[past]).predict(
@@ -102,6 +117,43 @@ def predict_players(
         else:
             found[name] = _fit(inputs[past], actual[past]).predict(inputs[ahead])
     return found
+
+
+def expected_misses(
+    season: str, rows: Sequence[LabeledRow], upcoming: Sequence[LabeledRow]
+) -> np.ndarray:
+    """Return how far the model ``history`` is expected to miss each upcoming row.
+
+    A second model learns the absolute misses of the first one on the seasons before
+    ``season``. The first one was fitted on the same rows, so all misses are a
+    little too small. Only their ratios are used.
+    """
+    past, ahead = _places(season, rows, upcoming)
+    inputs = np.hstack([_base(rows), long_history(rows)])
+    actual = np.array([rows[number].actual for number in past])
+    misses = np.abs(actual - _fit(inputs[past], actual).predict(inputs[past]))
+    found = _fit(inputs[past], misses).predict(inputs[ahead])
+    # A sum of trees can leave the range of its target.
+    return np.maximum(found, 0.1 * misses.mean())
+
+
+def _places(
+    season: str, rows: Sequence[LabeledRow], upcoming: Sequence[LabeledRow]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return where the rows before ``season`` and the upcoming ones are."""
+    place = {prop_key(row): number for number, row in enumerate(rows)}
+    past = np.array([number for number, row in enumerate(rows) if row.season < season])
+    return past, np.array([place[prop_key(row)] for row in upcoming])
+
+
+def _base(rows: Sequence[LabeledRow]) -> np.ndarray:
+    inputs = design_matrix(rows, BASE, lambda row: row.features, None)
+    inputs[:, _columns(COUNTERS)] = 0.0
+    return inputs
+
+
+def _columns(names: Sequence[str]) -> list[int]:
+    return [feature_columns(BASE).index(name) for name in names]
 
 
 def long_history(rows: Sequence[LabeledRow]) -> np.ndarray:

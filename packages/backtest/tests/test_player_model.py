@@ -11,6 +11,8 @@ from backtest.player_model import (
     COUNTERS,
     HISTORY_NAMES,
     MODELS,
+    REPORTS,
+    expected_misses,
     long_history,
     predict_players,
 )
@@ -142,6 +144,43 @@ def test_no_result_of_the_predicted_season_reaches_the_fit() -> None:
     assert set(first) == set(MODELS)
     for name in MODELS:
         assert np.array_equal(first[name], second[name])
+
+
+def test_only_the_model_without_reports_ignores_the_injury_report() -> None:
+    rows = league(seed=4)
+    rng = np.random.default_rng(0)
+    changed = [
+        replace(row, features={**row.features, **{name: rng.normal() for name in REPORTS}})
+        for row in rows
+    ]
+    plain, other = (
+        predict_players("2023-24", chosen, [row for row in chosen if row.season == "2023-24"])
+        for chosen in (rows, changed)
+    )
+    for name in MODELS:
+        assert np.array_equal(plain[name], other[name]) == (name == "history_no_reports")
+
+
+def test_the_expected_miss_is_larger_for_a_wild_player() -> None:
+    rng = np.random.default_rng(5)
+    rows = [
+        replace(row, actual=max(0.0, row.actual + (row.player_id % 2) * rng.normal(0, 9)))
+        for row in league(seed=5)
+    ]
+    # The number of games is the same for both kinds, so only the features can tell them apart.
+    rows = [
+        replace(row, features={**row.features, "is_home": float(row.player_id % 2)}) for row in rows
+    ]
+    upcoming = [row for row in rows if row.season == "2023-24"]
+    misses = expected_misses("2023-24", rows, upcoming)
+    wild = np.array([row.player_id % 2 == 1 for row in upcoming])
+    assert misses.min() > 0
+    assert misses[wild].mean() > 1.5 * misses[~wild].mean()
+    last = max(row.game_date_et for row in upcoming)
+    changed = [
+        replace(row, actual=row.actual + 50.0) if row.game_date_et == last else row for row in rows
+    ]
+    assert np.array_equal(misses, expected_misses("2023-24", changed, upcoming))
 
 
 def test_the_plain_model_does_not_see_the_history() -> None:

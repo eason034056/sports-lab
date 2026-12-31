@@ -9,12 +9,13 @@ a held-out result into the fit through a later prop.
 
 ``current_gap`` and ``current_side`` compare the line with the prediction of the
 current model, whichever recipe is scored. The gain is over a price that is fitted again on the
-same training dates. The lead is over the recipe named ``current``.
+same training dates. The lead is over another recipe, by default the one named ``current``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from types import MappingProxyType
 
 import numpy as np
 
@@ -59,8 +60,17 @@ def held_out(
     return tested, KnownOver([prop for part in tested for prop in part], np.concatenate(over))
 
 
-def diagnose(props: Sequence[PricedProp], recipes: Mapping[str, Fit]) -> Iterator[str]:
-    """Print the gain of every recipe over the price, in total and by group."""
+def diagnose(
+    props: Sequence[PricedProp],
+    recipes: Mapping[str, Fit],
+    *,
+    leads: Mapping[str, str] = MappingProxyType({"lead": "current"}),
+) -> Iterator[str]:
+    """Print the gain of every recipe over the price, in total and by group.
+
+    ``leads`` names each lead to print and the recipe that it is over. A recipe that
+    is not there is replaced by the price.
+    """
     whole = fit_price_only(props)
     if whole is None:
         raise ValueError("too few props to diagnose")
@@ -75,11 +85,14 @@ def diagnose(props: Sequence[PricedProp], recipes: Mapping[str, Fit]) -> Iterato
             for group, members in groups.items():
                 score = score_model(model, price, members)
                 if score is not None:
-                    lead = gain_over(model, models.get("current", price), members)
+                    over = " ".join(
+                        _number(name, gain_over(model, models.get(base, price), members), 6)
+                        for name, base in leads.items()
+                    )
                     yield (
                         f"diagnosis recipe={name} split={split} group={group} "
                         f"{_number('gain', score.gain, 6)} "
-                        f"{_number('lead', lead, 6)} {_number('bets', score.bets, 4)} "
+                        f"{over} {_number('bets', score.bets, 4)} "
                         f"{_number('price_only_bets', score.price_only_bets, 4)}"
                     )
 
