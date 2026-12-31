@@ -13,7 +13,6 @@ from backtest.player_model import (
     MODELS,
     REPORTS,
     earlier_reports,
-    expected_misses,
     long_history,
     predict_players,
 )
@@ -162,14 +161,6 @@ def test_only_the_model_without_reports_ignores_the_injury_report() -> None:
     )
     for name in MODELS:
         assert np.array_equal(plain[name], other[name]) == (name == "history_no_reports")
-    for name in ("history", "history_no_reports"):
-        before, after = (
-            expected_misses(
-                "2023-24", chosen, [row for row in chosen if row.season == "2023-24"], name=name
-            )
-            for chosen in (rows, changed)
-        )
-        assert np.array_equal(before, after) == (name == "history_no_reports")
 
 
 def test_every_report_is_the_one_of_the_decision_time_before() -> None:
@@ -256,37 +247,6 @@ def test_the_monthly_model_reads_no_result_that_may_still_be_open(late: int, kno
     assert np.array_equal(before[month < 6], after[month < 6])
     assert np.array_equal(before[month == 6], after[month == 6]) != known
     assert not np.array_equal(before[month == 7], after[month == 7])
-
-
-def test_a_product_has_no_expected_misses() -> None:
-    with pytest.raises(ValueError, match="predicts the total"):
-        expected_misses("2023-24", [], [], name="history_by_minute")
-
-
-def test_the_expected_miss_is_larger_for_a_wild_player() -> None:
-    rng = np.random.default_rng(5)
-    rows = [
-        replace(row, actual=max(0.0, row.actual + (row.player_id % 2) * rng.normal(0, 9)))
-        for row in league(seed=5)
-    ]
-    # The number of games is the same for both kinds, so only the features can tell them apart.
-    rows = [
-        replace(row, features={**row.features, "is_home": float(row.player_id % 2)}) for row in rows
-    ]
-    upcoming = [row for row in rows if row.season == "2023-24"]
-    misses = expected_misses("2023-24", rows, upcoming)
-    wild = np.array([row.player_id % 2 == 1 for row in upcoming])
-    assert misses.min() > 0
-    assert misses[wild].mean() > 1.5 * misses[~wild].mean()
-    last = max(row.game_date_et for row in upcoming)
-    changed = [
-        replace(row, actual=row.actual + 50.0) if row.game_date_et == last else row for row in rows
-    ]
-    for name in ("history", "history_no_reports"):
-        before, after = (
-            expected_misses("2023-24", chosen, upcoming, name=name) for chosen in (rows, changed)
-        )
-        assert np.array_equal(before, after)
 
 
 def test_the_plain_model_does_not_see_the_history() -> None:

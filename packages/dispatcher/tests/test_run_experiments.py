@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import random
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from backtest.edge import prop_key
+from backtest.edge import Estimate, KnownOver, fit_price_only, gain_over, prop_key
 from backtest.prepared import load_prepared, save_prepared
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from dispatcher import prepare_data, run_experiments
@@ -36,24 +35,21 @@ def s3(slate: Any, monkeypatch: pytest.MonkeyPatch) -> WriteOnceS3:
     return stored
 
 
-MODELS = ("history", "history_no_reports")
+E10, E12, E15 = "history", "history_no_reports", "history_earlier_reports"
+# In how many of four games each model knows the tired players.
+KNOWS = {E10: 2, E12: 1, E15: 4}
 
 
 def tired_seasons(
-    *, tired_cost: float = 1.0, noise: float = 0.0
+    *, tired_cost: float = 1.0, knows: dict[str, int] = KNOWS
 ) -> tuple[dict[str, list[Any]], dict[str, dict[Any, float]]]:
     """Two seasons of ten markets in which the books miss tired players.
 
-    The prediction in the props is noise. The other player models know the tired players.
-    In half of the games all gaps and expected misses are 3 times as large, so only a
-    recipe with the expected miss reads them right. ``noise`` makes the model without
-    the injury report worse.
+    The prediction in the props is noise. The other player models know the tired players
+    of some games, and have the same noise in the rest.
     """
-    rng = random.Random(0)
     found: dict[str, list[Any]] = {}
-    others: dict[str, dict[Any, float]] = {
-        name: {} for model in MODELS for name in (model, f"{model}_miss")
-    }
+    others: dict[str, dict[Any, float]] = {model: {} for model in knows}
     for seed, name in enumerate(("2023-24", "2024-25"), start=1):
         found[name] = []
         for prop in made_up_season(seed=seed, props=8_000, markets=("pts",), tired_cost=tired_cost):
@@ -66,14 +62,12 @@ def tired_seasons(
                     key=key,
                     market=market,
                     season=name,
-                    clean_injury_clock=point in ("3h", "1h"),
+                    clean_injury_clock=game // 40 % 2 == 0,
                 )
             )
-            size = 3.0 if game // 10 % 2 else 1.0
-            for model in MODELS:
-                others[model][key] = prop.line - 2 * size * prop.features["is_b2b"]
-                others[f"{model}_miss"][key] = 4.0 * size
-            others["history_no_reports"][key] += noise * size * rng.gauss(0.0, 1.0)
+            tired = prop.line - 6 * prop.features["is_b2b"]
+            for model, games in knows.items():
+                others[model][key] = tired if game // 10 % 4 < games else prop.prediction
     return found, others
 
 
@@ -81,80 +75,94 @@ def scored(found: Any, others: Any) -> str:
     return "\n".join(run_experiments.score_lines(found, others))
 
 
-def by_name(out: str, kind: str) -> dict[str, dict[str, str]]:
-    return {row["experiment"]: row for row in printed(out, kind)}
+def the(out: str, kind: str, **chosen: str) -> dict[str, str]:
+    [row] = printed(out, kind, **chosen)
+    return row
 
 
-def test_the_expected_miss_is_kept_and_the_same_predictions_are_not() -> None:
+def test_a_model_that_beats_all_others_is_kept() -> None:
     out = scored(*tired_seasons())
-    scores, levels = by_name(out, "score"), by_name(out, "levels")
-    assert list(scores) == ["E12", "E13", "E14"]
-    for name in scores:
-        assert float(scores[name]["weight"]) > 0
-        assert float(scores[name]["clean_lead"]) > 0
-        assert (levels[name]["level1"], levels[name]["level2"]) == ("pass", "pass")
-        assert [row["market"] for row in printed(out, "market", experiment=name)] == list(MARKETS)
-    # Here E12 predicts the same as E10. The other two add the expected miss.
-    assert float(scores["E12"]["lead_over_e10"]) == 0.0
-    assert {name: row["result"] for name, row in by_name(out, "decision").items()} == {
-        "E12": "drop",
-        "E13": "keep",
-        "E14": "keep",
-    }
-    # E13 reads the injury report, so it is never one for the exam.
-    assert {name: row["exam"] for name, row in by_name(out, "decision").items()} == {
-        "E12": "yes",
-        "E13": "no",
-        "E14": "yes",
-    }
-    (best,) = printed(out, "for_exam")
-    assert (best["experiment"], best["second"], best["tie"]) == ("E14", "E12", "no")
-    old, e10 = printed(out, "reference")
-    assert (old["model"], e10["model"]) == ("old", "history")
-    assert float(old["lead"]) == 0.0 < float(e10["lead"])
+    score = the(out, "score")
+    assert score["experiment"] == "E15"
+    for name in ("weight", "clean_lead", "lead"):
+        assert float(score[name]) > 0
+    # E12 knows less than E10, so the lead over it is larger.
+    assert float(score["lead_over_e12"]) > float(score["lead_over_e10"]) > 0
+    assert (the(out, "levels")["level1"], the(out, "levels")["level2"]) == ("pass", "pass")
+    assert the(out, "decision") == {"experiment": "E15", "result": "keep", "exam": "yes"}
+    assert [row["market"] for row in printed(out, "market", experiment="E15")] == list(MARKETS)
+    references = {row["model"]: float(row["lead"]) for row in printed(out, "reference")}
+    assert list(references) == ["old", E10, E12]
+    assert references["old"] == 0.0 < references[E12] < references[E10] < float(score["lead"])
 
 
-def test_the_simpler_one_goes_to_the_exam_in_a_tie() -> None:
+def test_every_number_is_about_the_named_models_and_props() -> None:
     found, others = tired_seasons()
-    # Almost the same expected miss for everyone, so E14 is almost E12.
-    rng = random.Random(1)
-    others["history_no_reports_miss"] = {
-        key: 5.0 + rng.gauss(0.0, 0.01) for key in others["history_no_reports"]
-    }
-    (best,) = printed(scored(found, others), "for_exam")
-    assert (best["experiment"], best["tie"]) == ("E12", "yes")
+    out = scored(found, others)
+    first, second = found.values()
+    recipes = run_experiments.recipes_for([*first, *second], others, (E10, E12, E15))
+    over = {n: KnownOver(second, fit(first).probability_over(second)) for n, fit in recipes.items()}
+    over["price"] = KnownOver(second, fit_price_only(first).probability_over(second))
+    clean = [prop for prop in second if prop.clean_injury_clock]
+    reb = [prop for prop in second if prop.market == "reb"]
+    score, market = the(out, "score"), the(out, "market", market="reb")
+    for row, name, base, props in (
+        (score, "gain", "price", second),
+        (score, "clean_gain", "price", clean),
+        (score, "lead", "old", second),
+        (score, "clean_lead", "old", clean),
+        (score, "lead_over_e10", E10, second),
+        (score, "lead_over_e12", E12, second),
+        (market, "gain", "price", reb),
+        (market, "lead", "old", reb),
+        (market, "lead_over_e10", E10, reb),
+        (market, "lead_over_e12", E12, reb),
+    ):
+        expected = gain_over(over[E15], over[base], props)
+        assert row[name] == f"{expected.value:+.6f}", name
+        assert row[f"{name}_error"] == f"{expected.error:.6f}", name
+        assert row[f"{name}_n"] == str(expected.n), name
+
+
+def test_a_model_that_is_as_good_as_the_base_only_meets_the_exam_conditions() -> None:
+    out = scored(*tired_seasons(knows={E10: 4, E12: 1, E15: 4}))
+    assert float(the(out, "score")["lead_over_e10"]) == 0.0
+    assert the(out, "decision") == {"experiment": "E15", "result": "drop", "exam": "yes"}
+
+
+@pytest.mark.parametrize(("size", "result"), [(2.4, "drop"), (2.6, "keep")])
+def test_the_lead_over_the_base_must_be_above_the_mark(
+    size: float, result: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_experiments, "gain_over", lambda *_: Estimate(size, 1.0, 10))
+    assert the(scored(*tired_seasons()), "decision")["result"] == result
 
 
 def test_nothing_is_kept_when_the_books_are_right() -> None:
     out = scored(*tired_seasons(tired_cost=0.0))
-    assert {row["result"] for row in printed(out, "decision")} == {"drop"}
-    assert {row["exam"] for row in printed(out, "decision")} == {"no"}
-    assert {row["level1"] for row in printed(out, "levels")} == {"fail"}
-    assert printed(out, "for_exam") == [{"experiment": "none"}]
+    assert the(out, "decision") == {"experiment": "E15", "result": "drop", "exam": "no"}
+    assert the(out, "levels")["level1"] == "fail"
 
 
 def test_a_weight_below_zero_is_never_kept() -> None:
     found, others = tired_seasons()
     lines = {prop.key: prop.line for props in found.values() for prop in props}
-    for model in MODELS:
-        others[model] = {key: 2 * lines[key] - value for key, value in others[model].items()}
+    others[E15] = {key: 2 * lines[key] - value for key, value in others[E15].items()}
     out = scored(found, others)
-    assert all(float(row["weight"]) < 0 for row in printed(out, "score"))
-    assert {row["level2"] for row in printed(out, "levels")} == {"pass"}
-    assert {row["result"] for row in printed(out, "decision")} == {"drop"}
-    assert {row["exam"] for row in printed(out, "decision")} == {"no"}
+    assert float(the(out, "score")["weight"]) < 0
+    assert the(out, "levels")["level2"] == "pass"
+    assert the(out, "decision") == {"experiment": "E15", "result": "drop", "exam": "no"}
 
 
 def test_every_decision_needs_level_two(monkeypatch: pytest.MonkeyPatch) -> None:
-    found, others = tired_seasons()
     monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 3})
-    decisions = by_name(scored(found, others), "decision")
-    assert {(row["result"], row["exam"]) for row in decisions.values()} == {("drop", "no")}
+    decision = the(scored(*tired_seasons()), "decision")
+    assert (decision["result"], decision["exam"]) == ("drop", "no")
 
 
 def test_no_result_of_the_second_season_reaches_the_fit(monkeypatch: pytest.MonkeyPatch) -> None:
     found, others = tired_seasons()
-    for name in ("fit_price_only", "fit_terms"):
+    for name in ("fit_price_only", "fit_price_model"):
         real_fit = getattr(run_experiments, name)
 
         def fit(props: Any, *rest: Any, real_fit: Any = real_fit, **named: Any) -> Any:
@@ -166,18 +174,9 @@ def test_no_result_of_the_second_season_reaches_the_fit(monkeypatch: pytest.Monk
         **found,
         "2024-25": [replace(p, actual=2 * p.line - p.actual) for p in found["2024-25"]],
     }
-    before, after = (by_name(scored(props, others), "score") for props in (found, flipped))
-    for name in ("E12", "E13", "E14"):
-        assert before[name]["weight"] == after[name]["weight"]
-        assert before[name]["gain"] != after[name]["gain"]
-
-
-def test_a_worse_model_without_reports_changes_only_its_own_experiments() -> None:
-    plain, worse = (by_name(scored(*tired_seasons(noise=n)), "score") for n in (0.0, 4.0))
-    assert plain["E13"] == worse["E13"]
-    for name in ("E12", "E14"):
-        assert float(worse[name]["gain"]) < float(plain[name]["gain"])
-        assert float(worse[name]["lead_over_e10"]) < float(plain[name]["lead_over_e10"])
+    before, after = (the(scored(props, others), "score") for props in (found, flipped))
+    assert before["weight"] == after["weight"]
+    assert before["gain"] != after["gain"]
 
 
 def test_the_trial_draws_the_tired_players_away() -> None:
@@ -228,7 +227,7 @@ def test_a_score_uses_the_real_results(
     monkeypatch.setattr(
         run_experiments,
         "score_lines",
-        lambda found, others: seen.append(found) or iter(["score x=1"]),
+        lambda found, others: seen.append((found, others)) or iter(["score x=1"]),
     )
     store = S3ArtifactStore(s3, "models")
     prepared = load_prepared(store, "s3://models/prepared/first/pts/manifest.json")
@@ -238,8 +237,12 @@ def test_a_score_uses_the_real_results(
     assert run_experiments.main(argv, env=ENV, s3=s3) == 0
     out = capsys.readouterr().out
     assert "score x=1" in out and "drawn" not in out
-    assert list(seen[0]) == ["2023-24", "2024-25"]
-    for props in seen[0].values():
+    [(found, others)] = seen
+    assert list(others) == [E10, E12, E15]
+    assert list(found) == ["2023-24", "2024-25"]
+    keys = {prop.key for props in found.values() for prop in props}
+    assert all(set(predictions) == keys for predictions in others.values())
+    for props in found.values():
         assert len(props) == N
         assert all(prop.actual == real[prop.key] for prop in props)
 
@@ -326,7 +329,7 @@ def test_a_score_that_breaks_halfway_shows_nothing(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(found: Any, others: Any) -> Any:
-        yield "score experiment=E12 gain=1"
+        yield "score experiment=E15 gain=1"
         raise ValueError("it broke")
 
     monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))

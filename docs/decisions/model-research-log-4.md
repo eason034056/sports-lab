@@ -88,3 +88,11 @@ All numbers are from held-out dates of 2023-24, except the weights. Run 52919233
 - **What would end this idea.** If E15 fails level 2, the injury report ends as an input of our recipes until its stored times are corrected. The rule "no other model with the injury report" holds in every case.
 - **The next round.** Its new models cannot read the injury report, whatever the score shows. If E15 is kept, it is the recipe that they must beat. If not, that is E10. If E15 fails level 2, the long history has failed twice without the newest report, in E12 and E15. Then the rule about two failures with the same reason holds: the next round does not add to that reason. It tests the reason itself in 2023-24, or it takes another reason.
 - **What we expect.** E15 was behind E10 in 2023-24, so it will most likely not be kept, and this would be the second round in a row that keeps nothing. E12 had about the same lead in 2023-24 and none in 2024-25, so E15 may well fail too. We score it because it is the only registered recipe that reads the news without the doubt about the stored times. After this, 14 experiments have been judged on 2024-25. The errors may be 7% to 20% too small, as written for E10.
+
+### More exact words, before the score of E15 (2026-12-31)
+
+These change no keep rule and no exam rule.
+
+- **If E15 fails level 2,** the injury report ends as an input of new recipes, until its stored times are corrected. E10 stays only as the base that they are compared with.
+- **The long history** may stay as an input of a new recipe in that case. But the reason that the recipe is registered for must be another one. The other way in the registration stays open too: to test the reason itself in 2023-24.
+- **"What else must be true".** If point 1 or 2 is false, we write that the long history is not supported as a reason. Point 3 is about old news only. If the lead over E12 is more than 2.5 errors, we write that old news is supported in 2024-25.

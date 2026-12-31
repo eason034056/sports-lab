@@ -52,11 +52,10 @@ from backtest.edge import (
     prop_key,
 )
 from backtest.made_up import with_drawn_results
-from backtest.pass_marks import MARK, Score, choose, passes, score_experiment
-from backtest.player_model import expected_misses, predict_players
+from backtest.pass_marks import MARK, Score, passes, score_experiment
+from backtest.player_model import predict_players
 from backtest.prepared import PreparedMarket, copy_prepared, load_prepared
 from backtest.roi import QuoteKey
-from backtest.signals import TermModel, fit_terms, lookup
 from db.constants import MARKETS
 from models.artifacts import LocalArtifactStore, S3ArtifactStore
 from models.contract import require_market
@@ -67,12 +66,12 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 # True once the experiments of the current round are in the research log.
-REGISTERED = False
-# The recipe of each experiment, from the simplest to the most complex.
-EXPERIMENTS = {"E12": "no_reports", "E13": "own_spread", "E14": "clean_own_spread"}
-# Only a recipe that never reads the injury report may go to the mock exam.
-FOR_EXAM = ("E12", "E14")
-PLAYER_MODELS = ("history", "history_no_reports")
+REGISTERED = True
+# The player model of each experiment.
+EXPERIMENTS = {"E15": "history_earlier_reports"}
+# The earlier experiments that the score compares with: E10 is the base.
+REFERENCES = {"E10": "history", "E12": "history_no_reports"}
+SCORED = (*REFERENCES.values(), *EXPERIMENTS.values())
 # The player models that the diagnosis compares with the old one, and the leads it prints.
 DIAGNOSED = ("history", "history_no_reports", "history_earlier_reports", "history_monthly")
 LEADS = {
@@ -133,13 +132,9 @@ def main(
 
 
 def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
-    """Compare the player models of round 5 on held-out dates of one season."""
+    """Compare the player models of the last diagnosis on held-out dates of one season."""
     [props] = found.values()
-    old = {prop.key: prop.prediction for prop in props}
-    recipes = {
-        "old": partial(_fit_other, old),
-        **{name: partial(_fit_other, others[name]) for name in DIAGNOSED},
-    }
+    recipes = recipes_for(props, others, DIAGNOSED)
     for name, fit in recipes.items():
         fitted = fit(props)
         if fitted is None:
@@ -149,53 +144,34 @@ def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
 
 
 def recipes_for(
-    props: Sequence[PricedProp], others: Predictions
+    props: Sequence[PricedProp], others: Predictions, names: Sequence[str]
 ) -> dict[str, Callable[[Sequence[PricedProp]], _OtherPrediction | None]]:
-    """Return how to fit each recipe of the last score, round 4, on a part of ``props``.
+    """Return how to fit each named player model on a part of ``props``.
 
-    ``old`` is the current player model and ``history`` is E10. ``no_reports`` is E10
-    without the injury report. The other two divide the gap by the expected miss of that
-    player and game: ``own_spread`` for E10 and ``clean_own_spread`` for ``no_reports``.
+    ``old`` is the current player model, whose prediction is already in the prop.
     """
-
-    def own_spread(name: str) -> Callable[[Sequence[PricedProp]], _OtherPrediction | None]:
-        predictions, misses = others[name], others[f"{name}_miss"]
-        own_gap = {p.key: (predictions[p.key] - p.line) / misses[p.key] for p in props}
-        fit = partial(fit_terms, terms={"own_gap": lookup(own_gap)})
-        return partial(_fit_other, predictions, fit=fit)
-
+    old = {prop.key: prop.prediction for prop in props}
     return {
-        "old": partial(_fit_other, {prop.key: prop.prediction for prop in props}),
-        "history": partial(_fit_other, others["history"]),
-        "no_reports": partial(_fit_other, others["history_no_reports"]),
-        "own_spread": own_spread("history"),
-        "clean_own_spread": own_spread("history_no_reports"),
+        "old": partial(_fit_other, old),
+        **{name: partial(_fit_other, others[name]) for name in names},
     }
 
 
 class _OtherPrediction:
     """A fitted model that reads another prediction than the one in the prop."""
 
-    def __init__(
-        self, model: PriceModel | TermModel, predictions: Mapping[QuoteKey, float]
-    ) -> None:
+    def __init__(self, model: PriceModel, predictions: Mapping[QuoteKey, float]) -> None:
         self._model, self._predictions = model, predictions
-        if isinstance(model, TermModel):
-            [self.weight] = model.weights.values()
-        else:
-            self.weight = model.weight.value
+        self.weight = model.weight.value
 
     def probability_over(self, props: Sequence[PricedProp]) -> np.ndarray:
         return self._model.probability_over(_with_predictions(props, self._predictions))
 
 
 def _fit_other(
-    predictions: Mapping[QuoteKey, float],
-    props: Sequence[PricedProp],
-    *,
-    fit: Callable[[Sequence[PricedProp]], PriceModel | TermModel | None] = fit_price_model,
+    predictions: Mapping[QuoteKey, float], props: Sequence[PricedProp]
 ) -> _OtherPrediction | None:
-    fitted = fit(_with_predictions(props, predictions))
+    fitted = fit_price_model(_with_predictions(props, predictions))
     return None if fitted is None else _OtherPrediction(fitted, predictions)
 
 
@@ -219,12 +195,13 @@ def trial_lines(found: Props, others: Predictions) -> Iterator[str]:
 def score_lines(found: Props, others: Predictions) -> Iterator[str]:
     """Fit the experiments on the first season and judge them on the second.
 
-    ``levels`` compares with the old player model, as for E10. ``keep`` needs a lead over
-    E10. ``exam`` says whether the agent may recommend the recipe for the mock exam.
+    ``levels`` compares with the old player model, as for E10. ``keep`` also needs a lead
+    over E10. ``exam`` says whether the scores allow a mock exam. The self-checks come after.
     """
     first, second = (found[season] for season in SELECTION_LINE_SEASONS)
     price_only = fit_price_only(first)
-    fitted = {name: fit(first) for name, fit in recipes_for([*first, *second], others).items()}
+    recipes = recipes_for([*first, *second], others, SCORED)
+    fitted = {name: fit(first) for name, fit in recipes.items()}
     if price_only is None or None in fitted.values():
         raise ValueError("too few props to fit")
     price_over = KnownOver(second, price_only.probability_over(second))
@@ -237,49 +214,42 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
         region="all",
         markets=MARKETS,
     )
-    for_exam: dict[str, set[int]] = {}
+    clean = [prop for prop in second if prop.clean_injury_clock]
+
+    def leads(name: str, props: Sequence[PricedProp]) -> str:
+        return " ".join(
+            _number(f"lead_over_{base.lower()}", gain_over(over[name], over[model], props), 6)
+            for base, model in REFERENCES.items()
+        )
+
     for experiment, name in EXPERIMENTS.items():
         weight = fitted[name].weight
         score = judge(experiment, model=over[name])
         levels = passes(score)
-        lead = gain_over(over[name], over["history"], second)
-        clean = [prop for prop in second if prop.clean_injury_clock]
+        lead = gain_over(over[name], over[REFERENCES["E10"]], second)
         yield (
             f"score experiment={experiment} weight={weight:+.4f} {_score_numbers(score)} "
             f"{_number('clean_lead', gain_over(over[name], over['old'], clean), 6)} "
-            f"{_number('lead_over_e10', lead, 6)}"
+            f"{leads(name, second)}"
         )
         for market, gain in score.market_gains.items():
             chosen = [prop for prop in second if prop.market == market]
             yield (
                 f"market experiment={experiment} market={market} {_number('gain', gain, 6)} "
                 f"{_number('lead', gain_over(over[name], over['old'], chosen), 6)} "
-                f"{_number('lead_over_e10', gain_over(over[name], over['history'], chosen), 6)} "
-                f"{_number('bets', score.market_bets[market], 4)}"
+                f"{leads(name, chosen)} {_number('bets', score.market_bets[market], 4)}"
             )
         yield f"levels experiment={experiment} " + " ".join(
             f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
         )
-        keep = 2 in levels and weight > 0 and lead.value > MARK * lead.error
-        exam = experiment in FOR_EXAM and 2 in levels and weight > 0
+        exam = 2 in levels and weight > 0
+        keep = exam and lead.value > MARK * lead.error
         yield (
             f"decision experiment={experiment} result={'keep' if keep else 'drop'} "
             f"exam={'yes' if exam else 'no'}"
         )
-        if exam:
-            for_exam[experiment] = levels
-    for name in ("old", "history"):
+    for name in ("old", *REFERENCES.values()):
         yield f"reference model={name} {_score_numbers(judge(name, model=over[name]))}"
-    order = {name: place for place, name in enumerate(EXPERIMENTS)}
-    models = {experiment: over[EXPERIMENTS[experiment]] for experiment in for_exam}
-    best = choose(for_exam, models, order, (), price_over, second)
-    if best is None:
-        yield "for_exam experiment=none"
-    else:
-        yield (
-            f"for_exam experiment={best.name} level={best.level} second={best.second or 'none'} "
-            f"tie={'yes' if best.tie else 'no'} {_number('lead', best.lead, 6)}"
-        )
 
 
 def _gather(
@@ -332,10 +302,8 @@ def _add_market(
         props.extend(priced.props)
         with clock.step("players"):
             keys = [prop_key(row) for row in lined]
-            names = PLAYER_MODELS if REGISTERED else DIAGNOSED
+            names = SCORED if REGISTERED else DIAGNOSED
             values = predict_players(season, prepared.rows, lined, names=names)
-            for name in PLAYER_MODELS if REGISTERED else ():
-                values[f"{name}_miss"] = expected_misses(season, prepared.rows, lined, name=name)
             for name, found_values in values.items():
                 others.setdefault(name, {}).update(zip(keys, found_values.tolist(), strict=True))
         yield (
