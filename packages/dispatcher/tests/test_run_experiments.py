@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from backtest.edge import Estimate, KnownOver, fit_price_only, gain_over, prop_key
+from backtest.edge import KnownOver, fit_price_only, gain_over, prop_key
 from backtest.prepared import load_prepared, save_prepared
 from db.constants import MARKETS, SNAPSHOT_POINTS
 from dispatcher import prepare_data, run_experiments
@@ -37,7 +37,7 @@ def s3(slate: Any, monkeypatch: pytest.MonkeyPatch) -> WriteOnceS3:
 
 E10, E12, E15 = "history", "history_no_reports", "history_earlier_reports"
 # In how many of four games each model knows the tired players.
-KNOWS = {E10: 2, E12: 1, E15: 4}
+KNOWS = {E12: 1, E15: 2, E10: 4}
 
 
 def tired_seasons(
@@ -80,27 +80,27 @@ def the(out: str, kind: str, **chosen: str) -> dict[str, str]:
     return row
 
 
-def test_a_model_that_beats_all_others_is_kept() -> None:
+def test_a_model_that_passes_both_levels_stands() -> None:
     out = scored(*tired_seasons())
     score = the(out, "score")
-    assert score["experiment"] == "E15"
+    assert score["experiment"] == "E10"
     for name in ("weight", "clean_lead", "lead"):
         assert float(score[name]) > 0
-    # E12 knows less than E10, so the lead over it is larger.
-    assert float(score["lead_over_e12"]) > float(score["lead_over_e10"]) > 0
+    # E12 knows less than E15, so the lead over it is larger.
+    assert float(score["lead_over_e12"]) > float(score["lead_over_e15"]) > 0
     assert (the(out, "levels")["level1"], the(out, "levels")["level2"]) == ("pass", "pass")
-    assert the(out, "decision") == {"experiment": "E15", "result": "keep", "exam": "yes"}
-    assert [row["market"] for row in printed(out, "market", experiment="E15")] == list(MARKETS)
+    assert the(out, "decision") == {"experiment": "E10", "result": "stands"}
+    assert [row["market"] for row in printed(out, "market", experiment="E10")] == list(MARKETS)
     references = {row["model"]: float(row["lead"]) for row in printed(out, "reference")}
-    assert list(references) == ["old", E10, E12]
-    assert references["old"] == 0.0 < references[E12] < references[E10] < float(score["lead"])
+    assert list(references) == ["old", E12, E15]
+    assert references["old"] == 0.0 < references[E12] < references[E15] < float(score["lead"])
 
 
 def test_every_number_is_about_the_named_models_and_props() -> None:
     found, others = tired_seasons()
     out = scored(found, others)
     first, second = found.values()
-    recipes = run_experiments.recipes_for([*first, *second], others, (E10, E12, E15))
+    recipes = run_experiments.recipes_for([*first, *second], others, (E12, E15, E10))
     over = {n: KnownOver(second, fit(first).probability_over(second)) for n, fit in recipes.items()}
     over["price"] = KnownOver(second, fit_price_only(first).probability_over(second))
     clean = [prop for prop in second if prop.clean_injury_clock]
@@ -111,53 +111,49 @@ def test_every_number_is_about_the_named_models_and_props() -> None:
         (score, "clean_gain", "price", clean),
         (score, "lead", "old", second),
         (score, "clean_lead", "old", clean),
-        (score, "lead_over_e10", E10, second),
         (score, "lead_over_e12", E12, second),
+        (score, "lead_over_e15", E15, second),
         (market, "gain", "price", reb),
         (market, "lead", "old", reb),
-        (market, "lead_over_e10", E10, reb),
         (market, "lead_over_e12", E12, reb),
+        (market, "lead_over_e15", E15, reb),
     ):
-        expected = gain_over(over[E15], over[base], props)
+        expected = gain_over(over[E10], over[base], props)
         assert row[name] == f"{expected.value:+.6f}", name
         assert row[f"{name}_error"] == f"{expected.error:.6f}", name
         assert row[f"{name}_n"] == str(expected.n), name
 
 
-def test_a_model_that_is_as_good_as_the_base_only_meets_the_exam_conditions() -> None:
-    out = scored(*tired_seasons(knows={E10: 4, E12: 1, E15: 4}))
-    assert float(the(out, "score")["lead_over_e10"]) == 0.0
-    assert the(out, "decision") == {"experiment": "E15", "result": "drop", "exam": "yes"}
+def test_the_other_recipes_do_not_change_the_decision() -> None:
+    out = scored(*tired_seasons(knows={E12: 4, E15: 4, E10: 4}))
+    assert float(the(out, "score")["lead_over_e12"]) == 0.0
+    assert the(out, "decision") == {"experiment": "E10", "result": "stands"}
 
 
-@pytest.mark.parametrize(("size", "result"), [(2.4, "drop"), (2.6, "keep")])
-def test_the_lead_over_the_base_must_be_above_the_mark(
-    size: float, result: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(run_experiments, "gain_over", lambda *_: Estimate(size, 1.0, 10))
-    assert the(scored(*tired_seasons()), "decision")["result"] == result
-
-
-def test_nothing_is_kept_when_the_books_are_right() -> None:
+def test_nothing_stands_when_the_books_are_right() -> None:
     out = scored(*tired_seasons(tired_cost=0.0))
-    assert the(out, "decision") == {"experiment": "E15", "result": "drop", "exam": "no"}
+    assert the(out, "decision") == {"experiment": "E10", "result": "falls"}
     assert the(out, "levels")["level1"] == "fail"
 
 
-def test_a_weight_below_zero_is_never_kept() -> None:
+def test_a_weight_below_zero_never_stands() -> None:
     found, others = tired_seasons()
     lines = {prop.key: prop.line for props in found.values() for prop in props}
-    others[E15] = {key: 2 * lines[key] - value for key, value in others[E15].items()}
+    others[E10] = {key: 2 * lines[key] - value for key, value in others[E10].items()}
     out = scored(found, others)
     assert float(the(out, "score")["weight"]) < 0
     assert the(out, "levels")["level2"] == "pass"
-    assert the(out, "decision") == {"experiment": "E15", "result": "drop", "exam": "no"}
+    assert the(out, "decision") == {"experiment": "E10", "result": "falls"}
 
 
-def test_every_decision_needs_level_two(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_level_three_is_not_needed_to_stand(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 2})
+    assert the(scored(*tired_seasons()), "decision")["result"] == "stands"
+
+
+def test_level_two_is_needed_to_stand(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run_experiments, "passes", lambda score: {1, 3})
-    decision = the(scored(*tired_seasons()), "decision")
-    assert (decision["result"], decision["exam"]) == ("drop", "no")
+    assert the(scored(*tired_seasons()), "decision")["result"] == "falls"
 
 
 def test_no_result_of_the_second_season_reaches_the_fit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -182,7 +178,7 @@ def test_no_result_of_the_second_season_reaches_the_fit(monkeypatch: pytest.Monk
 def test_the_trial_draws_the_tired_players_away() -> None:
     out = "\n".join(run_experiments.trial_lines(*tired_seasons()))
     assert all(line.startswith("drawn ") for line in out.splitlines())
-    assert "result=drop" in out and "result=keep" not in out and "level1=pass" not in out
+    assert "result=falls" in out and "result=stands" not in out and "level1=pass" not in out
 
 
 def test_an_experiment_that_passes_on_drawn_results_fails_the_trial(
@@ -238,7 +234,7 @@ def test_a_score_uses_the_real_results(
     out = capsys.readouterr().out
     assert "score x=1" in out and "drawn" not in out
     [(found, others)] = seen
-    assert list(others) == [E10, E12, E15]
+    assert list(others) == [E12, E15, E10]
     assert list(found) == ["2023-24", "2024-25"]
     keys = {prop.key for props in found.values() for prop in props}
     assert all(set(predictions) == keys for predictions in others.values())
@@ -329,7 +325,7 @@ def test_a_score_that_breaks_halfway_shows_nothing(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(found: Any, others: Any) -> Any:
-        yield "score experiment=E15 gain=1"
+        yield "score experiment=E10 gain=1"
         raise ValueError("it broke")
 
     monkeypatch.setattr(run_experiments, "MARKETS", ("pts",))

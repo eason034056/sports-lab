@@ -8,8 +8,8 @@ Starting ``2025-12-22 09:00`` Eastern the name is
 every 15 minutes. ``HH`` is the Eastern hour on a 12-hour clock, from 01 to
 12. ``MM`` is the minute.
 
-Before that change a report was made 30 minutes after the time in its name, and
-``latest_public`` accounts for it.
+Before that change a report was made 30 minutes after the time in its name, or 45
+in the last three days. ``latest_public`` accounts for it.
 
 Given a timestamp ``T``, this module requests only the newest slot that was
 public at ``T``. A 403 or 404 means that slot was not published. The walk then steps
