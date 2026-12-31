@@ -108,7 +108,7 @@ Run 52880808352 at commit `be57554`. Held-out dates of 2023-24, except the weigh
 
 ## Round 4: result (2026-12-31)
 
-Drawn trial: run 52887597992. Score: run 52893742163. Both at commit `df5ce4a` with data `exp-20261229`. In the trial all three failed level 1, as they must.
+Drawn trial: run 52887597992. Score: run 52893742163. Second run: 52902955124, with the same numbers in all 42 lines. All at commit `df5ce4a` with data `exp-20261229`. In the trial all three failed level 1, as they must.
 
 Gains and leads are in squared error, with one error. Fitted on 2023-24, judged on 2024-25.
 
