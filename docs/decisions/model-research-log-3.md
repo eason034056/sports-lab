@@ -144,3 +144,7 @@ The price alone returns -0.43% ± 0.52%. Both references repeat run 52860891493,
 - **E12 ends as a recipe for the exam,** as registered.
 - **The check for results that are too good** finds nothing. The highest return is +1.18%, and the largest gain is 3.1 times that of the old model.
 - **The gain differs by market.** It is above zero in all three for `stl`, `blk`, `fg3m`, `ast`, `reb`, and `ra`, and below zero in all three for `pr` and `pra`. This was seen in 2024-25, so it can not be the reason for a new experiment.
+
+## Where the log goes on
+
+Round 5 and everything after it are in `model-research-log-4.md`, because of the limit of 20 KB for a text file.

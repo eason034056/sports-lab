@@ -403,12 +403,7 @@ def test_before_that_a_trial_reads_only_the_first_season(
     out = capsys.readouterr().out
     assert "bias x=1" in out and "2024-25" not in out
     [(found, others)] = seen
-    assert set(others) == {
-        "history",
-        "history_no_reports",
-        "history_miss",
-        "history_no_reports_miss",
-    }
+    assert set(others) == set(run_experiments.DIAGNOSED)
     keys = {prop.key for prop in found["2023-24"]}
     assert all(set(predictions) == keys for predictions in others.values())
     assert list(found) == ["2023-24"]
@@ -425,55 +420,27 @@ def diagnosed(props: Any, others: Any) -> tuple[dict[str, Any], str]:
     return rows, out
 
 
-def test_the_diagnosis_leads_over_three_recipes() -> None:
-    # The old prediction is noise. E10 knows the tired players, with and without the reports.
+def test_the_diagnosis_leads_over_every_named_model() -> None:
+    # The old prediction is noise. Each new model knows the tired players of more games.
     props = made_up_season(seed=1, tired_cost=1.0, markets=("pts",))
+    old = {prop.key: prop.prediction for prop in props}
     knows = {prop.key: prop.line - 6 * prop.features["is_b2b"] for prop in props}
-    same = dict.fromkeys(knows, 5.0)
-    rows, out = diagnosed(
-        props,
-        {
-            "history": knows,
-            "history_no_reports": knows,
-            "history_miss": same,
-            "history_no_reports_miss": same,
-        },
-    )
-    assert list(rows) == ["old", "history", "no_reports", "own_spread", "clean_own_spread"]
-    assert float(rows["history"]["lead"]) == float(rows["no_reports"]["lead"]) == 0.0
-    assert float(rows["old"]["lead_over_old"]) == 0.0
-    for name in ("history", "no_reports"):
-        assert float(rows[name]["lead_over_old"]) > 3 * float(rows[name]["lead_over_old_error"])
-    # In one market, the same expected miss for everyone changes nothing.
-    assert abs(float(rows["own_spread"]["lead"])) < 2e-5
-    assert abs(float(rows["clean_own_spread"]["lead_over_no_reports"])) < 2e-5
+    others = {
+        name: {key: knows[key] if key[0] % 4 <= place else old[key] for key in knows}
+        for place, name in enumerate(run_experiments.DIAGNOSED)
+    }
+    rows, out = diagnosed(props, others)
+    assert list(rows) == ["old", *run_experiments.DIAGNOSED]
+    leads = {
+        "old": "lead_over_old",
+        "history": "lead",
+        "history_no_reports": "lead_over_no_reports",
+        "history_known_reports": "lead_over_known_reports",
+    }
+    for base, lead in leads.items():
+        assert float(rows[base][lead]) == 0.0
+        after = list(rows)[list(rows).index(base) + 1 :]
+        assert all(float(rows[name][lead]) > 0 for name in after)
     weights = {row["recipe"]: float(row["weight"]) for row in printed(out, "weight")}
     assert list(weights) == list(rows)
-    assert weights["history"] > 0.5
-
-
-@pytest.mark.parametrize("clean", [False, True])
-def test_a_gap_counts_less_for_a_player_with_large_misses(clean: bool) -> None:
-    # Half of the games are wild. Their gaps are 3 times as large and mean the same.
-    props = made_up_season(seed=2, tired_cost=1.0, markets=("pts",))
-    wild = {prop.key: prop.key[0] % 2 == 1 for prop in props}
-    knows = {
-        prop.key: prop.line - (6 if wild[prop.key] else 2) * prop.features["is_b2b"]
-        for prop in props
-    }
-    misses = {key: 9.0 if is_wild else 3.0 for key, is_wild in wild.items()}
-    noise = {prop.key: prop.prediction for prop in props}
-    same = dict.fromkeys(knows, 5.0)
-    # Only one of the two models knows the tired players. The other one is like the old one.
-    good, bad = ("history_no_reports", "history") if clean else ("history", "history_no_reports")
-    rows, _ = diagnosed(
-        props, {good: knows, f"{good}_miss": misses, bad: noise, f"{bad}_miss": same}
-    )
-    better, plain, lead = (
-        ("clean_own_spread", "history", "lead_over_no_reports")
-        if clean
-        else ("own_spread", "no_reports", "lead")
-    )
-    assert float(rows[better][lead]) > 2.5 * float(rows[better][f"{lead}_error"])
-    assert float(rows[plain]["lead_over_old"]) == 0.0
-    assert float(rows[plain][lead]) < 0
+    assert weights["history_monthly"] > 0.5

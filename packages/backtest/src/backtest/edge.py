@@ -184,7 +184,7 @@ def price_props(
                 fair_over=fair_over(quotes[key], line),
                 mean=mean,
                 best=best,
-                clean_injury_clock=_clean_injury_clock(row),
+                clean_injury_clock=clean_injury_clock(row),
                 new_minutes_out=newly_out.get(key, 0.0),
                 features=row.features,
             )
@@ -424,7 +424,7 @@ def minutes_out(row: LabeledRow) -> float | None:
     return float(row.features["team_missing_min_out"])
 
 
-def _clean_injury_clock(row: LabeledRow) -> bool:
+def clean_injury_clock(row: LabeledRow) -> bool:
     # Until 2025-12-22 the league named each hourly report 30 minutes before the time printed in
     # it, and we store the name. A cutoff in the first half of an hour can read a later report.
     return row.as_of.minute >= 30

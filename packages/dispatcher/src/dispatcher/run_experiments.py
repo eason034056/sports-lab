@@ -1,7 +1,7 @@
 """Try or score the experiments of the current round on prepared data.
 
-The experiments, their inputs, and the decision rules are registered in
-``docs/decisions/model-research-log-3.md`` before this runs. The pass marks are those of
+The experiments, their inputs, and the decision rules are registered in the last part of
+``docs/decisions/model-research-log.md`` before this runs. The pass marks are those of
 ``docs/decisions/model-experiments-2026-27.md``. Run
 ``python -m dispatcher.run_experiments --data-id <id>`` with one of these.
 
@@ -66,14 +66,21 @@ from dispatcher.measure_edge import train_before
 from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
-# True once the experiments of the current round are in ``model-research-log-3.md``.
-REGISTERED = True
+# True once the experiments of the current round are in the research log.
+REGISTERED = False
 # The recipe of each experiment, from the simplest to the most complex.
 EXPERIMENTS = {"E12": "no_reports", "E13": "own_spread", "E14": "clean_own_spread"}
 # Only a recipe that never reads the injury report may go to the mock exam.
 FOR_EXAM = ("E12", "E14")
 PLAYER_MODELS = ("history", "history_no_reports")
-LEADS = {"lead": "history", "lead_over_old": "old", "lead_over_no_reports": "no_reports"}
+# The player models that the diagnosis compares with the old one, and the leads it prints.
+DIAGNOSED = ("history", "history_no_reports", "history_known_reports", "history_monthly")
+LEADS = {
+    "lead": "history",
+    "lead_over_old": "old",
+    "lead_over_no_reports": "history_no_reports",
+    "lead_over_known_reports": "history_known_reports",
+}
 DRAW = 1
 
 
@@ -126,9 +133,13 @@ def main(
 
 
 def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
-    """Compare the recipes of round 4 on held-out dates of one season."""
+    """Compare the player models of round 5 on held-out dates of one season."""
     [props] = found.values()
-    recipes = recipes_for(props, others)
+    old = {prop.key: prop.prediction for prop in props}
+    recipes = {
+        "old": partial(_fit_other, old),
+        **{name: partial(_fit_other, others[name]) for name in DIAGNOSED},
+    }
     for name, fit in recipes.items():
         fitted = fit(props)
         if fitted is None:
@@ -140,7 +151,7 @@ def diagnosis_lines(found: Props, others: Predictions) -> Iterator[str]:
 def recipes_for(
     props: Sequence[PricedProp], others: Predictions
 ) -> dict[str, Callable[[Sequence[PricedProp]], _OtherPrediction | None]]:
-    """Return how to fit each recipe on a part of ``props``.
+    """Return how to fit each recipe of the last score, round 4, on a part of ``props``.
 
     ``old`` is the current player model and ``history`` is E10. ``no_reports`` is E10
     without the injury report. The other two divide the gap by the expected miss of that
@@ -321,8 +332,9 @@ def _add_market(
         props.extend(priced.props)
         with clock.step("players"):
             keys = [prop_key(row) for row in lined]
-            values = predict_players(season, prepared.rows, lined, names=PLAYER_MODELS)
-            for name in PLAYER_MODELS:
+            names = PLAYER_MODELS if REGISTERED else DIAGNOSED
+            values = predict_players(season, prepared.rows, lined, names=names)
+            for name in PLAYER_MODELS if REGISTERED else ():
                 values[f"{name}_miss"] = expected_misses(season, prepared.rows, lined, name=name)
             for name, found_values in values.items():
                 others.setdefault(name, {}).update(zip(keys, found_values.tolist(), strict=True))
