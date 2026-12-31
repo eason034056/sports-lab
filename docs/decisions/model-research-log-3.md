@@ -101,3 +101,7 @@ Run 52880808352 at commit `be57554`. Held-out dates of 2023-24, except the weigh
   - **The expected miss (E13, E14).** We try no other form of it, whatever the score shows. If E13 does not lead E10 or E14 does not lead E12, with a value above zero, we also write that the reason is not supported.
   - **The long history without the report (E12).** If E12 fails level 2, the idea ends as a recipe for the exam. Then E10 is not recommended for the mock exam either.
 - **A warning.** After this, 13 experiments have been judged on 2024-25. The errors may be 7% to 20% too small, as written for E10. Inside 2023-24 the lead of E13 over E10 was +0.000084 with an error of 0.000033. If both are the same in 2024-25, it passes 2.5 errors about half of the time, and less if the lead shrinks. E12 and E14 were not ahead of E10 in 2023-24, so they will most likely not be kept. They are here for the mock exam.
+
+### More exact words, before the score of round 4 (2026-12-31)
+
+- **Tie rule for the exam.** As in the locked list, the ranking first keeps only those that pass the highest level. A lead of 2.5 errors or less is a tie only between those. So a recipe that passes level 3 is always picked before one that passes only level 2.
