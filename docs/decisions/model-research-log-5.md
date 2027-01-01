@@ -162,7 +162,7 @@ Gains and leads are in log loss, ± one standard error. In brackets is the numbe
 | | Gain over the price | Lead over the old model | Return |
 |---|---|---|---|
 | **E10**, newest public report | +0.000417 ± 0.000174 (2.4) | +0.000268 ± 0.000107 (2.5) | +1.09% ± 0.58% (1.9) |
-| E10 on the old data, for comparison | +0.000461 ± 0.000173 (2.7) | +0.000294 ± 0.000106 (2.8) | +1.22% ± 0.57% (2.1) |
+| E10 on the old data, run 52936610120 | +0.000461 ± 0.000173 (2.7) | +0.000294 ± 0.000106 (2.8) | +1.22% ± 0.57% (2.1) |
 | E15, earlier reports | +0.000327 ± 0.000165 (2.0) | +0.000178 ± 0.000099 (1.8) | +0.88% ± 0.58% |
 | E12, no report | +0.000173 ± 0.000163 (1.1) | +0.000024 ± 0.000102 (0.2) | +0.41% ± 0.58% |
 | Old model | +0.000149 ± 0.000096 (1.6) | | +0.13% ± 0.56% |
@@ -187,15 +187,15 @@ The price alone returns -0.43% ± 0.52%.
 
 - **Most of the old gain is still there.** It went from +0.000461 to +0.000417. We expected a fall to the level of E15 if the lead over it was all a leak. It did not fall that far. This difference has no error and is no test.
 - **The result is close to the mark, and it still fails.** It does not show that E10 is useless. It shows that one season cannot tell this gain from luck.
-- **The newest public report helps the model.** E10 leads E12 by 3.5 errors and E15 by 2.7. No report of the future is left that can explain this. These are leads over our own models, printed as information. They are not a proven gain over the price, and they change no decision.
-- **Nothing else in the data seems to have moved.** The return of the price alone and the numbers of E12, which read no report, are the same as before.
+- **The newest public report seems to help the model.** E10 leads E12 by 3.5 errors and E15 by 2.7. The errors may be 7% to 20% too small, and then the second number is below the mark. No report of the future is left that can explain this. These are leads over our own models, printed as information. They are not a proven gain over the price, and they change no decision.
+- **Nothing else in the data seems to have moved.** The return of the price alone and the gain and return of E12, which reads no report, are the same as before.
 
 ## The work stops: which data is missing (2027-01-01)
 
 The stop rule asks for this report instead of more models on the same data.
 
-1. **More seasons with prices that no model has seen.** This is the largest gap. If the true gain is the one that we measured, one season passes the mark of 2.5 in about 46% of cases, two in about 81%, and three in about 95% (calculated, with errors that shrink with the square root of the number of seasons). The true gain is more likely smaller, because E10 was picked from many, so these numbers are too good. Only time adds seasons. 2025-26 and 2026-27 are kept for the exams.
-2. **News with the time when it became public.** The injury report is the only news that we read, and the newest one helps. We do not store expected starters, limits on minutes, or late news from reporters. Starters are stored only from 2025-26, and only after a game begins, so no model can use them before a game. Whether such news helps is a guess until it is measured.
-3. **Prices close to the news.** We judge only four decision times for each game. So we cannot see how long a price stays wrong after news, or if a bet at that price was possible. This is where a model that reads news would earn its return.
+1. **More seasons with prices that no model has seen.** This is the largest gap. If the true gain is the one that we measured, one season passes the mark of 2.5 in about 46% of cases, two in about 81%, and three in about 95% (calculated, with errors that shrink with the square root of the number of seasons). The true gain is more likely smaller, because E10 was picked from many, so these numbers are too good. They cover only the mark for the gain. An exam also asks for the return, so to pass one is less likely. Only time adds seasons. 2025-26 and 2026-27 are kept for the exams.
+2. **News with the time when it became public.** The injury report is the only news that we read, and the newest one seems to help. We do not store expected starters, limits on minutes, or late news from reporters. Starters are stored only from 2025-26, and only after a game begins, so no model can use them before a game. Whether such news helps is a guess until it is measured.
+3. **Prices close to the news.** We store prices at only four decision times for each game, and one opening price for each bookmaker. So we cannot see how long a price stays wrong after news, or if a bet at that price was possible. This is where a model that reads news would earn its return.
 
 **For points 2 and 3** the past may not be for sale with a true time. Data that we do not store today is then lost. So the first step that we recommend is to store them from now on, and not to build a new model. This needs new data and a change of `infra/`, and the user decides both. The cost is not known yet.
