@@ -152,3 +152,50 @@ Checks 2, 3, and 4 come from the trial.
 
 - **The return of the price alone moves** by more than 0.52% from -0.43%. A move alone changes the decision in neither direction, and every self-check still applies. A printed `falls` holds at once. A printed `stands` is not final until the reason is written here, and until then there is no new round and no request for an exam. If a test proves a bug in the data, the score stays in the log but does not count, and the data is built and scored again.
 - **The number of props moves** by more than the limit of check 3, and the reason is not a fault in the data. Then the reason is written here before the score, shown by a count that uses no result. Without a reason there is no score. The trial runs again on that commit, with the same seed, and must pass check 4. This does not clear a check 4 that failed.
+
+## E10 on corrected data: result (2027-01-01)
+
+Drawn trial: run 53188012003. Score: run 53192392771. Second run: 53196225417, with the same numbers in every line with data or scores. All at commit `327ef71` with data `exp-20261231-injury2`.
+
+Gains and leads are in log loss, ± one standard error. In brackets is the number of errors. Fitted on 2023-24, judged on 2024-25, 457,413 props.
+
+| | Gain over the price | Lead over the old model | Return |
+|---|---|---|---|
+| **E10**, newest public report | +0.000417 ± 0.000174 (2.4) | +0.000268 ± 0.000107 (2.5) | +1.09% ± 0.58% (1.9) |
+| E10 on the old data, for comparison | +0.000461 ± 0.000173 (2.7) | +0.000294 ± 0.000106 (2.8) | +1.22% ± 0.57% (2.1) |
+| E15, earlier reports | +0.000327 ± 0.000165 (2.0) | +0.000178 ± 0.000099 (1.8) | +0.88% ± 0.58% |
+| E12, no report | +0.000173 ± 0.000163 (1.1) | +0.000024 ± 0.000102 (0.2) | +0.41% ± 0.58% |
+| Old model | +0.000149 ± 0.000096 (1.6) | | +0.13% ± 0.56% |
+
+| Lead of E10 | |
+|---|---|
+| Over E12 | +0.000244 ± 0.000069 (3.5) |
+| Over E15 | +0.000091 ± 0.000034 (2.7) |
+| Over the old model, clean injury clock | +0.000052 ± 0.000183 (0.3) |
+
+The price alone returns -0.43% ± 0.52%.
+
+**Checks before the score.** All four passed. Check 2: the ten markets name commit `ee0277a`. Check 3: every market has the same number of props as in run 52936610120, in both seasons. Check 4: on made-up results E10 failed level 1, as it must.
+
+**Decision, as registered**
+
+- **E10 falls.** Its gain is 2.4 errors and the mark is 2.5, so it fails level 1, and with it levels 2 and 3. Its weight is above zero (+0.323).
+- We withdraw the claim that E10 beats the price and the old model. No kept recipe is left.
+- **The stop rule is met. The work stops.** Mock exams used: 0 of 3. Only the user can decide to go on.
+
+**What we learned**
+
+- **Most of the old gain is still there.** It went from +0.000461 to +0.000417. We expected a fall to the level of E15 if the lead over it was all a leak. It did not fall that far. This difference has no error and is no test.
+- **The result is close to the mark, and it still fails.** It does not show that E10 is useless. It shows that one season cannot tell this gain from luck.
+- **The newest public report helps the model.** E10 leads E12 by 3.5 errors and E15 by 2.7. No report of the future is left that can explain this. These are leads over our own models, printed as information. They are not a proven gain over the price, and they change no decision.
+- **Nothing else in the data seems to have moved.** The return of the price alone and the numbers of E12, which read no report, are the same as before.
+
+## The work stops: which data is missing (2027-01-01)
+
+The stop rule asks for this report instead of more models on the same data.
+
+1. **More seasons with prices that no model has seen.** This is the largest gap. If the true gain is the one that we measured, one season passes the mark of 2.5 in about 46% of cases, two in about 81%, and three in about 95% (calculated, with errors that shrink with the square root of the number of seasons). The true gain is more likely smaller, because E10 was picked from many, so these numbers are too good. Only time adds seasons. 2025-26 and 2026-27 are kept for the exams.
+2. **News with the time when it became public.** The injury report is the only news that we read, and the newest one helps. We do not store expected starters, limits on minutes, or late news from reporters. Starters are stored only from 2025-26, and only after a game begins, so no model can use them before a game. Whether such news helps is a guess until it is measured.
+3. **Prices close to the news.** We judge only four decision times for each game. So we cannot see how long a price stays wrong after news, or if a bet at that price was possible. This is where a model that reads news would earn its return.
+
+**For points 2 and 3** the past may not be for sale with a true time. Data that we do not store today is then lost. So the first step that we recommend is to store them from now on, and not to build a new model. This needs new data and a change of `infra/`, and the user decides both. The cost is not known yet.
