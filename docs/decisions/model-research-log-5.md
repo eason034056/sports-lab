@@ -126,3 +126,29 @@ for s in S:
         print("gap", s, *g[i : i + 6])
 print("CHECK DONE")
 ```
+
+## The data is ready, and two cases named (2027-01-01)
+
+Written before the trial and before the score. No result from the new data was seen.
+
+### Check 1 passed
+
+- The backfill ended at 09:47 UTC on 2027-01-01. Every season from 2020-21 to 2026-27 has `failed 0`, and the last line is `DONE rc 0 errors 0`. The task that built `exp-20261231-injury2` started at 10:31 UTC, after it. All ten markets are written, with 533,100 rows each.
+- The query ran at 08:31 UTC, before the build. The same backfill was still running then, but it goes in order of time and had passed the five seasons of the query: the counts of the query are the same as those in its last lines. The agent asked for no other backfill, and the owner reported none. The list of tasks was not read.
+
+| Season | Decision points | Newest public report stored | An older one used | None | Cannot be parsed | Reports not stored |
+|---|---|---|---|---|---|---|
+| 2020-21 | 4,684 | 1,114 | 3,570 | 0 | 0 | 3,697 |
+| 2021-22 | 5,292 | 5,291 | 1 | 0 | 0 | 1 |
+| 2022-23 | 5,236 | 5,236 | 0 | 0 | 0 | 0 |
+| 2023-24 | 5,276 | 5,271 | 0 | 5 | 0 | 34 |
+| 2024-25 | 5,284 | 5,278 | 6 | 0 | 0 | 1 |
+
+- We asked the NBA site again for 76 of the files that are not stored: 40 drawn for 2020-21, and all of the other seasons. None of the 76 exists. For 2020-21 this is a sample of 40 out of 3,697, and the season only feeds the fit. All 9 requests for a file that is known to exist answered 200.
+
+Checks 2, 3, and 4 come from the trial.
+
+### Two cases that the rules did not name
+
+- **The return of the price alone moves** by more than 0.52% from -0.43%. A move alone changes the decision in neither direction, and every self-check still applies. A printed `falls` holds at once. A printed `stands` is not final until the reason is written here, and until then there is no new round and no request for an exam. If a test proves a bug in the data, the score stays in the log but does not count, and the data is built and scored again.
+- **The number of props moves** by more than the limit of check 3, and the reason is not a fault in the data. Then the reason is written here before the score, shown by a count that uses no result. Without a reason there is no score. The trial runs again on that commit, with the same seed, and must pass check 4. This does not clear a check 4 that failed.
