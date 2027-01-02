@@ -25,6 +25,13 @@ MARKETS: tuple[str, ...] = (
 # Hours before tip (the event's commence_time) at which snapshots are taken.
 OFFSET_HOURS: tuple[int, ...] = (12, 6, 3, 1)
 
+# The news grid. An old injury report was public 30 to 31 minutes after the full hour, so the
+# first price is from before the report and the second from after it.
+NEWS_REPORTS = 6
+NEWS_MINUTES: tuple[int, int] = (25, 40)
+# Six pairs, and one more price when tip is between the two minutes.
+NEWS_POINTS_MAX = 2 * NEWS_REPORTS + 1
+
 # Player props only exist in the historical API after this moment.
 PROPS_START = datetime(2023, 5, 3, 5, 30, tzinfo=UTC)
 

@@ -17,6 +17,7 @@ from .config import (
     ASSUMED_GAMES_PER_SEASON,
     EVENTS_CALL_COST,
     MARKETS,
+    NEWS_POINTS_MAX,
     OFFSET_HOURS,
     REGIONS,
     SEASONS,
@@ -28,6 +29,7 @@ from .credits import CreditGuard, CreditGuardStop
 from .downloader import SeasonStats, download_events, pending_snapshots
 from .events import MAX_STEP_DAYS, discover_events, load_cached_events
 from .importer import SourceNotFoundError, import_snapshots, run_import
+from .points import news_points, offset_points
 
 DEFAULT_OUT = "/workspace/odds-history-raw"
 EXIT_OK, EXIT_PARTIAL, EXIT_USAGE, EXIT_GUARD, EXIT_API = 0, 1, 2, 3, 4
@@ -44,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="2023-24, 2024-25, 2025-26, 2026-27 or all (repeatable)",
     )
     dl.add_argument("--out", default=DEFAULT_OUT, help="raw data directory (outside git)")
+    dl.add_argument(
+        "--news-grid",
+        action="store_true",
+        help="prices before and after each hourly injury report, in place of the four points",
+    )
     dl.add_argument("--limit-games", type=int)
     dl.add_argument("--event-id", action="append", default=[])
     dl.add_argument("--start-date", type=date.fromisoformat)
@@ -144,6 +151,7 @@ def main(
         err("ERROR: ODDS_API_KEY is not set in the environment")
         return EXIT_USAGE
 
+    points = news_points if args.news_grid else offset_points
     guard = CreditGuard(args.max_credits, args.min_remaining, args.max_account_used)
     client = _client(args, key, transport, sleep, guard)
     code = EXIT_OK
@@ -167,7 +175,9 @@ def main(
             say(f"{season}: {len(events)} games found")
             stats = SeasonStats()
             try:
-                stats = download_events(client, guard, out, season, events, clock, log=say)
+                stats = download_events(
+                    client, guard, out, season, events, clock, points=points, log=say
+                )
             finally:
                 _season_summary(say, season, stats)
             if stats.failed:
@@ -212,10 +222,12 @@ def _season_summary(say, season: str, s: SeasonStats) -> None:
 
 def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err) -> int:
     per_call = call_cost(MARKETS, REGIONS)
-    per_game = per_call * len(OFFSET_HOURS)
+    points = news_points if args.news_grid else offset_points
+    per_event = NEWS_POINTS_MAX if args.news_grid else len(OFFSET_HOURS)
+    per_game = per_call * per_event
     say(
         f"dry run: {len(MARKETS)} markets x {len(REGIONS)} region x 10 credits = {per_call} per "
-        f"snapshot; {len(OFFSET_HOURS)} snapshots per game = {per_game} credits per game"
+        f"snapshot; {per_event} snapshots per game = {per_game} credits per game"
     )
     guard = CreditGuard(args.max_credits, args.min_remaining, args.max_account_used)
     client = None
@@ -271,11 +283,11 @@ def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err)
             if args.limit_games:
                 events = events[: args.limit_games]
             if known or events:
-                left = pending_snapshots(out, season, events, clock())
+                left = pending_snapshots(out, season, events, clock(), points=points)
                 games = f"{len(events)} games ({note})"
             else:
                 games_n = args.limit_games or ASSUMED_GAMES_PER_SEASON
-                left = games_n * len(OFFSET_HOURS)
+                left = games_n * per_event
                 games = f"assumed {games_n} games (no cached event list)"
             cost = left * per_call
             total += cost

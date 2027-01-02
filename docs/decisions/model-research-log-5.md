@@ -199,3 +199,5 @@ The stop rule asks for this report instead of more models on the same data.
 3. **Prices close to the news.** We store prices at only four decision times for each game, and one opening price for each bookmaker. So we cannot see how long a price stays wrong after news, or if a bet at that price was possible. This is where a model that reads news would earn its return.
 
 **For points 2 and 3** the past may not be for sale with a true time. Data that we do not store today is then lost. So the first step that we recommend is to store them from now on, and not to build a new model. This needs new data and a change of `infra/`, and the user decides both. The cost is not known yet.
+
+The work goes on in `model-research-log-6.md`, because of the limit of 20 KB for a text file.
