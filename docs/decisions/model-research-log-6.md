@@ -23,12 +23,13 @@ Written before any of these prices was bought or seen.
 
 - A report with an hourly name was public 30 to 31 minutes after the full hour, as measured for pull request 129.
 - So for each game we ask for two prices in each hour: at minute 25, before the report, and at minute 40, after it. The stored price can be up to five minutes older than the moment that we ask for. So the second one is still from after the report.
-- We take the six hours before the game. That is 12 prices for each game, in all ten markets, from the bookmakers of the region `us`.
-- The next price at minute 25 is 54 to 55 minutes after the report. The step from minute 40 to the next minute 25 shows if the price was still moving.
+- We take the last six reports that have a price before and after them. When a game starts between minute 26 and 40, one more price at minute 25 is added, which shows what followed the last report. That is 12 or 13 prices for each game, in all ten markets, from the bookmakers of the region `us`.
+- The next price at minute 25 is 54 to 55 minutes after the report. The step from minute 40 to the next minute 25 shows if the price was still moving. So we can see if a price was old about 4 to 10 minutes after the report, and not how many minutes exactly the change took.
 - We take every hour, and not only those with news. So the choice of moments cannot depend on what happened, and hours without news are there to compare with.
 - From 2025-12-19 on, the names and delays of the reports are different. The moments stay the same there, and the rules for the analysis must take the public time of each report and not the minute.
+- The start time of the odds site is often about 10 minutes after the official one. The analysis must drop a price that is from after the official start.
 
-**Which seasons.** 2023-24 first, then 2024-25, then 2025-26. At most 1,200 credits for each game, so about 4.7 million for three seasons of about 1,300 games. This is calculated. The plan has 5 million for this month and ends on 2027-01-11, so all three are bought now.
+**Which seasons.** 2023-24 first, then 2024-25, then 2025-26. 1,200 or 1,300 credits for each game, so about 4.7 to 5.1 million for three seasons of about 1,300 games, if every market has a price at every moment. This is calculated. The plan has 5 million for this month and ends on 2027-01-11, so all three are bought now. If the credits run out, the end of 2025-26 is missing.
 
 - 2023-24 is for finding ideas.
 - 2024-25 is for the score of a registered recipe.

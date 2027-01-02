@@ -22,6 +22,8 @@ from .credits import CreditGuard
 from .events import Event, iso
 from .points import Points, offset_points
 
+# A long download prints one line for this many saved files.
+PROGRESS_EVERY = 200
 HEADER_KEYS = ("x-requests-used", "x-requests-remaining", "x-requests-last")
 
 
@@ -71,7 +73,7 @@ def download_events(
 ) -> SeasonStats:
     stats = SeasonStats(games=len(events))
     estimate = call_cost(markets, regions)
-    for ev in events:
+    for number, ev in enumerate(events, 1):
         if not storage.is_safe_event_id(ev.id):
             stats.failed += 1
             stats.failures.append(f"{ev.id}: unsafe event id")
@@ -142,4 +144,6 @@ def download_events(
                 },
             )
             stats.fetched += 1
+            if stats.fetched % PROGRESS_EVERY == 0:
+                log(f"{season}: saved {stats.fetched} files, game {number} of {len(events)}")
     return stats

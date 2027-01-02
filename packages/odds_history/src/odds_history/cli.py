@@ -17,8 +17,7 @@ from .config import (
     ASSUMED_GAMES_PER_SEASON,
     EVENTS_CALL_COST,
     MARKETS,
-    NEWS_HOURS,
-    NEWS_MINUTES,
+    NEWS_POINTS_MAX,
     OFFSET_HOURS,
     REGIONS,
     SEASONS,
@@ -224,7 +223,7 @@ def _season_summary(say, season: str, s: SeasonStats) -> None:
 def _dry_run(args, seasons, window, out, key, transport, sleep, clock, say, err) -> int:
     per_call = call_cost(MARKETS, REGIONS)
     points = news_points if args.news_grid else offset_points
-    per_event = NEWS_HOURS * len(NEWS_MINUTES) if args.news_grid else len(OFFSET_HOURS)
+    per_event = NEWS_POINTS_MAX if args.news_grid else len(OFFSET_HOURS)
     per_game = per_call * per_event
     say(
         f"dry run: {len(MARKETS)} markets x {len(REGIONS)} region x 10 credits = {per_call} per "

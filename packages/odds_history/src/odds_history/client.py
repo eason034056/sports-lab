@@ -145,7 +145,7 @@ class OddsClient:
             retry_after = None
             try:
                 resp = self._http.get(path, params=params)
-            except httpx.TransportError as exc:
+            except httpx.RequestError as exc:
                 last_problem = self._mask(f"network error: {type(exc).__name__}")
                 # No response headers: the guard falls back to the call estimate.
                 self._note_error({}, cost)

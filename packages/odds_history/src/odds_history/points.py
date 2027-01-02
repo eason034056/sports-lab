@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from .config import NEWS_HOURS, NEWS_MINUTES, OFFSET_HOURS, point_label
+from .config import NEWS_MINUTES, NEWS_REPORTS, OFFSET_HOURS, point_label
 from .events import Event
 
 
@@ -30,15 +30,18 @@ def offset_points(event: Event, offsets: tuple[int, ...] = OFFSET_HOURS) -> tupl
 
 
 def news_points(event: Event) -> tuple[Point, ...]:
-    """The same minutes of each hour, from ``NEWS_HOURS`` before tip up to tip."""
+    """The last ``NEWS_REPORTS`` pairs of prices, before and after an hourly report.
+
+    When tip is between the two minutes, the first of them is added alone. It shows how the
+    price went on after the last report.
+    """
     tip = event.commence_time.astimezone(UTC)
-    start = tip - timedelta(hours=NEWS_HOURS)
-    hour = start.replace(minute=0, second=0, microsecond=0)
-    found = []
-    while hour < tip:
-        for minute in NEWS_MINUTES:
-            at = hour + timedelta(minutes=minute)
-            if start <= at < tip:
-                found.append(Point(f"N-{at:%Y%m%dT%H%MZ}", at, suffix=".json.gz"))
-        hour += timedelta(hours=1)
-    return tuple(found)
+    before, after = (timedelta(minutes=m) for m in NEWS_MINUTES)
+    hour = tip.replace(minute=0, second=0, microsecond=0)
+    times = [hour + before] if hour + before < tip else []
+    if hour + after >= tip:
+        hour -= timedelta(hours=1)
+    for back in range(NEWS_REPORTS):
+        start = hour - timedelta(hours=back)
+        times += [start + before, start + after]
+    return tuple(Point(f"N-{at:%Y%m%dT%H%MZ}", at, suffix=".json.gz") for at in sorted(set(times)))
