@@ -192,6 +192,12 @@ def test_an_experiment_that_passes_on_drawn_results_fails_the_trial(
         list(lines)
 
 
+def test_level_one_alone_fails_the_trial(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_experiments, "passes", lambda score: {1})
+    with pytest.raises(ValueError, match="passes on drawn results"):
+        list(run_experiments.trial_lines(*tired_seasons()))
+
+
 def test_the_trial_hands_only_drawn_results_to_the_score(
     s3: WriteOnceS3, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
