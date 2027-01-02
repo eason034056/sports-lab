@@ -132,6 +132,17 @@ def test_the_history_finds_a_lasting_skill(name: str) -> None:
     assert np.corrcoef(found[name], actual)[0, 1] > 0.6
 
 
+def test_the_blend_is_the_average_of_three_methods() -> None:
+    rows = league(seed=0)
+    upcoming = [row for row in rows if row.season == "2023-24"]
+    parts = ("history", "history_linear", "history_network")
+    found = predict_players("2023-24", rows, upcoming, names=[*parts, "history_blend"])
+    alone = predict_players("2023-24", rows, upcoming, names=["history_blend"])
+    assert list(alone) == ["history_blend"]
+    assert np.allclose(alone["history_blend"], np.mean([found[part] for part in parts], axis=0))
+    assert len({tuple(values) for values in found.values()}) == 4
+
+
 def test_no_result_of_the_predicted_season_reaches_the_fit() -> None:
     rows = league(seed=1)
     upcoming = [row for row in rows if row.season == "2023-24"]

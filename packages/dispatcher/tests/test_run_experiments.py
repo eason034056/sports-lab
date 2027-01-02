@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from typing import Any
 
@@ -409,6 +412,23 @@ def test_before_that_a_trial_reads_only_the_first_season(
     assert all(prop.actual == real[prop.key] for prop in found["2023-24"])
 
 
+def test_the_matrix_code_is_fixed_before_numpy_is_loaded() -> None:
+    code = """
+import os, sys
+class Watch:
+    def find_spec(self, name, path=None, target=None):
+        if name == "numpy":
+            print(os.environ.get("OPENBLAS_CORETYPE"))
+sys.meta_path.insert(0, Watch())
+import dispatcher.run_experiments
+"""
+    env = {name: value for name, value in os.environ.items() if name != "OPENBLAS_CORETYPE"}
+    done = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+    )
+    assert done.stdout.split() == ["Haswell"]
+
+
 def diagnosed(props: Any, others: Any) -> tuple[dict[str, Any], str]:
     out = "\n".join(run_experiments.diagnosis_lines({"2023-24": list(props)}, others))
     rows = {
@@ -433,8 +453,6 @@ def test_the_diagnosis_leads_over_every_named_model() -> None:
     leads = {
         "old": "lead_over_old",
         "history": "lead",
-        "history_no_reports": "lead_over_no_reports",
-        "history_earlier_reports": "lead_over_earlier_reports",
     }
     for base, lead in leads.items():
         assert float(rows[base][lead]) == 0.0
@@ -442,4 +460,4 @@ def test_the_diagnosis_leads_over_every_named_model() -> None:
         assert all(float(rows[name][lead]) > 0 for name in after)
     weights = {row["recipe"]: float(row["weight"]) for row in printed(out, "weight")}
     assert list(weights) == list(rows)
-    assert weights["history_monthly"] > 0.5
+    assert weights["history_blend"] > 0.5

@@ -16,12 +16,16 @@ version 3 an old injury report can be from up to 45 minutes in the future. A mod
 cannot gain from that.
 ``history_earlier_reports`` sees the report of the decision time before, not the newest one.
 ``history_monthly`` does that too, and is fitted again for every month of the new season.
+
+``history_linear``, ``history_network``, and ``history_catboost`` see the inputs of ``history``
+and are fitted in another way, as ``other_models`` explains. ``history_blend`` is the average of
+``history``, ``history_linear``, and ``history_network``.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import pairwise
@@ -33,6 +37,7 @@ from models.contract import LabeledRow, VariantSpec
 from models.matrix import design_matrix, feature_columns
 
 from backtest.edge import prop_key
+from backtest.other_models import Fitted, fit_catboost, fit_linear, fit_network
 
 KNOWN_AFTER_DAYS = 2
 HALF_LIVES = (15, 40, 120)
@@ -85,6 +90,7 @@ class PlayerModel:
     by_minute: bool
     reports: Literal["all", "earlier", "none"] = "all"
     monthly: bool = False
+    method: Literal["trees", "linear", "network", "catboost"] = "trees"
 
 
 MODELS: Mapping[str, PlayerModel] = {
@@ -94,6 +100,12 @@ MODELS: Mapping[str, PlayerModel] = {
     "history_no_reports": PlayerModel(history=True, by_minute=False, reports="none"),
     "history_earlier_reports": PlayerModel(history=True, by_minute=False, reports="earlier"),
     "history_monthly": PlayerModel(history=True, by_minute=False, reports="earlier", monthly=True),
+    "history_linear": PlayerModel(history=True, by_minute=False, method="linear"),
+    "history_network": PlayerModel(history=True, by_minute=False, method="network"),
+    "history_catboost": PlayerModel(history=True, by_minute=False, method="catboost"),
+}
+BLENDS: Mapping[str, tuple[str, ...]] = {
+    "history_blend": ("history", "history_linear", "history_network"),
 }
 
 
@@ -115,7 +127,8 @@ def predict_players(
     actual = np.array([row.actual for row in rows])
     minutes = np.array([row.minutes for row in rows])
     found: dict[str, np.ndarray] = {}
-    for name in names:
+    needed = dict.fromkeys(part for wanted in names for part in BLENDS.get(wanted, (wanted,)))
+    for name in needed:
         model = MODELS[name]
         inputs = _inputs(model, rows, base, history)
         if model.monthly:
@@ -127,8 +140,11 @@ def predict_players(
             )
             found[name] = played * rate
         else:
-            found[name] = _fit(inputs[past], actual[past]).predict(inputs[ahead])
-    return found
+            fit = METHODS[model.method]
+            found[name] = fit(inputs[past], actual[past]).predict(inputs[ahead])
+    return {
+        name: np.mean([found[part] for part in BLENDS.get(name, (name,))], axis=0) for name in names
+    }
 
 
 def _places(
@@ -235,3 +251,11 @@ def long_history(rows: Sequence[LabeledRow]) -> np.ndarray:
 
 def _fit(inputs: np.ndarray, target: np.ndarray, weight: np.ndarray | None = None) -> lgb.Booster:
     return lgb.train(SETTINGS, lgb.Dataset(inputs, target, weight=weight), num_boost_round=TREES)
+
+
+METHODS: Mapping[str, Callable[[np.ndarray, np.ndarray], Fitted]] = {
+    "trees": _fit,
+    "linear": fit_linear,
+    "network": fit_network,
+    "catboost": fit_catboost,
+}
