@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
-from backtest.other_models import fit_catboost, fit_linear, fit_network
+from backtest.other_models import (
+    _forward,
+    _slopes,
+    fit_catboost,
+    fit_linear,
+    fit_network,
+)
+from backtest.player_model import METHODS, MODELS
 
 FITS = {"linear": fit_linear, "network": fit_network, "catboost": fit_catboost}
 
@@ -66,3 +75,37 @@ def test_the_line_gives_the_weight_of_a_plain_line() -> None:
     model = fit_linear(inputs, 2 * inputs[:, 0] + 1)
     # The pull toward zero is as strong as 1,000 rows.
     assert np.diff(model.predict(np.array([[2.0], [3.0]])))[0] == pytest.approx(2 / 1.005)
+
+
+def test_every_slope_of_the_network_is_right() -> None:
+    rng = np.random.default_rng(0)
+    layers = [rng.normal(size=size) for size in ((3, 5), 5, (5, 4), 4, (4, 1), 1)]
+    inputs, target = rng.normal(size=(40, 3)), rng.normal(size=(40, 1))
+
+    def loss() -> float:
+        return float(np.mean((_forward(layers, inputs)[-1] - target) ** 2) / 2)
+
+    for layer, slopes in zip(layers, _slopes(layers, inputs, target), strict=True):
+        for place in np.ndindex(layer.shape):
+            kept = layer[place]
+            layer[place] = kept + 1e-6
+            more = loss()
+            layer[place] = kept - 1e-6
+            less = loss()
+            layer[place] = kept
+            assert slopes[place] == pytest.approx((more - less) / 2e-6, abs=1e-7)
+
+
+def test_every_name_is_fitted_by_its_own_method() -> None:
+    assert {name: METHODS[method] for name, method in _methods().items()} == {
+        "history_linear": fit_linear,
+        "history_network": fit_network,
+        "history_catboost": fit_catboost,
+    }
+    plain = MODELS["history"]
+    for name, method in _methods().items():
+        assert replace(MODELS[name], method="trees") == plain, method
+
+
+def _methods() -> dict[str, str]:
+    return {name: model.method for name, model in MODELS.items() if model.method != "trees"}

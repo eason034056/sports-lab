@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from typing import Any
 
@@ -407,6 +410,23 @@ def test_before_that_a_trial_reads_only_the_first_season(
     assert all(set(predictions) == keys for predictions in others.values())
     assert list(found) == ["2023-24"]
     assert all(prop.actual == real[prop.key] for prop in found["2023-24"])
+
+
+def test_the_matrix_code_is_fixed_before_numpy_is_loaded() -> None:
+    code = """
+import os, sys
+class Watch:
+    def find_spec(self, name, path=None, target=None):
+        if name == "numpy":
+            print(os.environ.get("OPENBLAS_CORETYPE"))
+sys.meta_path.insert(0, Watch())
+import dispatcher.run_experiments
+"""
+    env = {name: value for name, value in os.environ.items() if name != "OPENBLAS_CORETYPE"}
+    done = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+    )
+    assert done.stdout.split() == ["Haswell"]
 
 
 def diagnosed(props: Any, others: Any) -> tuple[dict[str, Any], str]:

@@ -24,8 +24,13 @@ too. The output is public. It holds totals only.
 
 from __future__ import annotations
 
-import argparse
 import os
+
+# One kind of matrix code on every CPU. The neural network gives other numbers without this. It
+# must be set before numpy is loaded.
+os.environ["OPENBLAS_CORETYPE"] = "Haswell"
+
+import argparse
 import resource
 import sys
 import time
