@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from . import storage
@@ -13,15 +13,14 @@ from .config import (
     DATE_FORMAT,
     MARKETS,
     ODDS_FORMAT,
-    OFFSET_HOURS,
     PROPS_START,
     REGIONS,
     SPORT,
     call_cost,
-    point_label,
 )
 from .credits import CreditGuard
 from .events import Event, iso
+from .points import Points, offset_points
 
 HEADER_KEYS = ("x-requests-used", "x-requests-remaining", "x-requests-last")
 
@@ -42,16 +41,15 @@ def pending_snapshots(
     season: str,
     events: list[Event],
     now: datetime,
-    offsets: tuple[int, ...] = OFFSET_HOURS,
+    points: Points = offset_points,
 ) -> int:
     """How many snapshots a run would still fetch (not saved, not clamped, not future)."""
     n = 0
     for ev in events:
-        for h in offsets:
-            at = ev.commence_time - timedelta(hours=h)
-            if at < PROPS_START or at > now:
+        for point in points(ev):
+            if point.at < PROPS_START or point.at > now:
                 continue
-            path = storage.snapshot_path(out, SPORT, season, ev.id, point_label(h))
+            path = storage.snapshot_path(out, SPORT, season, ev.id, point.label, point.suffix)
             if not storage.is_safe_event_id(ev.id):
                 continue
             if storage.read_valid_snapshot(path, ev.id) is None:
@@ -66,7 +64,7 @@ def download_events(
     season: str,
     events: list[Event],
     now: Callable[[], datetime],
-    offsets: tuple[int, ...] = OFFSET_HOURS,
+    points: Points = offset_points,
     markets: tuple[str, ...] = MARKETS,
     regions: tuple[str, ...] = REGIONS,
     log: Callable[[str], None] = lambda _m: None,
@@ -79,13 +77,12 @@ def download_events(
             stats.failures.append(f"{ev.id}: unsafe event id")
             log(f"skipped unsafe event id {ev.id}")
             continue
-        for h in offsets:
-            label = point_label(h)
-            path = storage.snapshot_path(out, SPORT, season, ev.id, label)
+        for point in points(ev):
+            label, at = point.label, point.at
+            path = storage.snapshot_path(out, SPORT, season, ev.id, label, point.suffix)
             if storage.read_valid_snapshot(path, ev.id) is not None:
                 stats.skipped += 1
                 continue
-            at = ev.commence_time - timedelta(hours=h)
             if at < PROPS_START:
                 stats.before_props_start += 1
                 continue
@@ -129,7 +126,7 @@ def download_events(
                     "season": season,
                     "event_id": ev.id,
                     "point": label,
-                    "offset_hours": h,
+                    "offset_hours": point.offset_hours,
                     "commence_time": iso(ev.commence_time),
                     "requested_date": iso(at),
                     "requested_at": iso(requested_at),

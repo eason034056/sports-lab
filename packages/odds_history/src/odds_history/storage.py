@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
 import re
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +29,10 @@ def event_id_dirname(event_id: str) -> str:
     return f"rejected-{digest}"
 
 
-def snapshot_path(out: Path, sport: str, season: str, event_id: str, label: str) -> Path:
-    return Path(out) / sport / season / event_id_dirname(event_id) / f"{label}.json"
+def snapshot_path(
+    out: Path, sport: str, season: str, event_id: str, label: str, suffix: str = ".json"
+) -> Path:
+    return Path(out) / sport / season / event_id_dirname(event_id) / f"{label}{suffix}"
 
 
 def events_cache_path(out: Path, sport: str, season: str, day: str, step_days: int) -> Path:
@@ -36,13 +40,17 @@ def events_cache_path(out: Path, sport: str, season: str, day: str, step_days: i
 
 
 def write_json_atomic(path: Path, obj: Any) -> None:
-    """Write to a temp file in the same directory, then rename over the target."""
+    """Write to a temp file in the same directory, then rename over the target.
+
+    A path that ends in ``.gz`` is compressed.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(obj, fh, separators=(",", ":"))
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(gzip.compress(raw) if path.suffix == ".gz" else raw)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
@@ -54,8 +62,11 @@ def write_json_atomic(path: Path, obj: Any) -> None:
 
 def _load(path: Path) -> dict | None:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = Path(path).read_bytes()
+        if Path(path).suffix == ".gz":
+            raw = gzip.decompress(raw)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, EOFError, ValueError, zlib.error):
         return None
     return data if isinstance(data, dict) else None
 

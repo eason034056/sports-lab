@@ -20,6 +20,7 @@ from odds_history.config import MARKETS, REGIONS, call_cost
 from odds_history.credits import CreditGuard, CreditGuardStop
 from odds_history.downloader import HEADER_KEYS, download_events
 from odds_history.events import Event, _events_from, window_end, window_starts
+from odds_history.points import offset_points
 
 PROBE_KEY = "PROBE-KEY-not-real"
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
@@ -188,7 +189,7 @@ def test_event_id_dotdot_cannot_retarget_the_odds_url(tmp_path):
         "2024-25",
         [Event("../secret", datetime(2024, 11, 13, tzinfo=UTC))],
         lambda: NOW,
-        offsets=(12,),
+        points=lambda ev: offset_points(ev, (12,)),
     )
     assert seen == [] or all(".." in path or "%2E%2E" in path for path in seen)
 
@@ -460,14 +461,14 @@ def test_resume_does_not_repeat_paid_calls(run_cli, fake, window):
 
 
 def test_atomic_replace_keeps_the_previous_snapshot(tmp_path, monkeypatch):
-    """A dump failure leaves the previous valid file and no temp file behind."""
+    """A write failure leaves the previous valid file and no temp file behind."""
     target = tmp_path / "snap.json"
     storage.write_json_atomic(target, _valid_snapshot())
 
     def boom(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(json, "dump", boom)
+    monkeypatch.setattr(storage.os, "fsync", boom)
     with pytest.raises(OSError, match="disk full"):
         storage.write_json_atomic(target, {"schema_version": 1, "event_id": "new"})
     assert json.loads(target.read_text(encoding="utf-8"))["event_id"] == "evt"
@@ -636,7 +637,7 @@ def test_snapshot_offsets_cross_utc_midnight(tmp_path):
         "2024-25",
         [Event("evt0001", tip)],
         lambda: NOW,
-        offsets=(12, 1),
+        points=lambda ev: offset_points(ev, (12, 1)),
     )
     assert [item["date"] for item in seen] == [
         "2024-11-12T12:30:00Z",

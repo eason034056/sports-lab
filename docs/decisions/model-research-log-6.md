@@ -1,0 +1,39 @@
+# Model research log, part 6
+
+This goes on from `model-research-log-5.md`. The same rules hold: every experiment is listed, including the failures. Add entries only. Do not edit or delete old ones. A gain, an error, and the mark mean the same as in the first part.
+
+## The user decides to go on (2027-01-02)
+
+- The stop rule was met on 2027-01-01. The agent reported which data is missing. On 2027-01-02 the user agreed to go on with the prices around injury news, and asked the agent to keep trying until a model passes.
+- **No mark changes.** `model-research-rounds.md` holds as it is: 2.5 errors, one score for each registered experiment, at most three mock exams, and one final exam.
+- **The stop rule stays.** The count starts again at 0 with the next round, because the user started the work again. After three more rounds that keep nothing, the agent stops and reports again. Then the user decides again. This is the harder of two readings: "until a model passes" could also mean that the stop rule is gone.
+- **Trying until something passes has a price.** 14 experiments have been judged on 2024-25. Each new one makes a pass by luck more likely. So a new recipe needs new data or a new reason, and a pass on 2024-25 only earns the mock exam.
+
+## A correction
+
+In part 5 we wrote that prices close to the news may not be for sale later. That was too dark. The Odds API sells past player props back to May 2023, one price about every five minutes. So the question can be asked of past seasons.
+
+## The data: prices around injury reports
+
+Written before any of these prices was bought or seen.
+
+**The question.** When an injury report becomes public, how long do the bookmakers take to change the prices of the other players in that game? If a price is still old some minutes after the news, a bet at that price could earn a return. All earlier experiments used prices at four fixed times, so they could not ask this.
+
+**Which moments.**
+
+- A report with an hourly name was public 30 to 31 minutes after the full hour, as measured for pull request 129.
+- So for each game we ask for two prices in each hour: at minute 25, before the report, and at minute 40, after it. The stored price can be up to five minutes older than the moment that we ask for. So the second one is still from after the report.
+- We take the six hours before the game. That is 12 prices for each game, in all ten markets, from the bookmakers of the region `us`.
+- The next price at minute 25 is 54 to 55 minutes after the report. The step from minute 40 to the next minute 25 shows if the price was still moving.
+- We take every hour, and not only those with news. So the choice of moments cannot depend on what happened, and hours without news are there to compare with.
+- From 2025-12-19 on, the names and delays of the reports are different. The moments stay the same there, and the rules for the analysis must take the public time of each report and not the minute.
+
+**Which seasons.** 2023-24 first, then 2024-25, then 2025-26. At most 1,200 credits for each game, so about 4.7 million for three seasons of about 1,300 games. This is calculated. The plan has 5 million for this month and ends on 2027-01-11, so all three are bought now.
+
+- 2023-24 is for finding ideas.
+- 2024-25 is for the score of a registered recipe.
+- 2025-26 is bought only so that a mock exam is possible. The agent does not read its prices.
+
+**Check of the download.** A small first part of 2023-24 shows only the number of files, the number of bookmakers and markets in them, and the times of the stored prices. No price is compared with a result or with a report.
+
+**What comes next.** The rules for the analysis are written in this log and merged before any of these prices is analysed. If 2023-24 shows that the prices do not lag, this idea ends there, and nothing is scored on 2024-25.
