@@ -68,3 +68,39 @@ Written before any of these models was fitted on real data. It uses only 2023-24
 - If more than one qualifies, we register only the one with the largest value of the lead over `history` in blocks. `history_catboost` is never registered.
 - If none qualifies, the methods stay with LightGBM and we do not try other settings. Then the prices around injury reports are the next idea of round 6. The round counts as one that keeps nothing if that idea gives nothing either.
 - **A warning.** Four methods are compared on a season that we used many times. The best of them will probably do worse in 2024-25.
+
+## Round 6: result of the comparison (2027-01-02)
+
+Run 53271812195 at commit `da49495`, data `exp-20261231-injury2`, all ten markets, held-out dates of 2023-24. The number in brackets is the value divided by its error.
+
+| Method | Gain over the price, blocks | Lead over `history`, blocks | Forward | Mixed | Blocks, clean injury clock | Weight | Meets the rule |
+|---|---|---|---|---|---|---|---|
+| `history` (LightGBM) | +0.000750 (4.0) | | | | | +0.323 | |
+| `history_linear` | +0.000683 (3.8) | -0.000067 (-0.9) | -0.000133 (-1.5) | -0.000098 (-1.3) | -0.000045 (-0.3) | +0.319 | No |
+| `history_network` | +0.000902 (4.3) | +0.000151 (1.9) | +0.000122 (1.4) | +0.000144 (1.8) | +0.000352 (2.2) | +0.365 | No |
+| `history_blend` | +0.000854 (4.2) | +0.000104 (2.04) | +0.000075 (1.3) | +0.000090 (1.8) | +0.000164 (1.7) | +0.368 | Yes |
+| `history_catboost` | +0.000735 (3.9) | -0.000015 (-0.3) | -0.000042 (-0.9) | -0.000033 (-0.8) | -0.000060 (-0.8) | +0.317 | Control |
+
+- `history_blend` leads the old model by +0.000551 (4.9) in blocks. `history` leads it by +0.000447 (4.8), so its lead holds on the corrected data.
+- **The blend passes by very little.** It needed 2 errors and has 2.04. It is the best of three, on a season that we used many times.
+- **The network is not registered,** although its lead is the largest. It has 1.9 errors, and the rule was written first.
+- CatBoost and LightGBM do not differ, so the library does not matter. The linear model alone is not better.
+- No number triggers the check for a leak: no total return is above +5%, and no gain is more than 5 times that of the old model.
+
+## Round 6: registration of E16 (2027-01-02)
+
+Written before any prediction of these methods was scored on 2024-25.
+
+- **E16** is `history_blend`: the average of three predictions of the player, from LightGBM, the linear model, and the network. Code: `predict_players` in `packages/backtest/src/backtest/player_model.py` at commit `da49495`. For each season it is fitted on all seasons before it. Nothing else differs from E10.
+- **Why the bookmakers would be wrong.** The reason is that of E10: a price may follow the last games too much, and the long record of a player says more. E10 was near the mark (2.4 of 2.5 errors). E16 claims only that we read the same record with less noise. It is not a new reason, as written above.
+- **An older rule stands against this.** After two failures with the same reason, the rounds document says to test the reason itself or drop it. E16 uses the long history again. The agent registers it because the user asked for other kinds of models, and because the plan above fixed a rule for registration before the result. The words "and nothing more" there mean that the request opens no other use of the long history. The agent tells the user about this.
+- **Region, fit, and score.** All props of all ten markets, data `exp-20261231-injury2`. Price and weight are fitted on 2023-24 and judged once on 2024-25. Levels 1, 2, and 3 of the locked list, with the mark of 2.5 errors.
+- **Keep it** when all of these are true. In every other case, drop it.
+  1. It passes levels 1 and 2.
+  2. Its weight is above zero.
+  3. Its lead over E10 is above zero. Without this, the average of methods is not what helped.
+- **What else must be true if the reason is right.** The lead over E10 is above zero in at least 6 of the 10 markets. This changes no decision. If it is not true, we write that the reason is not supported.
+- **Checks.** First a trial on drawn results, seed 1, where E16 may not pass level 1. After the score, a second run must print the same numbers. If it does not, E16 is dropped, or measured again only after a test proves a bug. A total return above +5%, or a gain more than 5 times that of the old model, counts as a leak until a test shows that it is not. If the gain of the old model is zero or below, every gain of E16 above zero counts as too good.
+- **What ends this idea.** If E16 is dropped, we try no other method, setting, or average on these inputs. The round goes on with the prices around injury reports. Those go on as well if E16 is kept.
+- **If it is kept,** E16 is frozen and the agent asks the user about a mock exam. It recommends one only if E16 also passes level 3. If not, it gives the calculated chance to pass and does not recommend it. Only the user starts a mock exam.
+- **A warning.** E16 is the 15th experiment judged on 2024-25, and E10 was nearly at the mark there. A small change can lift it over the mark by luck. So a pass is weak proof, and we will say so.

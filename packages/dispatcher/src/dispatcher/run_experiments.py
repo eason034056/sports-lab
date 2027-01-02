@@ -71,11 +71,11 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 # True once the rules of the next score are in the research log.
-REGISTERED = False
-# The player model of each experiment. E10 is measured again on data with corrected report times.
-EXPERIMENTS = {"E10": "history"}
-# The earlier experiments that the score compares with. They change no decision.
-REFERENCES = {"E12": "history_no_reports", "E15": "history_earlier_reports"}
+REGISTERED = True
+# The player model of each experiment.
+EXPERIMENTS = {"E16": "history_blend"}
+# The earlier experiments that the score compares with. An experiment must be ahead of all.
+REFERENCES = {"E10": "history"}
 SCORED = (*REFERENCES.values(), *EXPERIMENTS.values())
 # The player models that the diagnosis compares with the old one, and the leads it prints.
 DIAGNOSED = (
@@ -205,7 +205,8 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
     """Fit the experiments on the first season and judge them on the second.
 
     ``levels`` compares with the old player model. An experiment stands when it passes
-    level 2 with a weight above zero. The self-checks come after.
+    level 2 with a weight above zero and a lead above zero over every reference. The
+    self-checks come after.
     """
     first, second = (found[season] for season in SELECTION_LINE_SEASONS)
     price_only = fit_price_only(first)
@@ -250,7 +251,11 @@ def score_lines(found: Props, others: Predictions) -> Iterator[str]:
         yield f"levels experiment={experiment} " + " ".join(
             f"level{level}={'pass' if level in levels else 'fail'}" for level in (1, 2, 3)
         )
-        stands = 2 in levels and weight > 0
+        ahead = all(
+            lead is not None and lead.value > 0
+            for lead in (gain_over(over[name], over[base], second) for base in REFERENCES.values())
+        )
+        stands = 2 in levels and weight > 0 and ahead
         yield f"decision experiment={experiment} result={'stands' if stands else 'falls'}"
     for name in ("old", *REFERENCES.values()):
         yield f"reference model={name} {_score_numbers(judge(name, model=over[name]))}"
