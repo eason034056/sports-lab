@@ -66,19 +66,23 @@ from dispatcher.prepare_data import prepared_key, s3_client
 
 RECIPE = "mean"
 # True once the rules of the next score are in the research log.
-REGISTERED = True
+REGISTERED = False
 # The player model of each experiment. E10 is measured again on data with corrected report times.
 EXPERIMENTS = {"E10": "history"}
 # The earlier experiments that the score compares with. They change no decision.
 REFERENCES = {"E12": "history_no_reports", "E15": "history_earlier_reports"}
 SCORED = (*REFERENCES.values(), *EXPERIMENTS.values())
 # The player models that the diagnosis compares with the old one, and the leads it prints.
-DIAGNOSED = ("history", "history_no_reports", "history_earlier_reports", "history_monthly")
+DIAGNOSED = (
+    "history",
+    "history_linear",
+    "history_network",
+    "history_catboost",
+    "history_blend",
+)
 LEADS = {
     "lead": "history",
     "lead_over_old": "old",
-    "lead_over_no_reports": "history_no_reports",
-    "lead_over_earlier_reports": "history_earlier_reports",
 }
 DRAW = 1
 

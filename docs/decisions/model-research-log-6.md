@@ -38,3 +38,29 @@ Written before any of these prices was bought or seen.
 **Check of the download.** A small first part of 2023-24 shows only the number of files, the number of bookmakers and markets in them, and the times of the stored prices. No price is compared with a result or with a report.
 
 **What comes next.** The rules for the analysis are written in this log and merged before any of these prices is analysed. If 2023-24 shows that the prices do not lag, this idea ends there, and nothing is scored on 2024-25.
+
+## Round 6: other ways to fit the player prediction (2027-01-02)
+
+Written before any of these models was fitted on real data. It uses only 2023-24, on held-out dates. The prices around injury reports belong to round 6 too.
+
+- **Why now.** The player prediction of all experiments so far was fitted with LightGBM. The user asked on 2027-01-02 to try other kinds of models, each with a reason. This opens what the locked list of round 1 did not want ("neural networks") and what E10 and E11 ended ("tree settings"). The warning there still holds: a new method adds no information. It can only read the same inputs better.
+- **What we compare.** The inputs, the fit seasons, and the step from prediction to price are those of `history` (E10). Only the method changes.
+
+| Name | Method | Why it could be better | Why it could fail |
+|---|---|---|---|
+| `history_linear` | One weight for each input | One game is mostly luck, and a simple model follows luck the least. Averages of past games should act nearly in a straight line | It cannot learn that minutes and output per minute multiply |
+| `history_network` | Small neural network, average of three starts | Smooth, and can learn that product. Trees cut it into steps | It may follow noise |
+| `history_blend` | Average of `history`, linear, and network | If the three miss in different ways, the misses partly cancel | No help if they miss in the same way |
+| `history_catboost` | Boosted trees of another kind | A control: it shows if the library matters | It is close to LightGBM, so we expect no clear difference |
+
+- **Not tried, and why.** XGBoost grows nearly the same trees as LightGBM, and CatBoost already is the control. Models that read the games in order, such as an LSTM or a transformer, need more data than one row for each game gives, and `history` already holds weighted averages of the past. A count distribution was tested in round 2.
+- **Settings** are in `packages/backtest/src/backtest/other_models.py`. They were chosen once on made-up numbers and will not be tuned.
+- **Rule for registration.** One of `history_linear`, `history_network`, and `history_blend` may be registered when all of these are true:
+  1. its lead over `history` has at least 2 errors in blocks, at least 1 error in forward, and is above zero in mixed
+  2. its lead over `history` in blocks is above zero with a clean injury clock
+  3. its lead over the old model (`old`) has at least 2 errors in blocks
+  4. its weight is above zero
+- The lead over `history` is the harder of two readings. The rule of round 3 asked only for a lead over the old model, and `history` already has that.
+- If more than one qualifies, we register only the one with the largest lead over `history` in blocks. `history_catboost` is never registered.
+- If none qualifies, the methods stay with LightGBM and we do not try other settings. Then the prices around injury reports are the next idea.
+- **A warning.** Four methods are compared on a season that we used many times. The best of them will probably do worse in 2024-25.

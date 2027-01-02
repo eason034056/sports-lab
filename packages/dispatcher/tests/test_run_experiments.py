@@ -433,8 +433,6 @@ def test_the_diagnosis_leads_over_every_named_model() -> None:
     leads = {
         "old": "lead_over_old",
         "history": "lead",
-        "history_no_reports": "lead_over_no_reports",
-        "history_earlier_reports": "lead_over_earlier_reports",
     }
     for base, lead in leads.items():
         assert float(rows[base][lead]) == 0.0
@@ -442,4 +440,4 @@ def test_the_diagnosis_leads_over_every_named_model() -> None:
         assert all(float(rows[name][lead]) > 0 for name in after)
     weights = {row["recipe"]: float(row["weight"]) for row in printed(out, "weight")}
     assert list(weights) == list(rows)
-    assert weights["history_monthly"] > 0.5
+    assert weights["history_blend"] > 0.5
