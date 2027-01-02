@@ -104,3 +104,11 @@ Written before any prediction of these methods was scored on 2024-25.
 - **What ends this idea.** If E16 is dropped, we try no other method, setting, or average on these inputs. The round goes on with the prices around injury reports. Those go on as well if E16 is kept.
 - **If it is kept,** E16 is frozen and the agent asks the user about a mock exam. It recommends one only if E16 also passes level 3. If not, it gives the calculated chance to pass and does not recommend it. Only the user starts a mock exam.
 - **A warning.** E16 is the 15th experiment judged on 2024-25, and E10 was nearly at the mark there. A small change can lift it over the mark by luck. So a pass is weak proof, and we will say so.
+
+### Additions to the registration of E16, before the score (2027-01-02)
+
+- **The mark over E10 is easier than in rounds 4 and 5.** There a recipe had to lead E10 by more than 2.5 errors, because E10 was the kept recipe. E10 fell on 2027-01-01, and part 5 says that the old player model is what a new recipe must beat. So level 2 compares with the old player model, and a lead above zero over E10 comes on top. In 2023-24 the lead of E16 over E10 was 2.04 errors, so it would most likely fail the mark of rounds 4 and 5.
+- **Stop rule.** If E16 is kept, the round has kept something and the count is 0. If E16 is dropped and the prices around injury reports give nothing either, the round counts as one that keeps nothing.
+- **The name.** Part 4 once set the name E16 aside for `history_monthly`, which was never registered. Here E16 is `history_blend`.
+- **What was scored before.** One of the three parts of E16 is the prediction of E10, which has been scored on 2024-25. The linear model, the network, and the average have not.
+- **The errors** may be 7% to 20% too small, as written for E10. So a result just above 2.5 is weaker than it looks.

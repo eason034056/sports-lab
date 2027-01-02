@@ -132,6 +132,26 @@ def test_an_experiment_that_is_not_ahead_of_e10_falls(games: int) -> None:
     assert the(out, "decision") == {"experiment": "E16", "result": "falls"}
 
 
+def test_the_lead_over_e10_counts_every_prop() -> None:
+    # E16 knows more than E10 with a clean clock, and much less without one.
+    found, others = tired_seasons(knows={E10: 4, E16: 4})
+    props = [prop for season in found.values() for prop in season]
+    for prop in props:
+        game = prop.key[0] // 10 % 4
+        if prop.clean_injury_clock and game < 1:
+            others[E10][prop.key] = prop.prediction
+        if not prop.clean_injury_clock and game < 3:
+            others[E16][prop.key] = prop.prediction
+    recipes = run_experiments.recipes_for(props, others, (E10, E16))
+    first, second = found.values()
+    clean = [prop for prop in second if prop.clean_injury_clock]
+    e10, e16 = (KnownOver(second, recipes[n](first).probability_over(second)) for n in (E10, E16))
+    assert gain_over(e16, e10, clean).value > 0 > gain_over(e16, e10, second).value
+    out = scored(found, others)
+    assert the(out, "levels")["level2"] == "pass"
+    assert the(out, "decision")["result"] == "falls"
+
+
 def test_nothing_stands_when_the_books_are_right() -> None:
     out = scored(*tired_seasons(tired_cost=0.0))
     assert the(out, "decision") == {"experiment": "E16", "result": "falls"}
